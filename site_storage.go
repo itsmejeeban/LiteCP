@@ -88,9 +88,8 @@ func (s *System) websiteBackupsRoot(site Site) string {
 	return filepath.Join(s.dataDir, "website-backups", safeSiteID(site.ID))
 }
 func siteScheduledBackupRoot(site Site) string {
-	if home := siteHome(site); home != "" {
-		return filepath.Join(home, "backups", "scheduled")
-	}
+	// Keep archives and temporary backup parts outside the website filesystem,
+	// which may have less free space than the server root disk.
 	return "/var/backups/litecp"
 }
 
