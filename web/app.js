@@ -607,6 +607,24 @@
   }
 
   function renderBackupHistory(backups) {
+    let filters = document.querySelector("#backupHistoryFilters");
+    if (!filters) {
+      filters = document.createElement("div");
+      filters.id = "backupHistoryFilters";
+      filters.className = "settings-body two-column-fields";
+      filters.innerHTML = '<label class="field"><span>Search website</span><input type="search" id="backupHistorySearch" placeholder="Search by domain"></label><label class="field"><span>Status</span><select id="backupHistoryStatus"><option value="">All statuses</option></select></label>';
+      $("#backupsTable").before(filters);
+      filters.addEventListener("input", () => renderBackupHistory(currentState.backups || []));
+      filters.addEventListener("change", () => renderBackupHistory(currentState.backups || []));
+    }
+    const statusPicker = $("#backupHistoryStatus");
+    const status = statusPicker.value;
+    const statuses = [...new Set(backups.map(item => item.status))].sort();
+    if (status && !statuses.includes(status)) statuses.push(status);
+    statusPicker.innerHTML = '<option value="">All statuses</option>' + statuses.map(value => '<option value="' + escapeHTML(value) + '">' + escapeHTML(value) + '</option>').join("");
+    statusPicker.value = status;
+    const search = $("#backupHistorySearch").value.trim().toLowerCase();
+    backups = backups.filter(item => (!status || item.status === status) && (item.domain || "").toLowerCase().includes(search));
     if (!backups.length) {
       $("#backupsTable").innerHTML = `<div class="empty-state"><span class="empty-icon">${icons.refresh}</span><h3>No backups yet</h3><p>Create a recovery point after your first website is provisioned.</p></div>`;
       return;
@@ -614,6 +632,15 @@
     $("#backupsTable").innerHTML = `<table class="data-table"><thead><tr><th>WEBSITE</th><th>CREATED</th><th>ARCHIVE SIZE</th><th>STATUS</th><th>LOCAL PATH</th><th>REMOTE</th><th>ACTIONS</th></tr></thead><tbody>${backups.map(backup => `<tr><td><strong>${escapeHTML(backup.domain)}</strong></td><td>${formatDateTime(backup.createdAt)}</td><td>${renderBackupSize(backup)}</td><td><span class="badge ${/fail|error|interrupt/i.test(backup.status) ? "backup-status-failed" : backupRequestActive(backup.status) ? "backup-status-running" : "success"}"><span class="pulse-dot"></span>${escapeHTML(backup.status)}</span></td><td><code>${escapeHTML(backup.path)}</code></td><td>${backup.destinationName ? `<strong>${escapeHTML(backup.destinationName)}</strong><br><small>${escapeHTML(backup.remotePath)}</small>` : "Local only"}</td><td><span class="row-actions">${backupRequestActive(backup.status) ? '<span>In progress&#8230;</span>' : backup.status === 'failed' || backup.status === 'interrupted' ? '<span>Review required</span>' : `<a class="button button-secondary" href="/api/backups/item?id=${encodeURIComponent(backup.id)}">Download</a><button type="button" class="button button-secondary" data-restore-history="${escapeHTML(backup.id)}">Restore</button><button type="button" class="button danger" data-remove-backup="${escapeHTML(backup.id)}">Remove</button>`}</span></td></tr>`).join("")}</tbody></table>`;
   }
 
+  async function refreshBackupHistory() {
+    try {
+      const result = await api("/api/overview/metrics?backups=1");
+      if (!currentState) return;
+      currentState.backups = result.backups || [];
+      if (location.hash === "#backups/history") renderBackupHistory(currentState.backups);
+      scheduleBackupHistoryRefresh(currentState.backups);
+    } catch (error) { handleError(error); }
+  }
   function backupRequestActive(status) { return ["queued", "creating", "uploading"].includes(status); }
   function scheduleBackupHistoryRefresh(backups) {
     clearTimeout(backupHistoryTimer);
@@ -768,7 +795,7 @@
     if (page === "websites") refreshWebsiteList();
     if (page === "databases") loadDatabaseSizes();
     if (page === "services" && currentState) renderServices();
-    if (backupRoute === "backups/history" && currentState) renderBackupHistory(currentState.backups || []);
+    if (backupRoute === "backups/history" && currentState) { renderBackupHistory(currentState.backups || []); refreshBackupHistory(); }
     window.LiteCPFeatures?.navigate(page);
   }
 

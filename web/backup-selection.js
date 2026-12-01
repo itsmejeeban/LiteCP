@@ -60,7 +60,8 @@
     for (const siteId of ids) {
       button.textContent = 'Queuing ' + (queued + failures.length + 1) + ' of ' + ids.length;
       try {
-        await cp.api('/api/backups', {method:'POST', body:{siteId, destinationId}});
+        const job = await cp.api('/api/backups', {method:'POST', body:{siteId, destinationId}});
+        cp.state().backups = [job, ...(cp.state().backups || []).filter(item => item.id !== job.id)];
         queued++;
         selected.delete(siteId);
       } catch (error) { failures.push(error.message); }
