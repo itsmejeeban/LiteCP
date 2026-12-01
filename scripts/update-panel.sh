@@ -39,7 +39,7 @@ failed() {
 }
 check_recovery_space() {
   local destination="$1" available_kib data_kib reserve_kib=1048576
-  if ! data_kib=$(du -sk -- "$data_dir" | cut -f 1) ||
+  if ! data_kib=$(du -skx --exclude=website-storage.ext4 -- "$data_dir" | cut -f 1) ||
      ! available_kib=$(df -Pk -- "$destination" | awk 'NR==2 {print $4}') ||
      ! [[ "$data_kib" =~ ^[0-9]+$ && "$available_kib" =~ ^[0-9]+$ ]]; then
     failure_message="Could not verify available disk space for the panel recovery copy. The running panel was not stopped."
@@ -127,7 +127,9 @@ completed_stages=2
 status running "Saving the panel recovery copy. Existing websites remain online."
 panel_stop_started=1
 systemctl stop litecp
-cp -a "$data_dir" "$work/panel-data"
+# Website storage is independent of the panel binary and must stay in place.
+install -d -m 0700 "$work/panel-data"
+tar --one-file-system --exclude=./website-storage.ext4 -C "$data_dir" -cpf - . | tar -C "$work/panel-data" -xpf -
 completed_stages=3
 status running "Restarting LiteCP and checking the new version."
 LITECP_SERVICE_BACKUP_DIR="$work/service-recovery" bash "$work/source/scripts/install-privilege-services.sh"
