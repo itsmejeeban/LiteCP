@@ -43,6 +43,7 @@ type Site struct {
 }
 
 type Backup struct {
+	FailureReason string `json:"failureReason,omitempty"`
 	ScheduleID        string    `json:"scheduleId,omitempty"`
 	ID                string    `json:"id"`
 	SiteID            string    `json:"siteId"`

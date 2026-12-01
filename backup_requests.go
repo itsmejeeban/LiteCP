@@ -73,6 +73,7 @@ func (a *App) enqueueBackup(site Site, destination *BackupDestination) (Backup, 
 		}
 		result, err := a.system.CreateBackup(ctx, site, a.store.websiteBackupDatabases(site.ID))
 		if err != nil {
+			job.FailureReason = err.Error()
 			finish("failed")
 			a.store.AddActivity("Backup failed", site.Domain+": "+err.Error(), "error")
 			return
@@ -88,6 +89,7 @@ func (a *App) enqueueBackup(site Site, destination *BackupDestination) (Backup, 
 			}
 			path, err := a.system.UploadBackup(ctx, *destination, job.Path)
 			if err != nil {
+				job.FailureReason = err.Error()
 				finish("remote failed")
 				a.store.AddActivity("Remote backup failed", site.Domain+": local archive retained.", "warning")
 				return

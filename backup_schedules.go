@@ -252,6 +252,7 @@ func (a *App) runBackupSchedule(schedule BackupSchedule) error {
 			backup.RemotePath, uploadErr = a.system.UploadBackup(ctx, *destination, backup.Path)
 			if uploadErr != nil {
 				backup.Status = "remote failed"
+				backup.FailureReason = uploadErr.Error()
 			}
 		}
 		if err = a.store.AddBackup(backup); err != nil {
