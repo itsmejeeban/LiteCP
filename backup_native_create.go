@@ -69,6 +69,10 @@ func excludedNativeHomeBackupPath(relative string) bool {
 // Write only the regular files and directories the native restore can read.
 // Open files through the same confined path helper used by Website Backups.
 func writeNativeBackupTree(ctx context.Context, root, destination string, exclude func(string) bool) (int64, error) {
+	return writeNativeBackupTreeMode(ctx, root, destination, exclude, false)
+}
+
+func writeNativeBackupTreeMode(ctx context.Context, root, destination string, exclude func(string) bool, consume bool) (int64, error) {
 	info, err := os.Lstat(root)
 	if err != nil {
 		return 0, err
@@ -115,7 +119,9 @@ func writeNativeBackupTree(ctx context.Context, root, destination string, exclud
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("unsupported link or special file %q", name)
 		}
-		input, err := secureOpenManaged(root, name, os.O_RDONLY, 0)
+		flags := os.O_RDONLY
+		if consume { flags = os.O_RDWR }
+		input, err := secureOpenManaged(root, name, flags, 0)
 		if err != nil {
 			return err
 		}
@@ -135,14 +141,14 @@ func writeNativeBackupTree(ctx context.Context, root, destination string, exclud
 		if err = tarWriter.WriteHeader(header); err != nil {
 			return err
 		}
-		if _, err = io.CopyN(tarWriter, migrationContextReader{ctx, input}, header.Size); err != nil {
+		if _, err = copyNativeBackupPart(ctx, tarWriter, input, header.Size, consume); err != nil {
 			return fmt.Errorf("copy %s: %w", name, err)
 		}
 		after, err := input.Stat()
 		if err != nil {
 			return err
 		}
-		if after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		if after.Size() != info.Size() || (!consume && !after.ModTime().Equal(info.ModTime())) {
 			return fmt.Errorf("file changed during backup: %s", name)
 		}
 		total += header.Size
@@ -259,10 +265,12 @@ func publishNativeWebsiteBackup(ctx context.Context, site Site, databases []Mana
 	}
 	// Already-compressed components may not shrink in the outer gzip archive.
 	required := stagedBytes + stagedBytes/100 + (256 << 20)
+	consume := nativeBackupCanReclaim(contents)
+	if consume { required = (256 << 20) + stagedBytes/100 }
 	if free < required {
 		return Backup{}, fmt.Errorf("insufficient backup finalization space in %s: need %d MiB additional free space, available %d MiB; compressed components use %d MiB. Free disk space or expand the backup filesystem", backupDir, required>>20, free>>20, stagedBytes>>20)
 	}
-	if _, err := writeNativeBackupTree(ctx, contents, archive, nil); err != nil {
+	if _, err := writeNativeBackupTreeMode(ctx, contents, archive, nil, consume); err != nil {
 		return Backup{}, fmt.Errorf("finalize backup: %w", err)
 	}
 	info, err := os.Stat(archive)
@@ -308,4 +316,22 @@ func protectNativeBackupHomeStage(root string, site Site) error {
 		}
 	}
 	return nil
+}
+
+// copyNativeBackupPart reclaims only generated staging components after their
+// bytes have been written to the outer archive. Original website files are
+// always opened read-only by the normal tree writer.
+func copyNativeBackupPart(ctx context.Context, output io.Writer, input *os.File, size int64, consume bool) (int64, error) {
+ var copied int64
+ for copied < size {
+  chunk := int64(8 << 20)
+  if size-copied < chunk { chunk = size-copied }
+  n, err := io.CopyN(output, migrationContextReader{ctx, input}, chunk)
+  if err != nil { return copied+n, err }
+  if consume {
+   if err := nativeBackupReclaim(input, copied, n); err != nil { return copied+n, fmt.Errorf("reclaim temporary backup blocks: %w", err) }
+  }
+  copied += n
+ }
+ return copied, nil
 }
