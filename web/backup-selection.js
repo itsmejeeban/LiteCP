@@ -5,7 +5,7 @@
   const picker = document.querySelector("#backupSite");
   const host = document.createElement("div");
   picker.required = false;
-  picker.closest("label").hidden = true;
+  picker.closest("label").style.display = "none";
   picker.closest("label").after(host);
   function render() {
     const sites = window.LiteCP?.state()?.sites || [];

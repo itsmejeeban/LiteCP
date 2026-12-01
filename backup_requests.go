@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-var backupRequestSlots = make(chan struct{}, 8)
 var backupRequestWorker sync.Mutex
 
 func backupInProgress(status string) bool {
@@ -44,14 +43,8 @@ func (s *Store) saveBackupRequest(backup Backup, enqueue bool) error {
 }
 
 func (a *App) enqueueBackup(site Site, destination *BackupDestination) (Backup, error) {
-	select {
-	case backupRequestSlots <- struct{}{}:
-	default:
-		return Backup{}, fmt.Errorf("Backup queue is full. Try again after a backup finishes.")
-	}
 	id, err := randomToken(16)
 	if err != nil {
-		<-backupRequestSlots
 		return Backup{}, err
 	}
 	job := Backup{ID: id, SiteID: site.ID, Domain: site.Domain, CreatedAt: time.Now().UTC(), Status: "queued"}
@@ -60,11 +53,9 @@ func (a *App) enqueueBackup(site Site, destination *BackupDestination) (Backup, 
 		job.DestinationName = destination.Name
 	}
 	if err = a.store.saveBackupRequest(job, true); err != nil {
-		<-backupRequestSlots
 		return Backup{}, err
 	}
 	go func(job Backup) {
-		defer func() { <-backupRequestSlots }()
 		backupRequestWorker.Lock()
 		defer backupRequestWorker.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
