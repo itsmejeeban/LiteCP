@@ -237,6 +237,31 @@ func publishNativeWebsiteBackup(ctx context.Context, site Site, databases []Mana
 		return Backup{}, err
 	}
 	archive := filepath.Join(staging, "archive.tar.gz")
+	var stagedBytes int64
+	if err := filepath.WalkDir(contents, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			stagedBytes += info.Size() + 1024
+		}
+		return nil
+	}); err != nil {
+		return Backup{}, fmt.Errorf("measure backup components: %w", err)
+	}
+	free, err := migrationFreeBytes(ctx, backupDir)
+	if err != nil {
+		return Backup{}, fmt.Errorf("check backup finalization space: %w", err)
+	}
+	// Already-compressed components may not shrink in the outer gzip archive.
+	required := stagedBytes + stagedBytes/100 + (256 << 20)
+	if free < required {
+		return Backup{}, fmt.Errorf("insufficient backup finalization space in %s: need %d MiB additional free space, available %d MiB; compressed components use %d MiB. Free disk space or expand the backup filesystem", backupDir, required>>20, free>>20, stagedBytes>>20)
+	}
 	if _, err := writeNativeBackupTree(ctx, contents, archive, nil); err != nil {
 		return Backup{}, fmt.Errorf("finalize backup: %w", err)
 	}
