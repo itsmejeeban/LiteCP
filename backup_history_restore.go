@@ -147,7 +147,7 @@ func unpackHistoryTarValidated(ctx context.Context, input io.Reader, root string
 		if allowed != nil && !allowed(name, h.Typeflag) {
 			return count, total, errors.New("Unexpected backup entry: " + name)
 		}
-		if seen[name] || len(seen) >= maxArchiveMembers {
+		if seen[name] || len(seen) >= maxBackupMembers {
 			return count, total, errors.New("Duplicate or excessive archive members")
 		}
 		seen[name] = true

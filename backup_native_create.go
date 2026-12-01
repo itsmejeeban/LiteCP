@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// Backups include application dependencies and private data as well as public files.
+const maxBackupMembers = 1000000
+
 func (s *Store) websiteBackupDatabases(siteID string) []ManagedDatabase {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -103,8 +106,8 @@ func writeNativeBackupTree(ctx context.Context, root, destination string, exclud
 			return fmt.Errorf("unsupported backup path %q", name)
 		}
 		count++
-		if count > maxArchiveMembers {
-			return fmt.Errorf("backup tree exceeds %d entries", maxArchiveMembers)
+		if count > maxBackupMembers {
+			return fmt.Errorf("backup tree exceeds %d entries", maxBackupMembers)
 		}
 		if entry.IsDir() {
 			return tarWriter.WriteHeader(&tar.Header{Name: name + "/", Typeflag: tar.TypeDir, Mode: 0750})
