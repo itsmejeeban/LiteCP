@@ -158,6 +158,9 @@ for attempt in $(seq 1 45); do
     else
       status success "LiteCP was updated successfully. Restore point retention could not be applied. Review journalctl -u litecp-panel-update."
     fi
+    if ! bash "$work/source/scripts/prepare-storage-trim.sh" --maintenance; then
+      printf "%s\n" "WARNING: Storage trimming was not completed; review the update journal before taking a provider snapshot." >&2
+    fi
     exit 0
   fi
   sleep 1

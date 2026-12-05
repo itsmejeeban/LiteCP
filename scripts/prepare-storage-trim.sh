@@ -11,7 +11,7 @@ storage_trim_existing_installation() {
 
 storage_trim_prepare_fresh() {
   local tool unit state options fstab_options result
-  if storage_trim_existing_installation; then
+  if [[ "${1:-}" != --maintenance ]] && storage_trim_existing_installation; then
     storage_trim_info 'Existing installation preserved; trim settings and filesystems were not changed.'
     return 0
   fi
@@ -64,8 +64,8 @@ storage_trim_prepare_fresh() {
 
 storage_trim_main() {
   [[ "$(id -u)" -eq 0 ]] || { storage_trim_warn 'Run this installer helper as root.'; return 1; }
-  [[ "${1:-}" == --prepare-fresh && "$#" == 1 ]] || { storage_trim_warn 'Use --prepare-fresh.'; return 1; }
-  storage_trim_prepare_fresh
+  [[ ( "${1:-}" == --prepare-fresh || "${1:-}" == --maintenance ) && "$#" == 1 ]] || { storage_trim_warn 'Use --prepare-fresh or --maintenance.'; return 1; }
+  storage_trim_prepare_fresh "${1:-}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then storage_trim_main "$@"; fi
