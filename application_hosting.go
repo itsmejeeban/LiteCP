@@ -2,7 +2,7 @@ package main
 
 import("context";"io";"errors";"fmt";"hash/fnv";"net";"net/http";"os";"os/exec";"path/filepath";"regexp";"strings";"time")
 
-type ApplicationHosting struct {Language string `json:"language"`;Version string `json:"version"`;Command string `json:"command"`;SetupCommand string `json:"setupCommand,omitempty"`;Port int `json:"port"`;Container string `json:"container,omitempty"`;Enabled bool `json:"enabled"`;Stopped bool `json:"stopped,omitempty"`;Certificate string `json:"certificate,omitempty"`;CertificateKey string `json:"certificateKey,omitempty"`;Backup string `json:"backup,omitempty"`}
+type ApplicationHosting struct {StartupDiagnostic string `json:"startupDiagnostic,omitempty"`;Language string `json:"language"`;Version string `json:"version"`;Command string `json:"command"`;SetupCommand string `json:"setupCommand,omitempty"`;Port int `json:"port"`;Container string `json:"container,omitempty"`;Enabled bool `json:"enabled"`;Stopped bool `json:"stopped,omitempty"`;Certificate string `json:"certificate,omitempty"`;CertificateKey string `json:"certificateKey,omitempty"`;Backup string `json:"backup,omitempty"`}
 var hostingImages=map[string]map[string]string{
  "node":{"22":"docker.io/library/node:22-bookworm-slim","24":"docker.io/library/node:24-bookworm-slim"},
  "python":{"3.11":"docker.io/library/python:3.11-slim-bookworm","3.12":"docker.io/library/python:3.12-slim-bookworm","3.13":"docker.io/library/python:3.13-slim-bookworm","3.14":"docker.io/library/python:3.14-slim"},
@@ -129,14 +129,16 @@ func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
  }
  if site.Application==nil||site.Application.Language!=input.Language{writeError(w,400,"Configure this website application first");return}
  app:=*site.Application;site.Application=&app
+ if input.Action=="logs" && app.StartupDiagnostic!="" {writeJSON(w,200,map[string]string{"logs":app.StartupDiagnostic});return}
  if input.Action=="logs"{if app.Container==""{writeJSON(w,200,map[string]string{"logs":"No application container has been started."});return};output,err:=a.system.applicationHostCommand(r.Context(),15*time.Second,"podman","logs","--tail","150",app.Container);if err!=nil{writeError(w,502,"Application logs unavailable");return};writeJSON(w,200,map[string]string{"logs":output});return}
  if !input.Confirm{writeError(w,400,"Confirm application service changes");return}
  if err:=validateApplicationHosting(*site,app);err!=nil{writeError(w,400,err.Error());return}
  switch input.Action{
  case "start":
+  if err:=a.system.checkApplicationNetworking(r.Context());err!=nil{app.StartupDiagnostic=err.Error();_ = save();writeError(w,503,err.Error());return}
   if app.Enabled{
    if _,err:=a.system.preserveApplicationNginx(*site,&app);err!=nil{writeError(w,502,err.Error());return}
-   if err:=a.system.startApplicationContainer(r.Context(),app);err!=nil{writeError(w,502,err.Error());return};app.Stopped=false
+   if err:=a.system.startApplicationContainer(r.Context(),app);err!=nil{app.StartupDiagnostic=applicationStartupDiagnostic("",err,app);_ = save();writeError(w,502,app.StartupDiagnostic);return};app.StartupDiagnostic="";app.Stopped=false
    if err:=a.system.writeApplicationProxy(r.Context(),*site);err!=nil{_ = a.system.stopApplicationContainer(context.Background(),app.Container);writeError(w,502,"Cannot restore application routing: "+err.Error());return}
    if err:=save();err!=nil{writeError(w,500,"Application is running; certificate state could not be saved");return};writeJSON(w,200,map[string]bool{"ok":true});return
   }
@@ -146,9 +148,9 @@ func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
   if _,err:=a.system.applicationHostCommand(r.Context(),10*time.Minute,"podman","pull",hostingImages[app.Language][app.Version]);err!=nil{writeError(w,502,"Runtime image download failed; existing website unchanged");return}
   id,err:=randomToken(8);if err!=nil{writeError(w,500,err.Error());return};name:="litecp-app-"+safeSiteID(site.ID)+"-"+safeSiteID(id)
   if app.SetupCommand!=""{if _,err:=a.system.applicationHostCommand(r.Context(),10*time.Minute,"podman",applicationContainerArgs(*site,app,name+"-setup",app.SetupCommand,false)...);err!=nil{app.Container=name+"-setup";site.Application=&app;_ = save();writeError(w,502,"Dependency setup failed. Uploaded files and setup container retained for review. Open logs to inspect the setup failure.");return}}
-  if _,err:=a.system.applicationHostCommand(r.Context(),time.Minute,"podman",applicationContainerArgs(*site,app,name,app.Command,true)...);err!=nil{writeError(w,502,"Application container could not start; website routing unchanged");return}
+  if output,err:=a.system.applicationHostCommand(r.Context(),time.Minute,"podman",applicationContainerArgs(*site,app,name,app.Command,true)...);err!=nil{app.Container=name;app.StartupDiagnostic=applicationStartupDiagnostic(output,err,app);if saveErr:=save();saveErr!=nil{writeError(w,500,"Application startup failed and diagnostic state could not be saved");return};writeError(w,502,"Application container could not start: "+app.StartupDiagnostic);return}
   if err:=applicationReady(r.Context(),app.Port);err!=nil{_ = a.system.stopApplicationContainer(context.Background(),name);app.Container=name;site.Application=&app;_ = save();writeError(w,502,err.Error());return}
-  app.Container=name;app.Enabled=true;site.Application=&app
+  app.StartupDiagnostic="";app.Container=name;app.Enabled=true;site.Application=&app
   if err:=a.system.writeApplicationProxy(r.Context(),*site);err!=nil{_ = a.system.stopApplicationContainer(context.Background(),name);writeError(w,502,"Application started but proxy validation failed: "+err.Error());return}
   if err:=save();err!=nil{restoreErr:=a.system.writeApplicationRouting(context.Background(),*site,previous);_ = a.system.stopApplicationContainer(context.Background(),name);if restoreErr!=nil{writeError(w,500,"Application state save failed; previous routing recovery failed: "+restoreErr.Error());return};writeError(w,500,"Application state save failed; previous routing restored");return}
   if _,err:=a.system.applicationHostCommand(r.Context(),30*time.Second,"podman","update","--restart=always",name);err!=nil{writeError(w,502,"Application is running, but boot restart policy could not be enabled");return}
@@ -177,7 +179,7 @@ func(s *System) stopApplicationContainer(ctx context.Context,name string)error{
  _,err:=s.applicationHostCommand(ctx,45*time.Second,"podman","stop",name);return err
 }
 func(s *System) startApplicationContainer(ctx context.Context,app ApplicationHosting)error{
- if _,err:=s.applicationHostCommand(ctx,time.Minute,"podman","start",app.Container);err!=nil{return errors.New("cannot start saved application container; check logs")}
+ if output,err:=s.applicationHostCommand(ctx,time.Minute,"podman","start",app.Container);err!=nil{return fmt.Errorf("cannot start saved application container: %s",applicationStartupDiagnostic(output,err,app))}
  if err:=applicationReady(ctx,app.Port);err!=nil{_ = s.stopApplicationContainer(context.Background(),app.Container);return err}
  if _,err:=s.applicationHostCommand(ctx,30*time.Second,"podman","update","--restart=always",app.Container);err!=nil{return errors.New("application is running, but boot restart policy could not be enabled")}
  if _,err:=s.applicationHostCommand(ctx,30*time.Second,"systemctl","enable","podman-restart.service");err!=nil{return errors.New("application is running, but boot restart service could not be enabled")};return nil

@@ -121,6 +121,9 @@ CGO_ENABLED=0 go build -p=1 -mod=readonly -trimpath -ldflags "-s -w -X main.vers
 cp --preserve=mode /usr/local/bin/litecp "$work/previous-litecp"
 if [[ -f /usr/local/lib/litecp/system-snapshot.py ]]; then cp -p /usr/local/lib/litecp/system-snapshot.py "$work/previous-system-snapshot.py"; fi
 python3 "$work/source/scripts/write-panel-recovery-manifest.py" "$work"
+if command -v podman >/dev/null 2>&1; then
+  bash "$work/source/scripts/install-application-hosting.sh" --repair-if-needed
+fi
 bash "$work/source/scripts/install-privilege-services.sh" --prepare-only
 check_recovery_space "$work"
 completed_stages=2

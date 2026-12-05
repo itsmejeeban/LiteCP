@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="6.0.70"
+LITECP_VERSION="6.0.71"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -150,7 +150,7 @@ done
 
 if [[ "${NEEDS_PHP73_CONTAINER}" -eq 1 ]]; then
   info "Building the isolated PHP 7.3 FPM compatibility runtime"
-  dnf install -y podman
+  bash "${SCRIPT_DIR}/install-application-hosting.sh"
   PHP73_IMAGE="localhost/litecp-php73:7.3.33-3"
   PHP73_BASE_IMAGE="docker.io/library/php:7.3.33-fpm-bullseye"
   WEB_UID="$(id -u nginx)"
