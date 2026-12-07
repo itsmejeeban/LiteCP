@@ -6,7 +6,7 @@
  page.append(panel); const tools=document.createElement('div');tools.className='settings-body';
  tools.innerHTML='<div class="button-row"><button type="button" class="button button-secondary" data-backup-tab="available">Available backups</button><button type="button" class="button button-secondary" data-backup-tab="failed">Failed backups</button></div><label class="field"><span>Search website</span><input type="search" data-backup-search placeholder="Search by domain"></label><div data-backup-failures hidden></div>';
  panel.querySelector('.panel-head').after(tools);
- let tab='available';
+ let tab='available'; const failedSelection=new Set();
  function filterBackups(){
   const query=tools.querySelector('[data-backup-search]').value.trim().toLowerCase();
   panel.querySelector('[data-restore-list]').hidden=tab!=='available';
@@ -14,10 +14,51 @@
   panel.querySelectorAll('[data-restore-list] tbody tr').forEach(row=>row.hidden=!row.cells[0].textContent.toLowerCase().includes(query));
   const failed=tools.querySelector('[data-backup-failures]');failed.hidden=tab!=='failed';
   const rows=(cp.state()?.backups||[]).filter(b=>/fail|error|interrupt/i.test(b.status)&&b.domain.toLowerCase().includes(query));
-  failed.innerHTML='<table class="data-table"><thead><tr><th>Website</th><th>Failed at</th><th>Details</th><th>Action</th></tr></thead><tbody>'+rows.map(b=>'<tr><td>'+esc(b.domain)+'</td><td>'+esc(b.failedAt&&!b.failedAt.startsWith('0001-')?cp.formatDateTime(b.failedAt):'Not recorded (older backup)')+'</td><td>'+esc(b.failureReason||b.status)+'</td><td><button type="button" class="button button-secondary" data-retry-backup="'+esc(b.id)+'">Retry backup</button></td></tr>').join('')+'</tbody></table><h3>Storage verification failures</h3><p>Retry verification checks existing archives. Host-key mismatches require verification before updating the saved destination fingerprint.</p>'+esc(panel.querySelector('[data-restore-warnings]').textContent)+'<p><button type="button" class="button button-secondary" data-retry-verification>Retry verification</button></p>';
+  failed.innerHTML='<div class="button-row"><label><input type="checkbox" data-select-failed-all> Select all matching backups</label><span>'+failedSelection.size+' selected</span><button type="button" class="button button-primary" data-retry-selected>Retry selected</button><button type="button" class="button button-secondary" data-cancel-selection>Cancel selection</button></div><table class="data-table"><thead><tr><th>Website</th><th>Failed at</th><th>Details</th><th>Action</th></tr></thead><tbody>'+rows.map(b=>'<tr><td><input type="checkbox" data-select-failed="'+esc(b.id)+'" aria-label="Select failed backup for '+esc(b.domain)+'" '+(failedSelection.has(b.id)?'checked':'')+'> '+esc(b.domain)+'</td><td>'+esc(b.failedAt&&!b.failedAt.startsWith('0001-')?cp.formatDateTime(b.failedAt):'Not recorded (older backup)')+'</td><td>'+esc(b.failureReason||b.status)+'</td><td><button type="button" class="button button-secondary" data-retry-backup="'+esc(b.id)+'">Retry backup</button></td></tr>').join('')+'</tbody></table><h3>Storage verification failures</h3><p>Retry verification checks existing archives. Host-key mismatches require verification before updating the saved destination fingerprint.</p>'+esc(panel.querySelector('[data-restore-warnings]').textContent)+'<p><button type="button" class="button button-secondary" data-retry-verification>Retry verification</button></p>';
+  const all=failed.querySelector('[data-select-failed-all]');
+  all.checked=rows.length>0&&rows.every(b=>failedSelection.has(b.id));
+  all.indeterminate=rows.some(b=>failedSelection.has(b.id))&&!all.checked;
+  failed.querySelectorAll('button,input').forEach(control=>control.disabled=actionLocked());
+  failed.querySelector('[data-retry-selected]').disabled=actionLocked()||!failedSelection.size;
+  failed.querySelector('[data-cancel-selection]').disabled=actionLocked()||!failedSelection.size;
  }
- tools.addEventListener('input',filterBackups);
+
+ tools.addEventListener('input',event=>{if(event.target.matches('[data-backup-search]'))filterBackups();});
+ tools.addEventListener('change',event=>{
+  if(actionLocked())return;
+  if(event.target.matches('[data-select-failed]')){
+   if(event.target.checked)failedSelection.add(event.target.dataset.selectFailed);else failedSelection.delete(event.target.dataset.selectFailed);
+  }else if(event.target.matches('[data-select-failed-all]')){
+   tools.querySelectorAll('[data-select-failed]').forEach(input=>{
+    if(event.target.checked)failedSelection.add(input.dataset.selectFailed);else failedSelection.delete(input.dataset.selectFailed);
+   });
+  }else return;
+  filterBackups();
+ });
+ async function retrySelected(){
+  if(actionLocked()||!failedSelection.size)return;
+  const backups=(cp.state()?.backups||[]).filter(b=>failedSelection.has(b.id));
+  const sites=new Map();
+  for(const backup of backups)if(!sites.has(backup.siteId))sites.set(backup.siteId,backup);
+  deleting=true;syncActions();filterBackups();
+  const runStartedAt=new Date().toISOString();let queued=0;const errors=[];
+  try{
+   for(const backup of sites.values()){
+    try{
+     await cp.api('/api/backups',{method:'POST',body:{siteId:backup.siteId,destinationId:backup.destinationId||'',runStartedAt}});
+     queued++;
+     for(const row of backups)if(row.siteId===backup.siteId)failedSelection.delete(row.id);
+    }catch(error){errors.push(backup.domain+': '+error.message);}
+   }
+   await cp.refresh();
+   cp.showToast('Backup retries',queued+' website(s) queued. '+errors.length+' failed.'+(errors.length?' '+errors.join(' | '):''),errors.length?'error':'info');
+  }catch(error){cp.handleError(error);}
+  finally{deleting=false;syncActions();filterBackups();}
+ }
+
  tools.addEventListener('click',async event=>{
+  if(event.target.closest('[data-cancel-selection]')){if(!actionLocked()){failedSelection.clear();filterBackups();}return;}
+  if(event.target.closest('[data-retry-selected]'))return retrySelected();
   const choice=event.target.closest('[data-backup-tab]');if(choice){tab=choice.dataset.backupTab;filterBackups();return;}
   if(event.target.closest('[data-retry-verification]')){await refreshInventory();return;}
   const retry=event.target.closest('[data-retry-backup]');if(!retry||actionLocked())return;
