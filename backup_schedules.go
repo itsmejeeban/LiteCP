@@ -239,11 +239,17 @@ func (a *App) runBackupSchedule(schedule BackupSchedule) error {
 			return fmt.Errorf("destination no longer exists")
 		}
 	}
+	started := time.Now().UTC()
+	if destination != nil {
+		grouped := backupRunDestination(*destination, started)
+		destination = &grouped
+	}
 	for _, site := range sites {
 		backup, err := a.system.CreateBackup(ctx, site, a.store.websiteBackupDatabases(site.ID))
 		if err != nil {
 			return fmt.Errorf("%s: %w", site.Domain, err)
 		}
+		backup.RunFolder = backupRunFolder(started)
 		backup.ScheduleID = schedule.ID
 		var uploadErr error
 		if destination != nil {

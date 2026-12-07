@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "6.0.71"
+var version = "6.0.72"
 var buildRevision = ""
 
 //go:embed web/*
@@ -1260,6 +1260,7 @@ func (a *App) deleteSite(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) createBackup(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		RunStartedAt time.Time `json:"runStartedAt,omitempty"`
 		SiteID        string `json:"siteId"`
 		DestinationID string `json:"destinationId"`
 	}
@@ -1280,7 +1281,9 @@ func (a *App) createBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	job, err := a.enqueueBackup(*site, destination)
+	started := input.RunStartedAt
+	if started.IsZero() { started = time.Now().UTC() }
+	job, err := a.enqueueBackupRun(*site, destination, started)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return

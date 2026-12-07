@@ -43,11 +43,19 @@ func (s *Store) saveBackupRequest(backup Backup, enqueue bool) error {
 }
 
 func (a *App) enqueueBackup(site Site, destination *BackupDestination) (Backup, error) {
+	return a.enqueueBackupRun(site, destination, time.Now().UTC())
+}
+
+func (a *App) enqueueBackupRun(site Site, destination *BackupDestination, started time.Time) (Backup, error) {
+	if destination != nil {
+		grouped := backupRunDestination(*destination, started)
+		destination = &grouped
+	}
 	id, err := randomToken(16)
 	if err != nil {
 		return Backup{}, err
 	}
-	job := Backup{ID: id, SiteID: site.ID, Domain: site.Domain, CreatedAt: time.Now().UTC(), Status: "queued"}
+	job := Backup{RunFolder: backupRunFolder(started), ID: id, SiteID: site.ID, Domain: site.Domain, CreatedAt: time.Now().UTC(), Status: "queued"}
 	if destination != nil {
 		job.DestinationID = destination.ID
 		job.DestinationName = destination.Name

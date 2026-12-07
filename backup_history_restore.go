@@ -25,6 +25,15 @@ func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestinatio
 	if err := validateBackupDestination(*d, true); err != nil {
 		return err
 	}
+	if b.RunFolder != "" {
+		stamp, err := time.Parse("2006-01-02_15-04-05.000000000_UTC", b.RunFolder)
+		if err != nil || backupRunFolder(stamp) != b.RunFolder {
+			return errors.New("Invalid backup run folder")
+		}
+		grouped := *d
+		grouped.RemotePath = path.Join(d.RemotePath, b.RunFolder)
+		d = &grouped
+	}
 	expected := (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: path.Join(d.RemotePath, filepath.Base(b.Path))}).String()
 	if b.RemotePath != expected {
 		return errors.New("Recorded remote location does not match the saved destination; restore its original configuration first")

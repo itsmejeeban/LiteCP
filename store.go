@@ -43,7 +43,8 @@ type Site struct {
 }
 
 type Backup struct {
-	FailureReason string `json:"failureReason,omitempty"`
+	RunFolder         string    `json:"runFolder,omitempty"`
+	FailureReason     string    `json:"failureReason,omitempty"`
 	ScheduleID        string    `json:"scheduleId,omitempty"`
 	ID                string    `json:"id"`
 	SiteID            string    `json:"siteId"`
@@ -146,7 +147,7 @@ type Admin struct {
 }
 
 type Config struct {
-	TrustWHMCSAdminSSO bool `json:"trustWHMCSAdminSSO,omitempty"`
+	TrustWHMCSAdminSSO bool                `json:"trustWHMCSAdminSSO,omitempty"`
 	Operators          []PanelOperator     `json:"operators,omitempty"`
 	APIRules           []APIRule           `json:"apiRules,omitempty"`
 	APICredentials     []APICredential     `json:"apiCredentials,omitempty"`
