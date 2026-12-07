@@ -8,6 +8,8 @@ source /etc/os-release
 for feature in "$@"; do [[ $feature == mail || $feature == antivirus || $feature == waf || $feature == antispam ]] || { echo "Unknown feature: $feature"; exit 1; }; done
 exec 9>/run/litecp-feature-installer.lock
 flock -n 9 || { echo 'Another feature installer is running.' >&2; exit 1; }
+source "$(dirname -- "${BASH_SOURCE[0]}")/prepare-low-memory.sh"
+litecp_memory_prepare
 BACKUP=/var/backups/litecp/feature-install-$(date -u +%Y%m%dT%H%M%SZ)
 install -d -m 0700 "$BACKUP"
 FEATURE_TMP=$(mktemp -d "$BACKUP/downloads.XXXXXXXX")
@@ -403,14 +405,14 @@ install_waf() {
       download https://github.com/lloyd/yajl/archive/refs/tags/2.1.0.tar.gz 3fb73364a5a30efe615046d07e6db9d09fd2b41c763c5f7d3bfb121cd5c5ac5a yajl.tar.gz
       tar -xzf "$FEATURE_TMP/yajl.tar.gz" -C "$FEATURE_TMP"
       cmake -S "$FEATURE_TMP/yajl-2.1.0" -B "$FEATURE_TMP/yajl-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/modsecurity
-      cmake --build "$FEATURE_TMP/yajl-build" --parallel 2
+      cmake --build "$FEATURE_TMP/yajl-build" --parallel "${LITECP_BUILD_JOBS}"
       cmake --install "$FEATURE_TMP/yajl-build"
     fi
     download https://github.com/owasp-modsecurity/ModSecurity/releases/download/v3.0.16/modsecurity-v3.0.16.tar.gz 739be3c71b1939f14e91afe1eeae654acbd440da11bd29790458840bc315b4c0 modsecurity.tar.gz
     download https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/download/v1.0.4/ModSecurity-nginx-v1.0.4.tar.gz 6bdc7570911be884c1e43aaf85046137f9fde0cfa0dd4a55b853c81c45a13313 connector.tar.gz
     tar -xzf "$FEATURE_TMP/modsecurity.tar.gz" -C "$FEATURE_TMP"
     tar -xzf "$FEATURE_TMP/connector.tar.gz" -C "$FEATURE_TMP"
-    (cd "$FEATURE_TMP/modsecurity-v3.0.16"; PKG_CONFIG_PATH=/usr/local/modsecurity/share/pkgconfig:${PKG_CONFIG_PATH:-} ./configure --prefix=/usr/local/modsecurity --with-yajl=/usr/local/modsecurity --disable-doxygen-doc; make -j2; make install)
+    (cd "$FEATURE_TMP/modsecurity-v3.0.16"; PKG_CONFIG_PATH=/usr/local/modsecurity/share/pkgconfig:${PKG_CONFIG_PATH:-} ./configure --prefix=/usr/local/modsecurity --with-yajl=/usr/local/modsecurity --disable-doxygen-doc; make -j"${LITECP_BUILD_JOBS}"; make install)
     local nginx_source
     # Consume the complete rpm file list instead of exiting awk after the first
     # match. With pipefail enabled, an early awk exit can SIGPIPE rpm and make a
@@ -418,7 +420,7 @@ install_waf() {
     nginx_source=$(rpm -ql nginx-mod-devel | awk '/\/configure$/ && !found {sub(/\/configure$/,"",$0);print;found=1}')
     [[ -n $nginx_source && -d $nginx_source ]] || { echo 'Distro Nginx source tree not found.' >&2; return 1; }
     cp -a "$nginx_source" "$FEATURE_TMP/nginx"
-    (cd "$FEATURE_TMP/nginx"; MODSECURITY_INC=/usr/local/modsecurity/include MODSECURITY_LIB=/usr/local/modsecurity/lib ./configure --with-compat --with-http_ssl_module --add-dynamic-module="$FEATURE_TMP/ModSecurity-nginx-v1.0.4"; make -j2 modules)
+    (cd "$FEATURE_TMP/nginx"; MODSECURITY_INC=/usr/local/modsecurity/include MODSECURITY_LIB=/usr/local/modsecurity/lib ./configure --with-compat --with-http_ssl_module --add-dynamic-module="$FEATURE_TMP/ModSecurity-nginx-v1.0.4"; make -j"${LITECP_BUILD_JOBS}" modules)
     install -d -m 0755 /usr/lib64/nginx/modules
     install -m 0755 "$FEATURE_TMP/nginx/objs/ngx_http_modsecurity_module.so" /usr/lib64/nginx/modules/ngx_http_modsecurity_module.so
     printf '/usr/local/modsecurity/lib\n' > /etc/ld.so.conf.d/litecp-modsecurity.conf

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="6.0.75"
+LITECP_VERSION="6.0.76"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -20,6 +20,9 @@ OS_ID="${ID,,}"
 if systemctl list-unit-files mariadb.service --no-legend 2>/dev/null | grep -q '^mariadb.service'; then
   fail "MariaDB is installed. LiteCP now requires MySQL; migrate and remove MariaDB before installing or upgrading LiteCP."
 fi
+source "${SCRIPT_DIR}/prepare-low-memory.sh"
+litecp_memory_prepare
+
 DATABASE_ENGINE="mysql"
 if [[ "${OS_ID}" == "ubuntu" ]]; then
   DATABASE_PACKAGE="mysql-server"

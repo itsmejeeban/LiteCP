@@ -107,7 +107,8 @@ passwords, 2FA or network access restrictions.
 - Ubuntu 22.04 or 24.04 (x86_64 or aarch64)
 - AlmaLinux 8, 9, or 10 (x86_64 or aarch64)
 - A fresh VPS is strongly recommended
-- At least 1 GB RAM; 2 GB or more is more comfortable for database, mail, and PHP traffic
+- Use at least 4 GB RAM for the full hosting feature set; 8 GB is recommended for production with mail, antivirus and application hosting.
+- Below 4 GB, installation uses one compiler job. With no active swap, interactive installation offers a persistent 2 GiB swap file. It checks root filesystem support and at least 3 GiB free space, preserves existing swap, and backs up fstab. Set LITECP_SWAP_MODE=auto to accept or LITECP_SWAP_MODE=skip to decline in unattended installation. Swap is slower than physical RAM and does not guarantee sufficient capacity for every workload.
 
 Ubuntu 22.04 and 24.04 receive the requested PHP versions through the co-installable Ondřej Surý PHP PPA. AlmaLinux uses native parallel Remi Software Collection packages. Because Remi does not publish PHP 7.3 for AlmaLinux 10, LiteCP runs PHP 7.3 there in a resource-limited Podman container based on the final official PHP 7.3 FPM image. The FastCGI socket and database stay local to the VPS. PHP 7.3, 7.4, and 8.1 are end-of-life and should only be used temporarily for legacy application upgrades.
 
