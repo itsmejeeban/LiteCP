@@ -4,17 +4,27 @@
   let busy = false;
   const picker = document.querySelector("#backupSite");
   const host = document.createElement("div");
+  const searchLabel = document.createElement("label");
+  searchLabel.className = "field";
+  searchLabel.innerHTML = '<span>Search domain</span><input type="search" placeholder="Search by domain" aria-label="Search domain for backup">';
+  const search = searchLabel.querySelector("input");
+  picker.closest("label").after(searchLabel);
+  searchLabel.after(host);
+  search.addEventListener("input", () => { page = 0; render(); });
   picker.required = false;
   picker.closest("label").style.display = "none";
-  picker.closest("label").after(host);
+
   function render() {
-    const sites = window.LiteCP?.state()?.sites || [];
-    const valid = new Set(sites.map(site => site.id));
+    const allSites = window.LiteCP?.state()?.sites || [];
+    const query = search.value.trim().toLowerCase();
+    const sites = allSites.filter(site => site.domain.toLowerCase().includes(query));
+    const valid = new Set(allSites.map(site => site.id));
     for (const id of selected) if (!valid.has(id)) selected.delete(id);
     page = Math.min(page, Math.max(0, Math.ceil(sites.length / 10) - 1));
     const escape = window.LiteCP.escapeHTML;
-    host.innerHTML = '<label><input type="checkbox" data-all> Select all websites</label>' +
+    host.innerHTML = '<label><input type="checkbox" data-all> Select all matching websites</label>' +
       '<p>' + selected.size + ' selected</p>' +
+      (sites.length ? '' : '<p>No matching websites.</p>') +
       sites.slice(page * 10, page * 10 + 10).map(site =>
         '<label style="display:block;padding:0.5rem 0"><input type="checkbox" data-site="' + escape(site.id) + '"' +
         (selected.has(site.id) ? ' checked' : '') + '> ' + escape(site.domain) + '</label>').join('') +
@@ -22,16 +32,21 @@
       (page + 1) + ' of ' + Math.max(1, Math.ceil(sites.length / 10)) +
       '</span><button type="button" class="button button-secondary" data-next>Next</button></div>';
     const all = host.querySelector('[data-all]');
-    all.checked = sites.length > 0 && selected.size === sites.length;
-    all.indeterminate = selected.size > 0 && selected.size < sites.length;
+    all.checked = sites.length > 0 && sites.every(site => selected.has(site.id));
+    all.indeterminate = sites.some(site => selected.has(site.id)) && !all.checked;
+    all.disabled = busy || !sites.length;
     host.querySelector('[data-prev]').disabled = page === 0;
     host.querySelector('[data-next]').disabled = (page + 1) * 10 >= sites.length;
-    host.querySelectorAll('input').forEach(input => input.disabled = busy);
+    host.querySelectorAll('[data-site]').forEach(input => input.disabled = busy);
   }
   host.addEventListener('change', event => {
     if (event.target.matches('[data-all]')) {
-      selected.clear();
-      if (event.target.checked) for (const site of window.LiteCP.state().sites || []) selected.add(site.id);
+      const query = search.value.trim().toLowerCase();
+      for (const site of window.LiteCP.state().sites || []) {
+        if (!site.domain.toLowerCase().includes(query)) continue;
+        if (event.target.checked) selected.add(site.id);
+        else selected.delete(site.id);
+      }
     } else if (event.target.dataset.site) {
       if (event.target.checked) selected.add(event.target.dataset.site);
       else selected.delete(event.target.dataset.site);
