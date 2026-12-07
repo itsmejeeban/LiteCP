@@ -43,6 +43,7 @@ type Site struct {
 }
 
 type Backup struct {
+	FailedAt          time.Time `json:"failedAt,omitempty"`
 	RunFolder         string    `json:"runFolder,omitempty"`
 	FailureReason     string    `json:"failureReason,omitempty"`
 	ScheduleID        string    `json:"scheduleId,omitempty"`

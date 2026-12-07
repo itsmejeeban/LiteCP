@@ -70,6 +70,9 @@ func (a *App) enqueueBackupRun(site Site, destination *BackupDestination, starte
 		defer cancel()
 		finish := func(status string) bool {
 			job.Status = status
+			if status == "failed" || status == "remote failed" {
+				job.FailedAt = time.Now().UTC()
+			}
 			if err := a.store.saveBackupRequest(job, false); err != nil {
 				a.store.AddActivity("Backup history error", site.Domain+": backup state could not be saved; retained files need review.", "warning")
 				return false

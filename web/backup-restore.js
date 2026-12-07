@@ -3,6 +3,29 @@
  const cp=window.LiteCP,esc=cp.escapeHTML,page=document.querySelector('[data-page-view="backups"]');
  const panel=document.createElement('article');panel.id='backupRestoreInventory';panel.className='panel';
  panel.innerHTML='<div class="panel-head"><div><h2>Available backups</h2><p>Verified local website archives and recorded remote backups.</p></div><button type="button" class="button button-secondary" data-restore-refresh>Refresh</button></div><div class="settings-body"><p role="status" data-restore-status>Open Restore to check available backups.</p><div data-restore-warnings></div><div class="table-scroll" data-restore-list></div></div>';
+ page.append(panel); const tools=document.createElement('div');tools.className='settings-body';
+ tools.innerHTML='<div class="button-row"><button type="button" class="button button-secondary" data-backup-tab="available">Available backups</button><button type="button" class="button button-secondary" data-backup-tab="failed">Failed backups</button></div><label class="field"><span>Search website</span><input type="search" data-backup-search placeholder="Search by domain"></label><div data-backup-failures hidden></div>';
+ panel.querySelector('.panel-head').after(tools);
+ let tab='available';
+ function filterBackups(){
+  const query=tools.querySelector('[data-backup-search]').value.trim().toLowerCase();
+  panel.querySelector('[data-restore-list]').hidden=tab!=='available';
+  panel.querySelector('[data-restore-warnings]').hidden=true;
+  panel.querySelectorAll('[data-restore-list] tbody tr').forEach(row=>row.hidden=!row.cells[0].textContent.toLowerCase().includes(query));
+  const failed=tools.querySelector('[data-backup-failures]');failed.hidden=tab!=='failed';
+  const rows=(cp.state()?.backups||[]).filter(b=>/fail|error|interrupt/i.test(b.status)&&b.domain.toLowerCase().includes(query));
+  failed.innerHTML='<table class="data-table"><thead><tr><th>Website</th><th>Failed at</th><th>Details</th><th>Action</th></tr></thead><tbody>'+rows.map(b=>'<tr><td>'+esc(b.domain)+'</td><td>'+esc(b.failedAt&&!b.failedAt.startsWith('0001-')?cp.formatDateTime(b.failedAt):'Not recorded (older backup)')+'</td><td>'+esc(b.failureReason||b.status)+'</td><td><button type="button" class="button button-secondary" data-retry-backup="'+esc(b.id)+'">Retry backup</button></td></tr>').join('')+'</tbody></table><h3>Storage verification failures</h3><p>Retry verification checks existing archives. Host-key mismatches require verification before updating the saved destination fingerprint.</p>'+esc(panel.querySelector('[data-restore-warnings]').textContent)+'<p><button type="button" class="button button-secondary" data-retry-verification>Retry verification</button></p>';
+ }
+ tools.addEventListener('input',filterBackups);
+ tools.addEventListener('click',async event=>{
+  const choice=event.target.closest('[data-backup-tab]');if(choice){tab=choice.dataset.backupTab;filterBackups();return;}
+  if(event.target.closest('[data-retry-verification]')){await refreshInventory();return;}
+  const retry=event.target.closest('[data-retry-backup]');if(!retry||actionLocked())return;
+  const backup=(cp.state()?.backups||[]).find(b=>b.id===retry.dataset.retryBackup);if(!backup)return;
+  deleting=true;syncActions();retry.disabled=true;
+  try{await cp.api('/api/backups',{method:'POST',body:{siteId:backup.siteId,destinationId:backup.destinationId||''}});await cp.refresh();cp.showToast('Backup queued',backup.domain+' was queued for retry.');filterBackups();}
+  catch(error){cp.handleError(error);}finally{deleting=false;syncActions();retry.disabled=false;}
+ });
  page.append(panel);let items=[],loadPromise=null,inventoryGeneration=0;
  let running=false,confirming=false,deleting=false;
  const actionLocked=()=>running||confirming||deleting;
@@ -17,6 +40,7 @@
    items=data.items||[];
    panel.querySelector('[data-restore-list]').innerHTML=items.length?'<table class="data-table"><thead><tr><th>Website / backup</th><th>Created</th><th>Size</th><th>Storage</th><th>Action</th></tr></thead><tbody>'+items.map((b,i)=>`<tr><td><strong>${esc(b.domain)}</strong><br><small>${esc(b.name)}</small></td><td>${esc(cp.formatDateTime(b.createdAt))}</td><td>${cp.formatBytes(b.size)}</td><td>${b.local?'Local':''}${b.local&&b.remote?' + ':''}${b.remote?'Remote: '+esc(b.destination):''}</td><td><div class="backup-restore-action"><button type="button" class="button button-primary" data-restore-index="${i}">Restore</button><button type="button" class="button danger" data-delete-backup-index="${i}" aria-label="Delete backup ${esc(b.name)} for ${esc(b.domain)}">Delete</button>${b.websiteExists?'':'<small>Website will be created automatically</small>'}</div></td></tr>`).join('')+'</tbody></table>':'<p>No available restorable backups found.</p>';
    panel.querySelector('[data-restore-warnings]').textContent=(data.warnings||[]).join(' | ');
+   filterBackups();
    status.textContent=items.length+' available backup(s). Remote checks cover backups recorded by this LiteCP installation.';
   }catch(error){if(generation===inventoryGeneration)status.textContent='Could not check backups: '+error.message;}})();
   loadPromise=request;
