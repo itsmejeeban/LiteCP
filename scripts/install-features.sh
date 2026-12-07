@@ -10,6 +10,7 @@ exec 9>/run/litecp-feature-installer.lock
 flock -n 9 || { echo 'Another feature installer is running.' >&2; exit 1; }
 source "$(dirname -- "${BASH_SOURCE[0]}")/prepare-low-memory.sh"
 litecp_memory_prepare
+litecp_memory_lock
 BACKUP=/var/backups/litecp/feature-install-$(date -u +%Y%m%dT%H%M%SZ)
 install -d -m 0700 "$BACKUP"
 FEATURE_TMP=$(mktemp -d "$BACKUP/downloads.XXXXXXXX")

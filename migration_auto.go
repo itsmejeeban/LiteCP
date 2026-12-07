@@ -200,6 +200,10 @@ func planEmptyMigrationAppDatabase(content, database, filename string) (migratio
 }
 
 func (a *App) performAutoMigration(job *LiveMigrationJob, overwrite bool) {
+	a.performAutoMigrationContext(context.Background(), job, overwrite)
+}
+
+func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigrationJob, overwrite bool) {
 	fail := func(err error) {
 		if errors.Is(err, context.Canceled) || a.liveMigrationCancelled(job.ID) {
 			setLiveJobStage(job, job.Stage, "cancelled", "Migration cancelled. Captured files and source credentials were retained and were not deleted.")
@@ -215,6 +219,13 @@ func (a *App) performAutoMigration(job *LiveMigrationJob, overwrite bool) {
 		setLiveJobStage(job, "restore", "restore-review", message)
 		_ = a.saveLiveJob(job)
 	}
+	next, release, slotErr := enterMemoryJob(parent)
+	if slotErr != nil {
+		fail(slotErr)
+		return
+	}
+	defer release()
+	parent = next
 	if a.liveMigrationCancelled(job.ID) {
 		fail(context.Canceled)
 		return
@@ -260,7 +271,7 @@ func (a *App) performAutoMigration(job *LiveMigrationJob, overwrite bool) {
 			fail(e)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+		ctx, cancel := context.WithTimeout(parent, 45*time.Minute)
 		defer cancel()
 		liveJobMu.Lock()
 		liveCancels[job.ID] = cancel
@@ -390,8 +401,9 @@ func (a *App) performAutoMigration(job *LiveMigrationJob, overwrite bool) {
 			return
 		}
 	}
-	baseCtx, timeoutCancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	baseCtx, timeoutCancel := context.WithTimeout(parent, 45*time.Minute)
 	ctx, cancel := context.WithCancel(baseCtx)
+
 	liveJobMu.Lock()
 	liveCancels[job.ID] = cancel
 	liveJobMu.Unlock()

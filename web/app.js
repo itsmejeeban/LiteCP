@@ -433,6 +433,10 @@
     $("#firewallBackend").textContent = system.firewallBackend || "Firewall";
     $("#siteDatabaseLabel").textContent = `Create a ${system.databaseEngine || "database"} database`;
     $("#detailOS").textContent = system.os;
+    const profile = system.memoryProfile;
+    $("#detailMemoryProfile").textContent = profile ? `${profile.name} · ${(profile.physicalKiB / 1024).toFixed(0)} MiB physical RAM · ${profile.phpTuning || "Existing tuning preserved"}` : "Not reported";
+    $("#detailMemoryWarning").textContent = profile?.warning || "Swap is excluded from profile selection. Existing service tuning is retained.";
+
     $("#detailIP").textContent = system.ipAddress;
     $("#modalServerIP").textContent = system.ipAddress;
     $("#siteNavCount").textContent = currentState.sites.length;

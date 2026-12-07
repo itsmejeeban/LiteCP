@@ -1,6 +1,26 @@
 import types, importlib.util, pathlib, tempfile, unittest, zipfile, json, hashlib, os
 spec=importlib.util.spec_from_file_location('snapshot',pathlib.Path(__file__).with_name('system-snapshot.py'));s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
 class SnapshotTests(unittest.TestCase):
+ def test_memory_admission_does_not_change_normal_or_inspection(self):
+  self.assertIsNone(s.acquire_memory_slot(False,'create','unused'))
+  self.assertIsNone(s.acquire_memory_slot(True,'inspect','unused'))
+ def test_memory_admission_holds_and_releases_descriptor(self):
+  from unittest.mock import patch
+  import sys
+  calls=[]
+  fake=types.SimpleNamespace(LOCK_EX=2,LOCK_NB=4,flock=lambda file,flags:calls.append(flags))
+  with patch.dict(sys.modules,{'fcntl':fake}):
+   slot=s.acquire_memory_slot(True,'create',str(self.root/'memory.lock'))
+   self.assertFalse(slot.closed);self.assertEqual(calls,[6]);slot.close()
+ def test_memory_busy_is_actionable_before_snapshot_service_changes(self):
+  from unittest.mock import patch
+  import sys
+  def busy(*args):raise BlockingIOError()
+  fake=types.SimpleNamespace(LOCK_EX=2,LOCK_NB=4,flock=busy)
+  with patch.dict(sys.modules,{'fcntl':fake}):
+   with self.assertRaisesRegex(RuntimeError,'one backup, restore, scan or application build'):
+    s.acquire_memory_slot(True,'restore',str(self.root/'memory.lock'))
+
  def test_restore_remaps_dovecot_uid_to_destination(self):
   source='protocols = imap lmtp\nfirst_valid_uid = 991\n'
   self.assertEqual(s.remap_dovecot_vmail_uid(source,990),'protocols = imap lmtp\nfirst_valid_uid = 990\n')

@@ -224,6 +224,9 @@ func (a *App) startSnapshotJob(ctx context.Context, action, path, confirmation s
 		return fmt.Errorf("Snapshot filename already exists; try again")
 	}
 	args := []string{"--unit=litecp-system-snapshot", "--collect", "--on-active=3s", "--property=UMask=0077", "/usr/bin/python3", "/usr/local/lib/litecp/system-snapshot.py", action, path}
+	if detectedMemoryProfile().Name != "Normal" {
+		args = append(args, "--low-memory")
+	}
 	if confirmation != "" {
 		args = append(args, "--confirm", confirmation)
 	}

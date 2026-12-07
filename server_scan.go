@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -107,6 +108,11 @@ func runServerScan() error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("Server scans require root")
 	}
+	release, err := acquireMemoryJob(context.Background())
+	if err != nil {
+		return err
+	}
+	defer release()
 	command := exec.Command("/usr/bin/python3", "-c", serverScanWorker)
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr

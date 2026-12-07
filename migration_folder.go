@@ -187,6 +187,13 @@ func (a *App) restoreMigrationFolderArchive(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
+	next, release, slotErr := enterMemoryJob(ctx)
+	if slotErr != nil {
+		writeError(w, http.StatusConflict, slotErr.Error())
+		return
+	}
+	defer release()
+	ctx = next
 	preview, err := a.stageFolderMigration(ctx, input.Platform, archive)
 	if err != nil {
 		status := http.StatusUnprocessableEntity

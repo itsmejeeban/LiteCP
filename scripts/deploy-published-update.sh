@@ -9,6 +9,11 @@ for tool in go systemctl install cp curl python3 flock; do command -v "$tool" >/
 exec 9>/run/lock/litecp-panel-update.lock
 flock -n 9 || { echo 'A panel update or rollback is already running.' >&2; exit 1; }
 work="$PWD"
+source "$work/scripts/prepare-low-memory.sh"
+LITECP_MEMORY_REPORT_ONLY=1 litecp_memory_prepare
+litecp_memory_lock
+printf '[MEMORY] Update preserves existing PHP, database and swap settings.\n'
+
 switched=0
 snapshot_helper_switched=0
 rollback() {
@@ -49,6 +54,8 @@ if [[ -f /usr/local/lib/litecp/system-snapshot.py ]]; then
   cp --preserve=mode /usr/local/lib/litecp/system-snapshot.py "$work/previous-system-snapshot.py"
 fi
 snapshot_helper_switched=1
+install -m 0700 "$work/scripts/prepare-low-memory.sh" /usr/local/lib/litecp/prepare-low-memory.sh
+install -m 0644 "$work/deploy/memory-profile-threshold-kib" /usr/local/lib/litecp/memory-profile-threshold-kib
 install -m 0700 "$work/scripts/system-snapshot.py" /usr/local/lib/litecp/system-snapshot.py
 cmp "$work/scripts/system-snapshot.py" /usr/local/lib/litecp/system-snapshot.py
 install -m 0700 "$work/scripts/configure-private-updates.sh" /usr/local/lib/litecp/configure-private-updates.sh

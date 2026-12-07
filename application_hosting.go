@@ -135,6 +135,8 @@ func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
  if err:=validateApplicationHosting(*site,app);err!=nil{writeError(w,400,err.Error());return}
  switch input.Action{
  case "start":
+  next,release,slotErr:=enterMemoryJob(r.Context());if slotErr!=nil{writeError(w,409,slotErr.Error());return};defer release();r=r.WithContext(next)
+
   if err:=a.system.checkApplicationNetworking(r.Context());err!=nil{app.StartupDiagnostic=err.Error();_ = save();writeError(w,503,err.Error());return}
   if app.Enabled{
    if _,err:=a.system.preserveApplicationNginx(*site,&app);err!=nil{writeError(w,502,err.Error());return}

@@ -167,7 +167,13 @@ func (a *App) integrityRun(baseline bool) {
 	defer func() { integrityMu.Lock(); integrityBusy = false; integrityMu.Unlock() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	entries, scanErr := integrityCollect(ctx, integrityRoots)
+	var entries map[string]integrityEntry
+	release, scanErr := acquireMemoryJob(ctx)
+	if scanErr == nil {
+		defer release()
+		entries, scanErr = integrityCollect(ctx, integrityRoots)
+	}
+
 	integrityMu.Lock()
 	defer integrityMu.Unlock()
 	value, err := a.integrityRead()

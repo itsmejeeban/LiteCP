@@ -387,6 +387,15 @@ func (s *System) AntivirusAvailable() bool {
 }
 
 func (s *System) ScanManagedPath(ctx context.Context, site Site, relative string) (MalwareScanResult, error) {
+	if !s.demo {
+		next, release, err := enterMemoryJob(ctx)
+		if err != nil {
+			return MalwareScanResult{}, err
+		}
+		defer release()
+		ctx = next
+	}
+
 	if !s.AntivirusAvailable() {
 		return MalwareScanResult{}, errors.New("ClamAV is not installed; rerun the LiteCP installer with antivirus support")
 	}

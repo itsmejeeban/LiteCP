@@ -17,6 +17,12 @@ if ! timeout 10 systemctl show -p Version --value >/dev/null 2>&1; then
  echo 'Could not connect to systemd to inspect panel services.'
  exit 2
 fi
+if [[ -r /usr/local/lib/litecp/prepare-low-memory.sh ]]; then
+ (source /usr/local/lib/litecp/prepare-low-memory.sh; LITECP_MEMORY_REPORT_ONLY=1 litecp_memory_prepare) || echo '[ATTENTION] Cannot detect memory profile; tuning retained.'
+ echo '[MEMORY] Repair does not retune existing PHP pools, databases or swap.'
+else
+ echo '[MEMORY] Memory profile helper unavailable; update LiteCP to enable profile diagnostics.'
+fi
 issues=0; fixed=0
 fail(){ printf '[ATTENTION] %s\n' "$*"; issues=$((issues+1)); }
 ok(){ printf '[OK] %s\n' "$*"; }

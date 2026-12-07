@@ -109,6 +109,11 @@ PY
 completed_stages=1
 status running "Building LiteCP. Existing websites remain online."
 cd "$work/source"
+source "$work/source/scripts/prepare-low-memory.sh"
+LITECP_MEMORY_REPORT_ONLY=1 litecp_memory_prepare
+litecp_memory_lock
+printf '[MEMORY] Update preserves all existing PHP and database tuning.\n'
+
 BUILD_REVISION="$(python3 - "$work/source.tar.gz" <<'PY'
 import re,sys,tarfile
 with tarfile.open(sys.argv[1],'r:gz') as archive:
@@ -142,6 +147,8 @@ systemctl try-restart litecp-captcha.service
 install -d -m 0755 /usr/local/lib/litecp
 install -m 0700 "$work/source/scripts/system-snapshot.py" /usr/local/lib/litecp/system-snapshot.py
 install -m 0700 "$work/source/scripts/configure-private-updates.sh" /usr/local/lib/litecp/configure-private-updates.sh
+install -m 0700 "$work/source/scripts/prepare-low-memory.sh" /usr/local/lib/litecp/prepare-low-memory.sh
+install -m 0644 "$work/source/deploy/memory-profile-threshold-kib" /usr/local/lib/litecp/memory-profile-threshold-kib
 install -m 0700 "$work/source/scripts/panel-rollback.sh" /usr/local/lib/litecp/panel-rollback.sh
 bash "$work/source/scripts/repair-waf-labels.sh"
 python3 "$work/source/scripts/repair-dns-runtime.py"

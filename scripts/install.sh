@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="6.0.76"
+LITECP_VERSION="6.0.77"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -22,6 +22,20 @@ if systemctl list-unit-files mariadb.service --no-legend 2>/dev/null | grep -q '
 fi
 source "${SCRIPT_DIR}/prepare-low-memory.sh"
 litecp_memory_prepare
+litecp_memory_lock
+FRESH_INSTALL=0
+[[ -f /var/lib/litecp/config.json ]] || FRESH_INSTALL=1
+DATABASE_MEMORY_FRESH=$FRESH_INSTALL
+# Do not retune a pre-existing MySQL instance on a new panel installation.
+[[ ! -d /var/lib/mysql/mysql ]] || DATABASE_MEMORY_FRESH=0
+
+LITECP_MEMORY_TUNING_PROFILE=normal
+if [[ $FRESH_INSTALL == 1 ]]; then LITECP_MEMORY_TUNING_PROFILE=$LITECP_MEMORY_PROFILE; fi
+if [[ -r /etc/litecp/memory-profile ]]; then
+  SAVED_MEMORY_TUNING="$(cat /etc/litecp/memory-profile)"
+  case "$SAVED_MEMORY_TUNING" in low|normal) LITECP_MEMORY_TUNING_PROFILE=$SAVED_MEMORY_TUNING ;; *) info 'Unknown saved memory tuning; existing files will be preserved.' ;; esac
+fi
+
 
 DATABASE_ENGINE="mysql"
 if [[ "${OS_ID}" == "ubuntu" ]]; then
@@ -127,10 +141,10 @@ for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
     printf 'zend_extension=%s/ioncube_loader_lin_%s.so\n' "${PHP_EXTENSION_DIR}" "${PHP_VERSION}" > "/etc/php/${PHP_VERSION}/mods-available/ioncube.ini"
     phpenmod -v "${PHP_VERSION}" ioncube
     fi
-    install -m 0644 "${SOURCE_DIR}/deploy/php-litecp.ini" "/etc/php/${PHP_VERSION}/mods-available/litecp.ini"
+    litecp_memory_php_ini "${SOURCE_DIR}/deploy/php-litecp.ini" "/etc/php/${PHP_VERSION}/mods-available/litecp.ini"
     phpenmod -v "${PHP_VERSION}" litecp
     PHP_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
-    sed "s#@PHP_SOCKET@#${PHP_SOCKET}#g" "${SOURCE_DIR}/deploy/fpm-ubuntu.conf" > "/etc/php/${PHP_VERSION}/fpm/pool.d/zz-litecp.conf"
+    litecp_memory_php_pool "${SOURCE_DIR}/deploy/fpm-ubuntu.conf" "$PHP_SOCKET" "/etc/php/${PHP_VERSION}/fpm/pool.d/zz-litecp.conf"
   else
     PHP_BINARY="/opt/remi/php${PHP_COMPACT}/root/usr/bin/php"
     PHP_EXTENSION_DIR="$(${PHP_BINARY} -r 'echo ini_get("extension_dir");')"
@@ -138,10 +152,12 @@ for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
     install -m 0644 "${IONCUBE_LOADER}" "${PHP_EXTENSION_DIR}/ioncube_loader_lin_${PHP_VERSION}.so"
     printf 'zend_extension=%s/ioncube_loader_lin_%s.so\n' "${PHP_EXTENSION_DIR}" "${PHP_VERSION}" > "/etc/opt/remi/php${PHP_COMPACT}/php.d/00-ioncube.ini"
     fi
-    install -m 0644 "${SOURCE_DIR}/deploy/php-litecp.ini" "/etc/opt/remi/php${PHP_COMPACT}/php.d/99-litecp.ini"
+    litecp_memory_php_ini "${SOURCE_DIR}/deploy/php-litecp.ini" "/etc/opt/remi/php${PHP_COMPACT}/php.d/99-litecp.ini"
+    if [[ $LITECP_INI_CREATED == 1 ]] && ! grep -q '^mysqli.default_socket' "/etc/opt/remi/php${PHP_COMPACT}/php.d/99-litecp.ini"; then
     printf '\nmysqli.default_socket = /run/mysqld/mysqld.sock\npdo_mysql.default_socket = /run/mysqld/mysqld.sock\n' >> "/etc/opt/remi/php${PHP_COMPACT}/php.d/99-litecp.ini"
+    fi
     PHP_SOCKET="/var/opt/remi/php${PHP_COMPACT}/run/php-fpm/www.sock"
-    sed "s#@PHP_SOCKET@#${PHP_SOCKET}#g" "${SOURCE_DIR}/deploy/fpm-almalinux.conf" > "/etc/opt/remi/php${PHP_COMPACT}/php-fpm.d/zz-litecp.conf"
+    litecp_memory_php_pool "${SOURCE_DIR}/deploy/fpm-almalinux.conf" "$PHP_SOCKET" "/etc/opt/remi/php${PHP_COMPACT}/php-fpm.d/zz-litecp.conf"
   fi
   if [[ -f "${IONCUBE_LOADER}" ]]; then
   chmod 0644 "${PHP_EXTENSION_DIR}/ioncube_loader_lin_${PHP_VERSION}.so"
@@ -164,6 +180,7 @@ if [[ "${NEEDS_PHP73_CONTAINER}" -eq 1 ]]; then
       --build-arg "WEB_UID=${WEB_UID}" \
       --build-arg "WEB_GID=${WEB_GID}" \
       --build-arg "IONCUBE_ARCH=${IONCUBE_ARCH}" \
+      --build-arg "LITECP_BUILD_JOBS=${LITECP_BUILD_JOBS}" \
       --tag "${PHP73_IMAGE}" "${SOURCE_DIR}/deploy/php73"
   fi
   PHP73_VERSION_OUTPUT="$(podman run --rm "${PHP73_IMAGE}" php -v)"
@@ -187,8 +204,6 @@ EOF
 fi
 
 info "Building the LiteCP single-binary service"
-FRESH_INSTALL=0
-[[ -f /var/lib/litecp/config.json ]] || FRESH_INSTALL=1
 install -d -m 0700 /var/lib/litecp /var/backups/litecp
 install -d -m 0755 /usr/local/lib/litecp
 install -m 0700 "${SOURCE_DIR}/scripts/system-snapshot.py" /usr/local/lib/litecp/system-snapshot.py
@@ -222,8 +237,19 @@ else
   info "Existing installation preserved; automatic storage trim settings were not changed."
 fi
 install -d -m 0750 /etc/litecp /etc/litecp/tls /etc/litecp/mail /etc/litecp/php73-pools
-touch /etc/litecp/php73-pools.conf
-chmod 0640 /etc/litecp/php73-pools.conf
+if [[ "$FRESH_INSTALL" == 1 && ! -e /etc/litecp/memory-profile ]]; then
+  (set -o noclobber; printf '%s\n' "$LITECP_MEMORY_PROFILE" > /etc/litecp/memory-profile)
+  chmod 0644 /etc/litecp/memory-profile
+fi
+install -m 0700 "${SCRIPT_DIR}/prepare-low-memory.sh" /usr/local/lib/litecp/prepare-low-memory.sh
+install -m 0644 "${SOURCE_DIR}/deploy/memory-profile-threshold-kib" /usr/local/lib/litecp/memory-profile-threshold-kib
+if [[ ! -e /etc/litecp/php73-pools.conf && ! -L /etc/litecp/php73-pools.conf ]]; then
+  (set -o noclobber
+   if [[ $LITECP_MEMORY_TUNING_PROFILE == low && $FRESH_INSTALL == 1 ]]; then
+     printf '[global]\nprocess.max = 1\n[litecp_health]\npm.max_children = 1\nphp_admin_value[memory_limit] = 128M\n' > /etc/litecp/php73-pools.conf
+   else : > /etc/litecp/php73-pools.conf; fi)
+  chmod 0640 /etc/litecp/php73-pools.conf
+fi
 cat > /etc/tmpfiles.d/litecp-runtime.conf <<'EOF'
 d /run/litecp 0755 root root -
 EOF
@@ -240,30 +266,14 @@ if [[ "${OS_ID}" == "almalinux" ]]; then
   printf 'd /run/mysqld 0755 mysql mysql -\n' > /etc/tmpfiles.d/litecp-mysql.conf
   systemd-tmpfiles --create /etc/tmpfiles.d/litecp-mysql.conf
   if ! grep -Eq '^[[:space:]]*!includedir[[:space:]]+/etc/my\.cnf\.d([[:space:]]|$)' /etc/my.cnf; then
+    MYSQL_INCLUDE_RECOVERY="$(mktemp /etc/my.cnf.litecp-before-include.XXXXXXXX)"
+    cp -p /etc/my.cnf "$MYSQL_INCLUDE_RECOVERY"
+    info "MySQL include recovery copy: $MYSQL_INCLUDE_RECOVERY"
     printf '\n!includedir /etc/my.cnf.d\n' >> /etc/my.cnf
   fi
 fi
-cat > "${DATABASE_CONFIG}" <<EOF
-# LiteCP only connects to the database locally. Never expose application data publicly.
-[${DATABASE_SECTION}]
-bind-address=127.0.0.1
-skip-name-resolve
-EOF
-if [[ "${OS_ID}" == "almalinux" ]]; then
-  cat >> "${DATABASE_CONFIG}" <<'EOF'
-socket=/run/mysqld/mysqld.sock
-EOF
-  cat >> "${DATABASE_CONFIG}" <<'EOF'
-mysqlx=0
-mysql_native_password=ON
-EOF
-  cat >> "${DATABASE_CONFIG}" <<'EOF'
+litecp_memory_database_config "$DATABASE_CONFIG" "$OS_ID" "$DATABASE_MEMORY_FRESH"
 
-[client]
-socket=/run/mysqld/mysqld.sock
-EOF
-fi
-chmod 0644 "${DATABASE_CONFIG}"
 if [[ "${OS_ID}" == "almalinux" && ! -d /var/lib/mysql/mysql ]]; then
   info "Initializing MySQL 8.4 with local socket authentication for LiteCP"
   install -d -o mysql -g mysql -m 0750 /var/lib/mysql

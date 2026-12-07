@@ -323,6 +323,13 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			saveJob()
 			a.recordOperationsEvent("backup", job.ID, "Website backup failed", site.Domain+": review the backup job for details.", "warning", "website-backups")
 		}
+		next, release, slotErr := enterMemoryJob(ctx)
+		if slotErr != nil {
+			fail(slotErr)
+			return
+		}
+		defer release()
+		ctx = next
 		if err = zipWebsite(ctx, site.Root, filepath.Join(directory, "public_html.zip")); err != nil {
 			fail(err)
 			return

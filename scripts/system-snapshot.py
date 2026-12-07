@@ -453,14 +453,29 @@ def restore(source,confirmation):
 def status(value):
     path=BASE/'status.json';temporary=BASE/'status.tmp';temporary.write_text(json.dumps(value));os.replace(temporary,path)
 
+def acquire_memory_slot(low_memory, action, path='/run/litecp/memory-heavy.lock'):
+    if not low_memory or action=='inspect':return None
+    import fcntl
+    lock=open(path,'a')
+    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise RuntimeError('Low Memory profile permits one backup, restore, scan or application build at a time. Retry after the current operation finishes.')
+    except Exception:
+        lock.close()
+        raise
+    return lock
+
 def main():
     os.umask(0o077);BASE.mkdir(parents=True,exist_ok=True,mode=0o700)
     import fcntl
     lock=open(BASE/'operation.lock','a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    p=argparse.ArgumentParser();p.add_argument('action',choices=['create','inspect','restore']);p.add_argument('path');p.add_argument('--confirm',default='');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['create','inspect','restore']);p.add_argument('path');p.add_argument('--confirm',default='');p.add_argument('--low-memory',action='store_true');a=p.parse_args()
     if os.geteuid()!=0:raise ValueError('Root required')
     path=pathlib.Path(a.path)
     if path.parent.resolve()!=BASE.resolve() or path.suffix!='.zip' or path.is_symlink():raise ValueError('Use a regular ZIP in '+str(BASE))
+    # Keep the descriptor alive across the whole operation, including recovery.
+    memory_lock=acquire_memory_slot(a.low_memory,a.action)
     if a.action!='inspect':status({'state':'running','action':a.action})
     if a.action=='create':
         # Pause application writers; keep the panel HTTPS proxy available.

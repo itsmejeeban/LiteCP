@@ -97,8 +97,16 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), directBackupRestoreContext{}, true), 2*time.Hour)
 		defer cancel()
+		next, release, slotErr := enterMemoryJob(ctx)
+		if slotErr != nil {
+			fail(slotErr)
+			return
+		}
+		ctx = next
+
 		setLiveJobStage(&job, "verify", "running", "Retrieving and inspecting the backup...")
 		_ = a.saveLiveJob(&job)
+		defer release()
 		var preview MigrationPreview
 		var err error
 		if input.Kind == "history" {
@@ -175,7 +183,7 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 		job.Preview = &preview
 		job.Status = "review"
 		_ = a.saveLiveJob(&job)
-		a.performAutoMigration(&job, true)
+		a.performAutoMigrationContext(ctx, &job, true)
 	}()
 	writeJSON(w, http.StatusAccepted, job)
 }
