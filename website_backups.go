@@ -16,6 +16,7 @@ import (
 type websiteBackupJob struct {
 	ID        string    `json:"id"`
 	SiteID    string    `json:"siteId"`
+	Hosting   bool      `json:"hosting,omitempty"`
 	Status    string    `json:"status"`
 	Message   string    `json:"message"`
 	StartedAt time.Time `json:"startedAt"`
@@ -30,11 +31,45 @@ type websiteZIPBackup struct {
 	RemotePath    string    `json:"remotePath,omitempty"`
 	DestinationID string    `json:"destinationId,omitempty"`
 	RemoteOnly    bool      `json:"remoteOnly,omitempty"`
+	Hosting       bool      `json:"hosting,omitempty"`
 	ID            string    `json:"id"`
 	SiteID        string    `json:"siteId"`
 	Domain        string    `json:"domain"`
 	Size          int64     `json:"size"`
 	CreatedAt     time.Time `json:"createdAt"`
+}
+
+func (item websiteZIPBackup) availableToHosting() bool {
+	return item.Hosting && !item.RemoteOnly && item.RemotePath == "" && item.DestinationID == ""
+}
+
+func websiteBackupPathWithoutLinks(name string) bool {
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return false
+	}
+	for current := absolute; ; current = filepath.Dir(current) {
+		info, err := os.Lstat(current)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if filepath.Dir(current) == current {
+			return true
+		}
+	}
+}
+
+func hostingWebsiteBackupRootVerified(root string) bool {
+	if !websiteBackupPathWithoutLinks(root) {
+		return false
+	}
+	for _, directory := range []string{root, filepath.Dir(root)} {
+		info, err := os.Lstat(directory)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || !updateCredentialRootOwned(info) {
+			return false
+		}
+	}
+	return true
 }
 
 func loadWebsiteZIPBackup(root, id, siteID string) (websiteZIPBackup, error) {
@@ -115,7 +150,7 @@ func zipWebsiteTree(ctx context.Context, root, destination, prefix string, exclu
 			return err
 		}
 		defer input.Close()
-		_, err = io.Copy(entry, input)
+		_, err = io.Copy(entry, migrationContextReader{ctx, input})
 		return err
 	})
 	closeErr := archive.Close()
@@ -153,12 +188,17 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 		a.deleteWebsiteZIPBackup(w, r)
 		return
 	}
-	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
+	hosting := hostingAccountFromRequest(r) != nil
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, 404, "Website not found.")
 		return
 	}
 	root := a.system.websiteBackupsRoot(*site)
+	if hosting && !a.system.demo && !hostingWebsiteBackupRootVerified(root) {
+		writeError(w, 409, "Website backup storage needs administrator review.")
+		return
+	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -169,24 +209,30 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 400, "Invalid backup ID")
 				return
 			}
-			if _, err := loadWebsiteZIPBackup(root, id, site.ID); err != nil {
+			if item, err := loadWebsiteZIPBackup(root, id, site.ID); err != nil || (hosting && !item.availableToHosting()) {
 				writeError(w, 404, "Complete backup not found for this website")
 				return
 			}
-			archive, cleanup, err := a.websiteBackupArchive(r.Context(), root, id, site.ID)
-			if err != nil {
-				writeError(w, 502, err.Error())
-				return
+			var file *os.File
+			var err error
+			if hosting {
+				file, err = secureOpenManaged(root, filepath.Join(id, "website.zip"), os.O_RDONLY, 0)
+			} else {
+				archive, cleanup, archiveErr := a.websiteBackupArchive(r.Context(), root, id, site.ID)
+				if archiveErr != nil {
+					writeError(w, 502, archiveErr.Error())
+					return
+				}
+				defer cleanup()
+				file, err = os.Open(archive)
 			}
-			defer cleanup()
-			file, err := os.Open(archive)
 			if err != nil {
 				writeError(w, 404, "Backup not found")
 				return
 			}
 			defer file.Close()
 			info, err := file.Stat()
-			if err != nil {
+			if err != nil || !info.Mode().IsRegular() {
 				writeError(w, 500, "Cannot inspect backup")
 				return
 			}
@@ -204,7 +250,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			}
 			var job websiteBackupJob
 			data, readErr := os.ReadFile(filepath.Join(root, entry.Name(), "job.json"))
-			if readErr == nil && json.Unmarshal(data, &job) == nil && job.SiteID == site.ID && job.ID == entry.Name() {
+			if readErr == nil && json.Unmarshal(data, &job) == nil && job.SiteID == site.ID && job.ID == entry.Name() && (!hosting || job.Hosting) {
 				if job.Status == "running" {
 					websiteBackupWorkers.Lock()
 					active := websiteBackupWorkers.active[filepath.Join(root, job.ID)]
@@ -218,7 +264,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 					jobs = append(jobs, job)
 				}
 			}
-			if item, err := loadWebsiteZIPBackup(root, entry.Name(), site.ID); err == nil {
+			if item, err := loadWebsiteZIPBackup(root, entry.Name(), site.ID); err == nil && (!hosting || item.availableToHosting()) {
 				items = append(items, item)
 			}
 		}
@@ -227,10 +273,6 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPost {
 		writeError(w, 405, "Use GET, POST or DELETE")
-		return
-	}
-	if a.system.demo {
-		writeError(w, 400, "Backup generation requires the installed server")
 		return
 	}
 	var input struct {
@@ -246,6 +288,14 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Storage != "local" && input.Storage != "remote" && input.Storage != "both" {
 		writeError(w, 400, "Invalid backup storage")
+		return
+	}
+	if hosting && (input.Storage != "local" || input.DestinationID != "") {
+		writeError(w, 403, "Hosting accounts can create local website backups.")
+		return
+	}
+	if a.system.demo {
+		writeError(w, 400, "Backup generation requires the installed server")
 		return
 	}
 	var destination *BackupDestination
@@ -292,7 +342,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	job := websiteBackupJob{ID: id, SiteID: site.ID, Status: "running", Message: "Creating backup in the background. You may close this page.", StartedAt: time.Now().UTC()}
+	job := websiteBackupJob{ID: id, SiteID: site.ID, Hosting: hosting, Status: "running", Message: "Creating backup in the background. You may close this page.", StartedAt: time.Now().UTC()}
 	saveJob := func() error {
 		data, err := json.Marshal(job)
 		if err != nil {
@@ -320,6 +370,15 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 		fail := func(err error) {
 			job.Status = "failed"
 			job.Message = "Backup stopped: " + err.Error() + ". Partial files retained; website data unchanged."
+			if hosting {
+				job.Message = "Backup stopped. Check website storage or contact your administrator."
+				entries, _ := os.ReadDir(directory)
+				for _, entry := range entries {
+					if entry.Name() != "job.json" && !entry.IsDir() {
+						_ = os.Remove(filepath.Join(directory, entry.Name()))
+					}
+				}
+			}
 			saveJob()
 			a.recordOperationsEvent("backup", job.ID, "Website backup failed", site.Domain+": review the backup job for details.", "warning", "website-backups")
 		}
@@ -334,28 +393,10 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		databases := map[string]string{}
-		for _, database := range a.store.PublicState().Databases {
-			if database.SiteID == site.ID {
-				databases[database.Name] = database.Name
-			}
-		}
-		if site.Database != "" {
-			databases[site.Database] = site.Database
-		}
-		dumps := map[string]string{}
-		for name := range databases {
-			if !databaseObjectPattern.MatchString(name) {
-				fail(fmt.Errorf("invalid database name"))
-				return
-			}
-			path := filepath.Join(directory, name+".sql")
-			_, err = runCommand(ctx, 5*time.Minute, firstAvailableCommand("mysqldump", "mariadb-dump"), "--protocol=socket", "--user=root", "--single-transaction", "--routines", "--triggers", "--events", "--result-file="+path, name)
-			if err != nil {
-				fail(err)
-				return
-			}
-			dumps[name+".sql"] = path
+		dumps, err := a.dumpWebsiteBackupDatabases(ctx, *site, directory, hosting)
+		if err != nil {
+			fail(err)
+			return
 		}
 		if len(dumps) == 0 {
 			path := filepath.Join(directory, "README.txt")
@@ -370,7 +411,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		parts := map[string]string{"public_html.zip": filepath.Join(directory, "public_html.zip"), "databases.zip": filepath.Join(directory, "databases.zip")}
-		if home := siteHome(*site); home != "" {
+		if home := siteHome(*site); !hosting && home != "" {
 			// Backup repositories must not recursively include this or earlier backups.
 			extras := filepath.Join(directory, "home_directories.zip")
 			if err = zipWebsiteTree(ctx, home, extras, "home", map[string]bool{"public_html": true, "backups/manual": true, "backups/scheduled": true}); err != nil {
@@ -388,7 +429,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		item := websiteZIPBackup{ID: id, SiteID: site.ID, Domain: site.Domain, Size: info.Size(), CreatedAt: time.Now().UTC()}
+		item := websiteZIPBackup{ID: id, SiteID: site.ID, Hosting: hosting, Domain: site.Domain, Size: info.Size(), CreatedAt: time.Now().UTC()}
 		content, _ := json.Marshal(item)
 		if err = writeAtomic(filepath.Join(directory, "manifest.json"), content, 0600); err != nil {
 			fail(err)
@@ -406,12 +447,66 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if hosting {
+			for _, component := range parts {
+				_ = os.Remove(component)
+			}
+			for _, dump := range dumps {
+				_ = os.Remove(dump)
+			}
+		}
 		job.Status = "complete"
 		job.Message = "Backup ready"
 		saveJob()
 		a.store.AddActivity("Website backup completed", site.Domain, "success")
 	}()
 	writeJSON(w, http.StatusAccepted, acceptedJob)
+}
+
+func (a *App) dumpWebsiteBackupDatabases(ctx context.Context, site Site, directory string, hosting bool) (map[string]string, error) {
+	if hosting {
+		// A managed database can be deleted and recreated under another site.
+		// Keep the ownership and grants check tied to the privileged dump.
+		a.mutationMu.Lock()
+		defer a.mutationMu.Unlock()
+		current := a.store.SiteByID(site.ID)
+		if current == nil || current.Root != site.Root || current.Domain != site.Domain {
+			return nil, fmt.Errorf("website changed during backup")
+		}
+		site = *current
+	}
+	allDatabases := a.store.PublicState().Databases
+	databases := map[string]ManagedDatabase{}
+	for _, database := range allDatabases {
+		if database.SiteID == site.ID {
+			databases[database.Name] = database
+		}
+	}
+	if _, recorded := databases[site.Database]; !recorded && site.Database != "" {
+		databases[site.Database] = ManagedDatabase{SiteID: site.ID, Name: site.Database, Username: site.DBUser}
+	}
+	sites := a.store.Sites()
+	dumps := map[string]string{}
+	for name, database := range databases {
+		if !databaseObjectPattern.MatchString(name) {
+			return nil, fmt.Errorf("invalid database name")
+		}
+		if hosting {
+			if verifyHostingDatabaseRecord(site, database, sites, allDatabases) != nil {
+				return nil, fmt.Errorf("database is not isolated to this website")
+			}
+			if err := a.system.verifyHostingDatabaseGrants(ctx, database, false); err != nil {
+				return nil, err
+			}
+		}
+		path := filepath.Join(directory, name+".sql")
+		_, err := runCommand(ctx, 5*time.Minute, firstAvailableCommand("mysqldump", "mariadb-dump"), "--protocol=socket", "--user=root", "--single-transaction", "--routines", "--triggers", "--events", "--result-file="+path, name)
+		if err != nil {
+			return nil, err
+		}
+		dumps[name+".sql"] = path
+	}
+	return dumps, nil
 }
 
 // DELETE resolves the saved backup owner without provisioning a deleted website
@@ -434,8 +529,17 @@ func (a *App) deleteWebsiteZIPBackupWithOperations(w http.ResponseWriter, r *htt
 		writeError(w, 400, "Invalid backup website ID.")
 		return
 	}
-	site := a.store.SiteByID(siteID)
+	hosting := hostingAccountFromRequest(r) != nil
+	if hosting && input.RemoveRemote {
+		writeError(w, 403, "Hosting accounts can delete local website backups.")
+		return
+	}
+	site := a.hostingSiteForRequest(r, siteID)
 	if site == nil {
+		if hosting {
+			writeError(w, 404, "Backup website not found.")
+			return
+		}
 		saved, err := retained(siteID)
 		if err != nil || saved.ID != siteID {
 			writeError(w, 404, "Backup website not found.")
@@ -443,7 +547,13 @@ func (a *App) deleteWebsiteZIPBackupWithOperations(w http.ResponseWriter, r *htt
 		}
 		site = &saved
 	}
-	root := a.restoreManualBackupRoot(*site)
+	root := a.system.websiteBackupsRoot(*site)
+	if !hosting {
+		root = a.restoreManualBackupRoot(*site)
+	} else if !a.system.demo && !hostingWebsiteBackupRootVerified(root) {
+		writeError(w, 409, "Website backup storage needs administrator review.")
+		return
+	}
 	directory := filepath.Join(root, input.ID)
 	websiteBackupWorkers.Lock()
 	active := websiteBackupWorkers.active[directory]
@@ -452,16 +562,12 @@ func (a *App) deleteWebsiteZIPBackupWithOperations(w http.ResponseWriter, r *htt
 		writeError(w, 409, "Backup is still running. Wait until it finishes.")
 		return
 	}
-	absolute, err := filepath.Abs(directory)
-	resolved, resolveErr := filepath.EvalSymlinks(absolute)
-	manifest := filepath.Join(absolute, "manifest.json")
-	manifestResolved, manifestErr := filepath.EvalSymlinks(manifest)
-	if err != nil || resolveErr != nil || manifestErr != nil || filepath.Clean(resolved) != filepath.Clean(absolute) || filepath.Clean(manifestResolved) != filepath.Join(filepath.Clean(absolute), "manifest.json") {
+	if !websiteBackupPathWithoutLinks(filepath.Join(directory, "manifest.json")) {
 		writeError(w, 400, "Backup path could not be safely verified.")
 		return
 	}
 	item, err := loadWebsiteZIPBackup(root, input.ID, site.ID)
-	if err != nil || item.Size <= 0 || !domainPattern.MatchString(item.Domain) {
+	if err != nil || item.Size <= 0 || !domainPattern.MatchString(item.Domain) || (hosting && !item.availableToHosting()) {
 		writeError(w, 404, "Complete backup not found for this website.")
 		return
 	}

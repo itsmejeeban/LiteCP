@@ -44,7 +44,8 @@ case "$ID" in
   ;;
  *) echo 'Unsupported operating system' >&2; exit 1 ;;
 esac
-podman --version
+version=$(podman --version)
+echo "$version"
 if [[ "$ID" == almalinux ]]; then
   p="$(rpm -q --qf '%{VERSION}' podman)"; n="$(rpm -q --qf '%{VERSION}' netavark)"; a="$(rpm -q --qf '%{VERSION}' aardvark-dns)"
   if [[ "${p%%.*}" -ge 6 ]]; then
@@ -53,4 +54,16 @@ if [[ "$ID" == almalinux ]]; then
     [[ "${n%%.*}" -lt 2 && "${a%%.*}" -lt 2 ]] || { echo "Incompatible repository stack: Podman $p, netavark $n, aardvark-dns $a" >&2; exit 1; }
   fi
 fi
+case "$version" in
+  'podman version 3.'*|'podman version 4.'*|'podman version 5.'*)
+    if ! command -v slirp4netns >/dev/null; then
+      if [[ "$ID" == ubuntu ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install --no-remove --no-install-recommends -y slirp4netns || echo 'Hosting account applications need slirp4netns.' >&2
+      else
+        dnf install --setopt=install_weak_deps=False -y slirp4netns || echo 'Hosting account applications need slirp4netns.' >&2
+      fi
+    fi
+    ;;
+  *) echo 'Hosting account applications require a Podman version with slirp4netns networking.' >&2 ;;
+esac
 echo "Container packages installed. Configuration and previous versions saved in $recovery. Validate application startup and HTTPS through LiteCP."

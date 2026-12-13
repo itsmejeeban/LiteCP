@@ -11,7 +11,7 @@ function panel({prompt = async () => 'qa@example.test', refresh = async () => {}
   }
   const page = new Element(), root = new Element(); let writes = 0, errors = 0;
   const state = {sites:[{id:'qa',domain:'qa.example.test',ssl:false}]};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/website-ssl.js'),'utf8'), {document:{createElement:()=>page,querySelector:()=>root},window:{LiteCP:{escapeHTML:String,state:()=>state,navigate(){},api:async (...args)=>{writes++;return api(...args);},refresh,showToast(){},handleError(){errors++;}},LiteCPFeatures:{render(){}},LiteCPDialogs:{prompt}}});
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../web/website-ssl.js'),'utf8'), {document:{createElement:()=>page,querySelector:()=>root},window:{LiteCP:{escapeHTML:String,state:()=>state,hostingTools:{},navigate(){},api:async (...args)=>{writes++;return api(...args);},refresh,showToast(){},handleError(){errors++;}},LiteCPFeatures:{render(){}},LiteCPDialogs:{prompt}}});
   return {state, click:()=>page.click({target:{closest:()=>({dataset:{installSsl:'qa'}})}}),status:()=>page.querySelector('[data-ssl-status]').textContent,writes:()=>writes,errors:()=>errors};
 }
 test('successful SSL issuance is not reported failed when refresh fails',async()=>{
@@ -27,4 +27,16 @@ test('renamed website cannot be issued from a stale SSL prompt',async()=>{
 });
 test('canceling SSL prompt allows retry without writing',async()=>{
   const ui=panel({prompt:async()=>null});await ui.click();await ui.click();assert.equal(ui.writes(),0);
+});
+test('hosting account can renew the assigned website certificate',async()=>{
+  const ui=panel({api:async(url,{body})=>{
+    assert.equal(url,'/api/sites/ssl');
+    assert.equal(body.id,'qa');
+    assert.equal(body.renew,true);
+  }});
+  ui.state.accessRole='hosting';
+  ui.state.sites[0].ssl=true;
+  await ui.click();
+  assert.equal(ui.writes(),1);
+  assert.match(ui.status(),/SSL renewed/);
 });

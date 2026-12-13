@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "7.0.1"
+var version = "7.0.2"
 var buildRevision = ""
 
 //go:embed web/*
@@ -272,6 +272,9 @@ func main() {
 			if err := validateApplicationHosting(site, app); err != nil {
 				log.Fatal(err)
 			}
+			if err := system.checkHostingApplicationNetwork(ctx, site); err != nil {
+				log.Fatal(err)
+			}
 			if _, err := runCommand(ctx, 15*time.Second, "podman", "container", "exists", app.Container); err == nil {
 				// Retained recovery containers must not claim the replacement
 				// application ports on the next boot. Keep their data intact.
@@ -283,7 +286,7 @@ func main() {
 					log.Fatal(err)
 				}
 			}
-			if _, err := runCommand(ctx, 2*time.Minute, "podman", applicationContainerArgs(site, app, app.Container, app.Command, true)...); err != nil {
+			if _, err := runCommand(ctx, 2*time.Minute, "podman", system.applicationContainerArgs(site, app, app.Container, app.Command, true)...); err != nil {
 				log.Fatal(err)
 			}
 			if _, err := runCommand(ctx, 15*time.Second, "podman", "update", "--restart=always", app.Container); err != nil {
@@ -1032,17 +1035,31 @@ func (a *App) enableSSL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.ID)
+	site := a.hostingSiteForRequest(r, input.ID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if err := a.store.UpdateSite(input.ID, func(site *Site) { site.SSL = true }); err != nil {
+	if hostingAccountFromRequest(r) != nil && (site.Suspended || a.hostingPanelHostnameConflict(r.Host, site.Domain)) {
+		writeError(w, http.StatusConflict, "Ask the administrator to review SSL for this website.")
+		return
+	}
+	if err := a.store.UpdateSite(input.ID, func(value *Site) {
+		value.SSL = true
+		if site.Application != nil && a.system.hasHostingBoundary(*site) {
+			application := *site.Application
+			application.Certificate, application.CertificateKey = websiteCertificatePaths(site.Domain)
+			value.Application = &application
+		}
+	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not save the SSL state.")
 		return
 	}
 	if err := a.system.EnableSSL(r.Context(), *site, input.Email, input.Renew); err != nil {
-		if rollbackErr := a.store.UpdateSite(input.ID, func(value *Site) { value.SSL = site.SSL }); rollbackErr != nil {
+		if rollbackErr := a.store.UpdateSite(input.ID, func(value *Site) {
+			value.SSL = site.SSL
+			value.Application = site.Application
+		}); rollbackErr != nil {
 			writeError(w, http.StatusInternalServerError, "SSL setup failed and panel state rollback also failed: "+rollbackErr.Error())
 			return
 		}
@@ -1066,7 +1083,7 @@ func (a *App) toggleCron(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.ID)
+	site := a.hostingSiteForRequest(r, input.ID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -1101,13 +1118,20 @@ func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.ID)
+	site := a.hostingSiteForRequest(r, input.ID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if err := validatePHPVersionSwitch(strings.TrimSpace(input.Version)); err != nil {
+	input.Version = strings.TrimSpace(input.Version)
+	if err := validatePHPVersionSwitch(input.Version); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	delegated := a.system.hasHostingBoundary(*site)
+	if (hostingAccountFromRequest(r) != nil && legacyPHPDatabaseAuth(input.Version)) ||
+		(delegated && a.system.usesPHP73Container(input.Version)) {
+		writeError(w, http.StatusBadRequest, "Choose an installed native PHP 8 runtime for this hosting account.")
 		return
 	}
 	var authenticationChanged bool
@@ -1150,11 +1174,31 @@ func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if err := a.store.UpdateSite(input.ID, func(site *Site) { site.PHPVersion = strings.TrimSpace(input.Version) }); err != nil {
-		changed := *site
-		changed.PHPVersion = strings.TrimSpace(input.Version)
+	changed := *site
+	changed.PHPVersion = input.Version
+	rollbackChange := func() (error, error) {
 		phpRollbackErr := a.system.SetPHPVersion(context.Background(), changed, site.PHPVersion)
-		authRollbackErr := rollbackAuthentication()
+		if delegated {
+			if err := writeAtomic(a.system.hostingBoundaryPath(*site), []byte(hostingBoundaryIdentity(*site)), 0600); err != nil {
+				phpRollbackErr = errors.Join(phpRollbackErr, fmt.Errorf("restore hosting runtime identity: %w", err))
+			}
+		}
+		return phpRollbackErr, rollbackAuthentication()
+	}
+	if delegated {
+		err := writeAtomic(a.system.hostingBoundaryPath(changed), []byte(hostingBoundaryIdentity(changed)), 0600)
+		if err != nil || !a.system.hostingAccountRuntimeReady(changed) {
+			phpRollbackErr, authRollbackErr := rollbackChange()
+			if phpRollbackErr != nil || authRollbackErr != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Sprintf("Hosting runtime verification failed and recovery was incomplete (runtime: %v; database authentication: %v).", phpRollbackErr, authRollbackErr))
+				return
+			}
+			writeError(w, http.StatusBadGateway, "The new PHP runtime could not be verified. The previous PHP version was restored.")
+			return
+		}
+	}
+	if err := a.store.UpdateSite(input.ID, func(site *Site) { site.PHPVersion = input.Version }); err != nil {
+		phpRollbackErr, authRollbackErr := rollbackChange()
 		if phpRollbackErr != nil || authRollbackErr != nil {
 			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Panel state could not be saved, and PHP recovery was incomplete (runtime: %v; database authentication: %v).", phpRollbackErr, authRollbackErr))
 			return
@@ -1162,7 +1206,7 @@ func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "PHP change was rolled back because panel state could not be saved.")
 		return
 	}
-	a.store.AddActivity("PHP version changed", site.Domain+" now uses PHP "+strings.TrimSpace(input.Version), "success")
+	a.store.AddActivity("PHP version changed", site.Domain+" now uses PHP "+input.Version, "success")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

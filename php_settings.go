@@ -192,7 +192,7 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 405, "Use GET or PUT")
 		return
 	}
-	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, 404, "Website not found")
 		return

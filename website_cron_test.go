@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,34 @@ func cronRequest(t *testing.T, app *App, method, siteID string, body any) *httpt
 	response := httptest.NewRecorder()
 	app.websiteCron(response, request)
 	return response
+}
+
+func TestHostingCronHandlersScopeEverySiteSelector(t *testing.T) {
+	app, own, foreign := cronFixture(t)
+	for _, route := range []struct {
+		method, endpoint, body string
+		handler                http.HandlerFunc
+	}{
+		{http.MethodGet, "/api/website-cron?siteId=" + foreign.ID, "", app.websiteCron},
+		{http.MethodPost, "/api/website-cron?siteId=" + foreign.ID, `{"schedule":"0 * * * *","command":"/bin/true"}`, app.websiteCron},
+		{http.MethodPut, "/api/website-cron?siteId=" + foreign.ID, `{"id":"scheduled"}`, app.websiteCron},
+		{http.MethodDelete, "/api/website-cron?siteId=" + foreign.ID, `{"id":"scheduled","confirm":true}`, app.websiteCron},
+		{http.MethodPost, "/api/website-cron/run?siteId=" + foreign.ID, `{"id":"scheduled"}`, app.runWebsiteCron},
+		{http.MethodPost, "/api/sites/cron", `{"id":"` + foreign.ID + `","enabled":true}`, app.toggleCron},
+		{http.MethodGet, "/api/website-cron?siteId=" + own.ID, "", app.websiteCron},
+	} {
+		request := httptest.NewRequest(route.method, route.endpoint, strings.NewReader(route.body))
+		request = request.WithContext(context.WithValue(request.Context(), hostingAccountContextKey{}, &HostingAccount{SiteID: own.ID}))
+		response := httptest.NewRecorder()
+		route.handler(response, request)
+		want := http.StatusNotFound
+		if request.URL.Query().Get("siteId") == own.ID {
+			want = http.StatusOK
+		}
+		if response.Code != want {
+			t.Fatalf("%s %s returned %d, want %d", route.method, route.endpoint, response.Code, want)
+		}
+	}
 }
 
 func TestWebsiteCronScheduleValidation(t *testing.T) {

@@ -43,7 +43,7 @@
 <link rel="stylesheet" href="overview-jobs.css?v=4.0.129">
   <link rel="stylesheet" href="waf-policies.css?v=4.0.130">
   <link rel="stylesheet" href="appearance.css?v=4.0.129">
-  <link rel="stylesheet" href="hosting-accounts.css?v=1">
+  <link rel="stylesheet" href="hosting-accounts.css?v=4">
 </head>
 <body>
   <div class="ambient ambient-one"></div>
@@ -218,8 +218,22 @@
               <button type="button" data-page-target="files"><span class="quick-icon"><img src="assets/sidebar/files.svg" width="22" height="22" alt=""></span><span><strong>File manager</strong><small>Upload, edit, and download your website files</small></span></button>
               <button type="button" data-page-target="databases"><span class="quick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg></span><span><strong>Databases</strong><small>Create databases and manage credentials</small></span></button>
               <button type="button" data-page-target="website-traffic"><span class="quick-icon"><img src="assets/sidebar/analytics.svg" width="22" height="22" alt=""></span><span><strong>Traffic analytics</strong><small>Review requests and bandwidth for your domain</small></span></button>
+              <button type="button" data-page-target="applications"><span class="quick-icon"><img src="assets/sidebar/applications.svg" width="22" height="22" alt=""></span><span><strong>Applications</strong><small>Configure, enable, and disable your app</small></span></button>
+              <button type="button" data-page-target="website-dns"><span class="quick-icon"><img src="assets/sidebar/dns.svg" width="22" height="22" alt=""></span><span><strong>DNS</strong><small>Edit records and import or export your zone</small></span></button>
+              <button type="button" data-page-target="website-redis"><span class="quick-icon"><img src="assets/sidebar/redis.svg" width="22" height="22" alt=""></span><span><strong>Redis</strong><small>Manage your website cache</small></span></button>
+              <button type="button" data-page-target="website-cron"><span class="quick-icon"><img src="assets/sidebar/activities.svg" width="22" height="22" alt=""></span><span><strong>Cron jobs</strong><small>Schedule and test your website tasks</small></span></button>
+              <button type="button" data-page-target="hosting-php"><span class="quick-icon"><img src="logo-php.svg" width="22" height="22" alt=""></span><span><strong>PHP version</strong><small>Switch your website’s PHP runtime</small></span></button>
+              <button type="button" data-page-target="php-settings"><span class="quick-icon"><img src="assets/sidebar/settings.svg" width="22" height="22" alt=""></span><span><strong>PHP.ini</strong><small>Manage PHP limits and directives</small></span></button>
+              <button type="button" data-page-target="website-ftp"><span class="quick-icon"><img src="assets/sidebar/migrations.svg" width="22" height="22" alt=""></span><span><strong>FTP</strong><small>Manage secure file transfer accounts</small></span></button>
+              <button type="button" data-page-target="website-backups"><span class="quick-icon"><img src="assets/sidebar/backups.svg" width="22" height="22" alt=""></span><span><strong>Backups</strong><small>Create, download, or restore local backups</small></span></button>
+              <button type="button" data-page-target="website-ssl"><span class="quick-icon"><img src="assets/sidebar/security.svg" width="22" height="22" alt=""></span><span><strong>SSL</strong><small>Install or renew your HTTPS certificate</small></span></button>
             </div>
           </article>
+        </section>
+
+        <section class="page" data-page-view="hosting-php">
+          <div class="page-heading"><div><h1>PHP version</h1><p id="hostingPHPDomain"></p></div></div>
+          <article class="panel"><div class="panel-head"><h2>Website runtime</h2></div><div class="settings-body" id="hostingPHPRuntime"></div></article>
         </section>
 
         <section class="page" data-page-view="files">
@@ -358,8 +372,8 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
   <script src="dialogs.js?v=4.0.65" defer></script>
   <script src="password-copy.js?v=username-copy-1" defer></script>
-  <script src="app.js?v=hosting-accounts-1" defer></script>
-  <script src="hosting-accounts.js?v=1" defer></script>
+  <script src="app.js?v=hosting-tools-1" defer></script>
+  <script src="hosting-accounts.js?v=3" defer></script>
   <script src="backup-selection.js?v=1" defer></script>
   <script src="website-bulk.js?v=4.0.4" defer></script>
   <script src="php-extension-descriptions.js?v=2.0.23" defer></script>
@@ -371,14 +385,14 @@
   <script src="file-manager.js?v=hosting-accounts-1" defer></script>
   <script src="panel-settings.js?v=4.0.128" defer></script>
   <script src="live-migration.js?v=visible-polling-1" defer></script>
-  <script src="website-backups.js?v=4.0.74" defer></script>
+  <script src="website-backups.js?v=hosting-tools-1" defer></script>
   <script src="activities.js?v=4.0.128" defer></script>
   <script src="api-access.js?v=whmcs-sso-1" defer></script>
   <link rel="stylesheet" href="api-access.css?v=4.0.142">
-  <script src="website-ftp.js?v=ftp-actions-4.0.79" defer></script>
+  <script src="website-ftp.js?v=hosting-tools-1" defer></script>
   <script src="website-cron.js?v=4.0.78" defer></script>
   <script src="documentation.js?v=4.0.108" defer></script>
-  <script src="application-hosting.js?v=4.0.109" defer></script>
+  <script src="application-hosting.js?v=hosting-tools-1" defer></script>
   <script src="database-popup.js?v=2.0.114" defer></script>
   <script src="panel-search.js?v=hosting-accounts-1" defer></script>
   <link rel="stylesheet" href="alerts-settings.css?v=1">
@@ -389,8 +403,8 @@
   <script src="hostname-address.js?v=1" defer></script>
   <script src="postfix-hostname.js?v=1" defer></script>
   <script src="security-pages.js?v=responsive-audit-8" defer></script>
-  <script src="website-tool-pages.js?v=ftp-autoload-2" defer></script>
-  <script src="website-ssl.js?v=4.0.82" defer></script>
+  <script src="website-tool-pages.js?v=hosting-tools-1" defer></script>
+  <script src="website-ssl.js?v=hosting-tools-1" defer></script>
   <script src="file-manager-picker.js?v=1" defer></script>
   <script src="security-dashboard.js?v=4.0.106" defer></script>
   <script src="integrity.js?v=4.0.106" defer></script>
@@ -400,15 +414,15 @@
   <script src="firewall-popup.js?v=2" defer></script>
   <script src="scan-report.js?v=4.0.45" defer></script>
   <script src="server-scan.js?v=hosting-accounts-1" defer></script>
-  <script src="php-settings.js?v=runtime-values-1" defer></script>
+  <script src="php-settings.js?v=hosting-tools-1" defer></script>
   <script src="brute-force.js?v=4.0.97" defer></script>
   <script src="panel-port.js?v=2.0.14" defer></script>
   <script src="website-runtime-selectors.js?v=2.0.24" defer></script>
   <link rel="stylesheet" href="website-resource-limits.css?v=sort-headers-1">
   <script src="website-resource-limits.js?v=resource-cpu-sampling-1" defer></script>
   <script src="website-traffic.js?v=hosting-accounts-1" defer></script>
-  <script src="website-redis.js?v=4.0.138" defer></script>
-  <script src="website-dns.js?v=4.0.88" defer></script>
+  <script src="website-redis.js?v=hosting-tools-1" defer></script>
+  <script src="website-dns.js?v=hosting-tools-1" defer></script>
   <script src="sidebar-groups.js?v=4.0.147" defer></script>
 <script src="captcha.js?v=bulk-mode-1" defer></script>
   <script src="email-delivery.js?v=1" defer></script>

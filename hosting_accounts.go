@@ -46,12 +46,19 @@ func hostingHostname(host string) string {
 
 func (a *App) hostingPanelHostnameConflict(requestHost, domain string) bool {
 	domain = hostingHostname(domain)
-	serverHost, _ := os.Hostname()
-	if domain == hostingHostname(requestHost) || domain == hostingHostname(serverHost) {
-		return true
+	for _, name := range a.hostingPanelHostnames(requestHost) {
+		if name == domain || strings.HasPrefix(name, "*.") && strings.HasSuffix(domain, name[1:]) {
+			return true
+		}
 	}
+	return false
+}
+
+func (a *App) hostingPanelHostnames(requestHost string) []string {
+	serverHost, _ := os.Hostname()
+	names := []string{hostingHostname(requestHost), hostingHostname(serverHost)}
 	if a.system.demo {
-		return false
+		return names
 	}
 	for _, file := range []string{"/etc/nginx/sites-available/litecp-panel.conf", "/etc/nginx/conf.d/litecp-panel.conf"} {
 		data, err := os.ReadFile(file)
@@ -60,14 +67,11 @@ func (a *App) hostingPanelHostnameConflict(requestHost, domain string) bool {
 		}
 		for _, directive := range panelServerNames.FindAllSubmatch(data, -1) {
 			for _, name := range strings.Fields(string(directive[1])) {
-				name = hostingHostname(name)
-				if name == domain || strings.HasPrefix(name, "*.") && strings.HasSuffix(domain, name[1:]) {
-					return true
-				}
+				names = append(names, hostingHostname(name))
 			}
 		}
 	}
-	return false
+	return names
 }
 
 func (a *App) isDelegatedHostingHostname(host string) bool {
@@ -164,20 +168,29 @@ func hostingRouteAllowed(method, route string) bool {
 		switch route {
 		case "/api/state", "/api/sites/traffic", "/api/databases/sizes", "/api/files",
 			"/api/files/search", "/api/files/content", "/api/files/encodings",
-			"/api/files/download", "/api/files/download-selected", "/api/files/trash":
+			"/api/files/download", "/api/files/download-selected", "/api/files/trash",
+			"/api/application-hosting", "/api/sites/dns", "/api/sites/redis", "/api/sites/php-settings",
+			"/api/website-cron", "/api/website-ftp", "/api/website-backups":
 			return true
 		}
 	case http.MethodPost:
 		switch route {
 		case "/api/logout", "/api/databases", "/api/files/create", "/api/files/upload",
 			"/api/files/directory", "/api/files/rename", "/api/files/transfer",
-			"/api/files/archive", "/api/files/extract", "/api/files/download-selected", "/api/files/trash":
+			"/api/files/archive", "/api/files/extract", "/api/files/download-selected", "/api/files/trash",
+			"/api/application-hosting", "/api/sites/cron", "/api/sites/php", "/api/sites/redis", "/api/sites/ssl",
+			"/api/website-cron", "/api/website-cron/run", "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore":
 			return true
 		}
 	case http.MethodPut:
-		return route == "/api/files/content" || route == "/api/files/permissions" || route == "/api/databases/password"
+		switch route {
+		case "/api/files/content", "/api/files/permissions", "/api/databases/password", "/api/sites/dns",
+			"/api/sites/redis", "/api/sites/php-settings", "/api/website-cron", "/api/website-ftp":
+			return true
+		}
 	case http.MethodDelete:
-		return route == "/api/files" || route == "/api/files/trash" ||
+		return route == "/api/files" || route == "/api/files/trash" || route == "/api/website-cron" ||
+			route == "/api/website-ftp" || route == "/api/website-backups" ||
 			(strings.HasPrefix(route, "/api/databases/") && hostingDatabaseID.MatchString(strings.TrimPrefix(route, "/api/databases/")))
 	}
 	return false
@@ -224,14 +237,27 @@ func (a *App) hostingState(w http.ResponseWriter, account *HostingAccount) {
 	timezone := a.store.cfg.Settings.Timezone
 	a.store.mu.RUnlock()
 
+	publicSite := map[string]any{
+		"id": site.ID, "domain": site.Domain, "appType": site.AppType, "phpVersion": site.PHPVersion,
+		"ssl": site.SSL, "suspended": site.Suspended, "cron": site.Cron,
+	}
+	if site.Application != nil {
+		publicSite["application"] = map[string]any{
+			"enabled": site.Application.Enabled,
+		}
+	}
+	versions := make([]string, 0)
+	for _, version := range a.system.installedPHPVersions() {
+		if !legacyPHPDatabaseAuth(version) {
+			versions = append(versions, version)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"accessRole": "hosting", "version": version, "username": account.Username,
-		"sites": []map[string]any{{
-			"id": site.ID, "domain": site.Domain, "appType": site.AppType, "phpVersion": site.PHPVersion,
-			"ssl": site.SSL, "suspended": site.Suspended,
-		}},
+		"sites":     []map[string]any{publicSite},
 		"databases": databases,
 		"settings":  map[string]string{"timezone": timezone},
+		"system":    map[string][]string{"phpVersions": versions},
 	})
 }
 

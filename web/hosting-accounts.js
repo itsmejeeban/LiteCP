@@ -37,7 +37,7 @@
           <td>${escape(account.domain)}</td>
           <td>${escape(account.username)}</td>
           <td><span class="badge ${account.enabled ? "success" : ""}">${account.enabled ? "Enabled" : "Disabled"}</span></td>
-          <td><div class="row-actions">
+          <td><div class="hosting-account-actions">
             <button type="button" class="button button-secondary" data-hosting-id="${escape(account.id)}" data-hosting-action="reset-password">Reset password</button>
             <button type="button" class="button button-secondary" data-hosting-id="${escape(account.id)}" data-hosting-action="set-enabled">${account.enabled ? "Disable" : "Enable"}</button>
             <button type="button" class="button button-danger" data-hosting-id="${escape(account.id)}" data-hosting-action="remove">Remove</button>
@@ -66,7 +66,7 @@
     cp.showOneTimeCredentials(title, "Save these credentials now and give them to the domain owner privately.", [
       ["Username", result.username],
       ["Password", result.password]
-    ]);
+    ], true);
   }
 
   form.addEventListener("submit", async event => {

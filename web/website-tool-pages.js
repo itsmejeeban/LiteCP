@@ -15,11 +15,11 @@
     link.onclick=event=>{event.preventDefault();cp.navigate(tool.route);};document.querySelector('.nav').append(link);
     page.querySelector('form').onsubmit=event=>{
       event.preventDefault();const id=page.querySelector('select').value;if(!id){showAll(tool);return;}
-      if(tool.dialog?.open)tool.dialog.close();
-      const trigger=document.createElement('button');trigger.type='button';trigger.hidden=true;trigger.setAttribute(tool.attribute,id);
-      const table=document.querySelector('#sitesTable');table.append(trigger);trigger.click();trigger.remove();
-      const dialog=[...document.querySelectorAll('dialog[open]')].find(node=>node.querySelector(tool.marker));if(!dialog)return;
-      dialog.close();dialog.classList.add('website-tool-inline');page.querySelector('[data-tool-workspace]').append(dialog);dialog.show();tool.dialog=dialog;
+      openTool(tool,id);
+    };
+    cp.hostingTools[tool.route]=state=>{
+      const site=state.sites[0];
+      if(site)openTool(tool,site.id);
     };
     page.querySelector('select').addEventListener('change',event=>{
       const all=!event.currentTarget.value;
@@ -49,18 +49,34 @@
   document.querySelector('#sitesTable').addEventListener('click',event=>{
     for(const tool of tools){if(event.target.closest(`[${tool.attribute}]`)&&tool.dialog){if(tool.dialog.open)tool.dialog.close();tool.dialog.classList.remove('website-tool-inline');document.body.append(tool.dialog);}}
   },true);
+  function openTool(tool,id){
+    if(tool.dialog?.open)tool.dialog.close();
+    const trigger=document.createElement('button');
+    trigger.type='button';
+    trigger.hidden=true;
+    trigger.setAttribute(tool.attribute,id);
+    const table=document.querySelector('#sitesTable');
+    table.append(trigger);
+    trigger.click();
+    trigger.remove();
+    const dialog=[...document.querySelectorAll('dialog[open]')].find(node=>node.querySelector(tool.marker));
+    if(!dialog)return;
+    dialog.close();
+    dialog.classList.add('website-tool-inline');
+    tool.page.querySelector('[data-tool-workspace]').append(dialog);
+    dialog.show();
+    tool.dialog=dialog;
+  }
   function openFTPAccount(siteId,accountId=''){
     const trigger=document.createElement('button');trigger.hidden=true;trigger.setAttribute('data-site-ftp',siteId);if(accountId)trigger.setAttribute('data-ftp-initial-edit',accountId);const table=document.querySelector('#sitesTable');table.append(trigger);trigger.click();trigger.remove();
   }
   async function showAll(tool){
-    if(tool.pending)return;
+    if(tool.pending||!cp.state()||cp.state().accessRole==='hosting')return;
     if(tool.page.querySelector('select').value)return;
-    const state=cp.state();
-    if(!state)return;
     const request=Symbol();
     tool.pending=request;
     const content=tool.page.querySelector('[data-tool-all-content]');content.textContent='Loading all websites...';
-    const sites=[...(state.sites||[])].sort((a,b)=>a.domain.localeCompare(b.domain)),rows=[],errors=[];
+    const sites=[...(cp.state()?.sites||[])].sort((a,b)=>a.domain.localeCompare(b.domain)),rows=[],errors=[];
     let next=0;
     const endpoint=tool.route==='website-ftp'?'/api/website-ftp':tool.route==='website-cron'?'/api/website-cron':'/api/website-backups';
     try{

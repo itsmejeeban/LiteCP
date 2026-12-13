@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,34 @@ func TestWebrootSSLConfigPreservesWebsiteRules(t *testing.T) {
 func TestWebrootSSLConfigRejectsAmbiguousConfiguration(t *testing.T) {
 	if _, err := webrootSSLConfig("server { }\nserver { }", Site{Domain: "example.com"}, true); err == nil {
 		t.Fatal("ambiguous configuration accepted")
+	}
+}
+
+func TestHostingSSLConfigUsesProtectedWebrootAndPreservesBoundary(t *testing.T) {
+	site := Site{ID: "customer", Domain: "example.com", Root: defaultSiteRoot("example.com")}
+	socket := "/run/php/hosting.sock"
+	original := "server {\n listen 80;\n server_name example.com;\n root " + filepath.ToSlash(site.Root) +
+		";\n location ~ \\.php$ { fastcgi_pass unix:" + socket + "; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; }\n}\n"
+	protected, err := protectHostingNginx(original, site, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := webrootSSLConfig(protected, site, false, hostingACMEWebroot(site))
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := webrootSSLConfig(challenge, site, true, hostingACMEWebroot(site))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{challenge, active} {
+		checked, err := protectHostingNginx(content, site, socket)
+		if err != nil || checked != content {
+			t.Fatalf("SSL changed the hosting account boundary: %v", err)
+		}
+		if strings.Count(content, websiteACMELocation(hostingACMEWebroot(site))) != 1 {
+			t.Fatal("expected one protected ACME route")
+		}
 	}
 }
 

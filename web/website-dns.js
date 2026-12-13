@@ -12,7 +12,7 @@
   const link=document.createElement('a');link.className='nav-item';link.dataset.page='website-dns';link.href='#website-dns';link.innerHTML='<img src="assets/sidebar/dns.svg" width="20" height="20" alt=""><span>DNS</span>';link.onclick=e=>{e.preventDefault();cp.navigate('website-dns');};document.querySelector('.nav').append(link);
   const $=s=>page.querySelector(s), picker=$('[data-site]');let records=[],generation=0,busy=false,recordPage=1,pageSize=10,loadedSite='';
   const endpoint=()=>'/api/sites/dns?site='+encodeURIComponent(picker.value);
-  const active=()=>location.hash==='#website-dns';
+  const active=()=>!!cp.state()&&location.hash==='#website-dns';
   function buttons(){
     const unavailable=busy||!picker.value,pages=Math.max(1,Math.ceil(records.length/pageSize));
     page.querySelectorAll('button').forEach(b=>b.disabled=unavailable);
@@ -29,7 +29,32 @@
     $('[data-prev]').disabled=busy||recordPage===1;$('[data-next]').disabled=busy||recordPage===pages;
   }
   function read(){page.querySelectorAll('.dns-record').forEach(row=>{const r={};row.querySelectorAll('[data-key]').forEach(x=>r[x.dataset.key]=x.dataset.key==='ttl'?Number(x.value):x.value.trim());records[Number(row.dataset.index)]=r;});return records;}
-  async function load(){const id=++generation;if(loadedSite!==picker.value){loadedSite=picker.value;records=[];$('[data-import]').value='';$('[data-editor]').hidden=true;}if(!picker.value){$('[data-editor]').hidden=true;$('[data-status]').textContent='Select a website.';buttons();return;}busy=true;buttons();$('[data-status]').textContent='Loading DNS records...';try{const result=await cp.api(endpoint());if(id!==generation)return;records=result.zone.records;recordPage=1;$('[data-editor]').hidden=false;$('[data-status]').textContent=result.installed?(result.active?(result.saved?'DNS service running. Saved zone loaded.':'DNS service running. Save this zone to publish it.'):'DNS service is stopped. Saving will validate the zone; start litecp-dns before publishing.'):'DNS service is not installed. Records can be saved as a draft and exported. Install scripts/install-dns.sh on the server to publish authoritative zones.';render();}catch(e){if(id===generation){$('[data-status]').textContent=e.message;$('[data-editor]').hidden=true;}}finally{if(id===generation){busy=false;buttons();}}}
+  async function load(){
+    const id=++generation;
+    if(loadedSite!==picker.value){loadedSite=picker.value;records=[];$('[data-import]').value='';$('[data-editor]').hidden=true;}
+    if(!picker.value){$('[data-editor]').hidden=true;$('[data-status]').textContent='Select a website.';buttons();return;}
+    busy=true;
+    buttons();
+    $('[data-status]').textContent='Loading DNS records...';
+    try{
+      const result=await cp.api(endpoint());
+      if(id!==generation)return;
+      records=result.zone.records;
+      recordPage=1;
+      $('[data-editor]').hidden=false;
+      const hosting=cp.state?.()?.accessRole==='hosting';
+      const draft=hosting?'DNS publishing is unavailable. You can save and export a draft. Contact your hosting administrator to publish it.':
+        result.installed?'DNS service is stopped. Saving will validate the zone. Start litecp-dns before publishing.':
+          'DNS service is not installed. Records can be saved as a draft and exported. Install scripts/install-dns.sh on the server to publish authoritative zones.';
+      $('[data-status]').textContent=result.installed&&result.active?
+        (result.saved?'DNS service running. Saved zone loaded.':'DNS service running. Save this zone to publish it.'):draft;
+      render();
+    }catch(e){
+      if(id===generation){$('[data-status]').textContent=e.message;$('[data-editor]').hidden=true;}
+    }finally{
+      if(id===generation){busy=false;buttons();}
+    }
+  }
   async function save(imported=false){if(busy)return;busy=true;buttons();$('[data-status]').textContent='Validating and saving DNS zone...';try{const data=imported?{zoneText:$('[data-import]').value}:{records:read()};const result=await cp.api(endpoint(),{method:'PUT',body:data});await load();$('[data-status]').textContent=result.published?'DNS zone validated and published.':'DNS draft saved. Install the DNS service, then save again to publish.';}catch(e){$('[data-status]').textContent=e.message;}finally{busy=false;buttons();}}
   $('[data-prev]').onclick=()=>{read();recordPage--;render();};$('[data-next]').onclick=()=>{read();recordPage++;render();};
   $('[data-page-size]').onchange=e=>{read();pageSize=Number(e.target.value);recordPage=1;render();};
@@ -43,5 +68,10 @@
   document.addEventListener('click',e=>{const b=e.target.closest('[data-site-dns]');if(!b)return;fill(cp.state());picker.value=b.dataset.siteDns;cp.navigate('website-dns');load();});
   const oldRender=window.LiteCPFeatures.render;window.LiteCPFeatures.render=state=>{oldRender(state);fill(state);decorate();};
   const oldNavigate=window.LiteCPFeatures.navigate;window.LiteCPFeatures.navigate=id=>{oldNavigate?.(id);if(active())load();};
-  window.addEventListener('hashchange',()=>{if(active())load();});fill(cp.state());decorate();if(active())cp.navigate('website-dns',false);
+  cp.hostingTools['website-dns']=state=>{
+    fill(state);
+    picker.value=state.sites[0]?.id||'';
+    load();
+  };
+  window.addEventListener('hashchange',()=>{if(active()&&cp.state().accessRole!=='hosting')load();});fill(cp.state());decorate();if(active())cp.navigate('website-dns',false);
 })();

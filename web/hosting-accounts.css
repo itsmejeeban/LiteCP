@@ -3,9 +3,14 @@
   .panel-search,
   .documentation-tab,
   #updateNotice,
+  [data-hosting-admin-only],
   #profileMenu [data-page-target="settings"],
   .file-toolbar [data-fm-action="upload-url"]
 ) {
+  display: none !important;
+}
+
+#appView:not(.hosting-session) [data-hosting-customer-only] {
   display: none !important;
 }
 
@@ -17,6 +22,22 @@
 
 #hostingTools .quick-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+
+#appView.hosting-session :is(
+  .website-tool-page .panel:has(> .website-tool-picker),
+  .website-tool-page [data-tool-all],
+  [data-page-view="php-settings"] [data-picker],
+  [data-page-view="website-dns"] .field:has([data-site]),
+  [data-page-view="website-redis"] .field:has([data-site]),
+  [data-page-view="website-ssl"] .search-box,
+  #applicationHostingForm .field:has([name="siteID"])
+) {
+  display: none !important;
+}
+
+#hostingPHPRuntime .field {
+  max-width: 350px;
 }
 
 .hosting-account-status {
@@ -32,6 +53,55 @@
   overflow-x: auto;
 }
 
-#hostingAccountTable .row-actions {
+#hostingAccountTable .data-table {
+  min-width: 0;
+}
+
+#hostingAccountTable td:nth-child(-n+2) {
+  overflow-wrap: anywhere;
+}
+
+#hostingAccountTable .hosting-account-actions {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+#hostingAccountTable .hosting-account-actions .button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  #hostingAccountTable .data-table :is(th, td) {
+    padding-inline: 8px;
+  }
+}
+
+#credentialsModal.hosting-credentials .credential-list > div {
+  display: grid;
+  grid-template-columns: minmax(72px, 1fr) minmax(0, 3fr);
+  align-items: center;
+  gap: 8px;
+}
+
+#credentialsModal.hosting-credentials .credential-list dd {
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+}
+
+#credentialsModal.hosting-credentials .password-copy-field input {
+  flex: 1 1 0;
+  min-width: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+#credentialsModal.hosting-credentials .password-copy-field input:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: -2px;
 }

@@ -8,6 +8,23 @@ var hostingImages=map[string]map[string]string{
  "python":{"3.11":"docker.io/library/python:3.11-slim-bookworm","3.12":"docker.io/library/python:3.12-slim-bookworm","3.13":"docker.io/library/python:3.13-slim-bookworm","3.14":"docker.io/library/python:3.14-slim"},
  "ruby":{"3.3":"docker.io/library/ruby:3.3-slim","3.4":"docker.io/library/ruby:3.4-slim","4.0":"docker.io/library/ruby:4.0-slim"},
 }
+
+var hostingPodmanSlirpVersion = regexp.MustCompile(`^podman version [345]\.[0-9]+(?:\.|\s|$)`)
+
+func (s *System) checkHostingApplicationNetwork(ctx context.Context, site Site) error {
+ if !s.hasHostingBoundary(site) {
+  return nil
+ }
+ version, err := runCommand(ctx, 5*time.Second, "podman", "--version")
+ if err != nil || !hostingPodmanSlirpVersion.MatchString(strings.TrimSpace(version)) {
+  return errors.New("This server's Podman version does not provide the isolated network required for hosting account applications")
+ }
+ if _, err := exec.LookPath("slirp4netns"); err != nil {
+  return errors.New("Ask your server administrator to install the application network dependency (slirp4netns)")
+ }
+ return nil
+}
+
 func validateApplicationHosting(site Site,app ApplicationHosting)error{
  if resourceEnabled(site){return errors.New("disable resource enforcement before changing application hosting")}
  if site.AppType!="regular"{return errors.New("use a Regular PHP/HTML website dedicated to this application; WordPress and WHMCS sites cannot be converted")}
@@ -16,8 +33,11 @@ func validateApplicationHosting(site Site,app ApplicationHosting)error{
  if strings.TrimSpace(app.Command)==""||len(app.Command)>2048||len(app.SetupCommand)>2048||strings.ContainsAny(app.Command+app.SetupCommand,"\x00\r\n"){return errors.New("provide a single-line startup command, at most 2048 characters")}
  return nil
 }
-func applicationContainerArgs(site Site,app ApplicationHosting,name,command string,server bool)[]string{
+func(s *System) applicationContainerArgs(site Site,app ApplicationHosting,name,command string,server bool)[]string{
  args:=[]string{"run","--name",name,"--pull=never","--user",fmt.Sprintf("%d:%d",site.RuntimeUID,site.RuntimeGID),"--cap-drop=ALL","--security-opt=no-new-privileges","--security-opt=label=disable","--read-only","--tmpfs","/tmp:rw,nosuid,nodev,size=128m","--memory=256m","--cpus=1","--pids-limit=128","--workdir=/app","--volume",site.Root+":/app:rw","--env","PORT=8080","--env","HOST=0.0.0.0","--env","HOME=/app","--env","NODE_ENV=production","--env","PYTHONDONTWRITEBYTECODE=1","--env","PIP_TARGET=/app/.python-packages","--env","PYTHONPATH=/app/.python-packages","--env","GEM_HOME=/app/.gems","--env","GEM_PATH=/app/.gems:/usr/local/bundle"}
+ if s.hasHostingBoundary(site) {
+  args = append(args, "--network=slirp4netns:allow_host_loopback=false")
+ }
  if info,err:=os.Stat("/run/mysqld/mysqld.sock");err==nil&&info.Mode()&os.ModeSocket!=0{args=append(args,"--volume","/run/mysqld/mysqld.sock:/run/mysqld/mysqld.sock:ro","--env","DB_SOCKET=/run/mysqld/mysqld.sock")}
  if server{args=append(args,"--detach","--restart=no","--publish",fmt.Sprintf("127.0.0.1:%d:8080",app.Port))}
  return append(args,hostingImages[app.Language][app.Version],"/bin/sh","-lc",command)
@@ -26,7 +46,11 @@ func applicationPort(siteID string,sites []Site)(int,error){hash:=fnv.New32a();h
 func applicationReady(ctx context.Context,port int)error{deadline:=time.Now().Add(25*time.Second);for time.Now().Before(deadline){connection,err:=net.DialTimeout("tcp",fmt.Sprintf("127.0.0.1:%d",port),time.Second);if err==nil{connection.Close();return nil};select{case <-ctx.Done():return ctx.Err();case <-time.After(500*time.Millisecond):}};return errors.New("application did not listen on 0.0.0.0:8080; review its startup command and logs")}
 func(s *System) applicationNginx(site Site)(content string){
  defer func(){content=injectCaptchaConfig(content,site)}()
- app:=site.Application;tls:="";if app.Certificate!=""&&app.CertificateKey!=""{tls=fmt.Sprintf("    listen 443 ssl;\n    listen [::]:443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;",app.Certificate,app.CertificateKey)+"\n    if ($scheme = http) { return 301 https://$host$request_uri; }"}
+ app:=site.Application;tls:="";if app.Certificate!=""&&app.CertificateKey!=""{tls=fmt.Sprintf("    listen 443 ssl;\n    listen [::]:443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;",app.Certificate,app.CertificateKey)+"\n    set $litecp_ssl_route \"$scheme:$uri\";\n    if ($litecp_ssl_route ~ ^http:(?!/[.]well-known/acme-challenge/)) { return 301 https://$host$request_uri; }"}
+ challenge := "location ^~ /.well-known/acme-challenge/ { try_files $uri =404; }"
+ if s.hasHostingBoundary(site) {
+  challenge = websiteACMELocation(hostingACMEWebroot(site))
+ }
  marker:="    add_header X-LiteCP-Application-State maintenance always;"
  routing:="    location / { return 503; }"
  if app.Enabled&&!app.Stopped{marker="";routing=fmt.Sprintf(`    location / {
@@ -51,11 +75,11 @@ server {
 %s
     client_max_body_size 64m;
 %s
-    location ^~ /.well-known/acme-challenge/ { try_files $uri =404; }
+    %s
     location ~ /\.(?!well-known) { deny all; }
 %s
 }
-`,wafBlock(site,site.WAFMode),tls,site.Domain,site.Root,siteLogDirectives(site),marker,routing)
+`,wafBlock(site,site.WAFMode),tls,site.Domain,filepath.ToSlash(site.Root),siteLogDirectives(site),marker,challenge,routing)
 }
 func(s *System) writeApplicationProxy(ctx context.Context,site Site)error{
  if err:=s.writeApplicationRouting(ctx,site,[]byte(s.nginxConfig(site)));err!=nil{return err}
@@ -97,14 +121,49 @@ func updateApplicationCertificates(site Site,app *ApplicationHosting,content []b
  if site.SSL&&(app.Certificate==""||app.CertificateKey==""){return errors.New("cannot preserve the website TLS certificate; no routing changes made")};return nil
 }
 func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
+ account := hostingAccountFromRequest(r)
  if r.Method==http.MethodGet{
-  items:=[]map[string]any{};for _,site:=range a.store.Sites(){if site.Application!=nil{status:="disabled";if site.Application.Enabled{status="stopped";output,err:=a.system.applicationHostCommand(r.Context(),10*time.Second,"podman","inspect","--format","{{.State.Status}}",site.Application.Container);if err==nil{status=strings.TrimSpace(output)}};items=append(items,map[string]any{"siteId":site.ID,"domain":site.Domain,"application":site.Application,"status":status})}}
+  items := []map[string]any{}
+  for _, site := range a.store.Sites() {
+   if site.Application == nil || account != nil && account.SiteID != site.ID {
+    continue
+   }
+   application := *site.Application
+   status := "disabled"
+   if application.Enabled {
+    status = "stopped"
+    if !a.system.demo {
+     output, err := a.system.applicationHostCommand(r.Context(), 10*time.Second, "podman", "inspect", "--format", "{{.State.Status}}", application.Container)
+     if err == nil {
+      status = strings.TrimSpace(output)
+     }
+    }
+   }
+   if account != nil {
+    application.Container, application.Certificate, application.CertificateKey, application.Backup = "", "", "", ""
+    application.Port = 0
+   }
+   items = append(items, map[string]any{"siteId": site.ID, "domain": site.Domain, "application": application, "status": status})
+  }
   versions:=map[string][]string{};for language,values:=range hostingImages{for version:=range values{versions[language]=append(versions[language],version)}}
   writeJSON(w,200,map[string]any{"enabled":a.store.PublicState().Settings.ApplicationHosting,"versions":versions,"items":items});return
  }
  if r.Method!=http.MethodPost{writeError(w,405,"Use GET or POST");return}
  var input struct{Action,Language,SiteID,Version,Command,SetupCommand string;Enabled,Confirm bool}
  if err:=decodeJSONWithLimit(r,&input,10<<10);err!=nil{writeError(w,400,err.Error());return}
+ var site *Site
+ if input.Action == "feature" {
+  if account != nil {
+   writeError(w, http.StatusForbidden, "Only an administrator can change server-wide application runtimes")
+   return
+  }
+ } else {
+  site = a.hostingSiteForRequest(r, input.SiteID)
+  if site == nil {
+   writeError(w, http.StatusNotFound, "Website not found")
+   return
+  }
+ }
  if hostingImages[input.Language]==nil{writeError(w,400,"Select Node.js, Python or Ruby");return}
  if a.system.demo{writeError(w,400,"Application hosting requires the installed Linux server");return}
  if input.Action=="feature"{
@@ -113,8 +172,13 @@ func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
   if !input.Enabled{for _,site:=range a.store.Sites(){if site.Application!=nil&&site.Application.Language==input.Language&&site.Application.Enabled{writeError(w,409,"Disable this runtime on its websites before disabling the hosting feature");return}}}
   err:=a.store.UpdateSettings(func(settings *Settings){copy:=map[string]bool{};for key,value:=range settings.ApplicationHosting{copy[key]=value};copy[input.Language]=input.Enabled;settings.ApplicationHosting=copy});if err!=nil{writeError(w,500,err.Error());return};a.store.AddActivity("Application hosting feature changed",fmt.Sprintf("%s enabled=%t",input.Language,input.Enabled),"success");writeJSON(w,200,map[string]bool{"ok":true});return
  }
- site:=a.store.SiteByID(input.SiteID);if site==nil{writeError(w,404,"Website not found");return}
  if !a.store.PublicState().Settings.ApplicationHosting[input.Language]{writeError(w,409,"Enable this hosting feature first");return}
+ if input.Action == "start" || input.Action == "configure" && site.Application == nil {
+  if err := a.system.checkHostingApplicationNetwork(r.Context(), *site); err != nil {
+   writeError(w, http.StatusServiceUnavailable, err.Error())
+   return
+  }
+ }
  save:=func()error{return a.store.UpdateSite(site.ID,func(value *Site){value.Application=site.Application})}
  if input.Action=="configure"{
   if site.Application!=nil&&site.Application.Enabled{writeError(w,409,"Disable the website runtime before changing its configuration");return}
@@ -135,8 +199,11 @@ func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
  if err:=validateApplicationHosting(*site,app);err!=nil{writeError(w,400,err.Error());return}
  switch input.Action{
  case "start":
+  if account != nil && site.Suspended {
+   writeError(w, http.StatusConflict, "Applications cannot be started while this website is suspended")
+   return
+  }
   next,release,slotErr:=enterMemoryJob(r.Context());if slotErr!=nil{writeError(w,409,slotErr.Error());return};defer release();r=r.WithContext(next)
-
   if err:=a.system.checkApplicationNetworking(r.Context());err!=nil{app.StartupDiagnostic=err.Error();_ = save();writeError(w,503,err.Error());return}
   if app.Enabled{
    if _,err:=a.system.preserveApplicationNginx(*site,&app);err!=nil{writeError(w,502,err.Error());return}
@@ -149,10 +216,10 @@ func(a *App) applicationHosting(w http.ResponseWriter,r *http.Request){
   previous:=[]byte(a.system.nginxConfig(*site));if err:=a.system.writeApplicationProxy(r.Context(),*site);err!=nil{writeError(w,502,"Cannot protect application source before startup: "+err.Error());return}
   if _,err:=a.system.applicationHostCommand(r.Context(),10*time.Minute,"podman","pull",hostingImages[app.Language][app.Version]);err!=nil{writeError(w,502,"Runtime image download failed; existing website unchanged");return}
   id,err:=randomToken(8);if err!=nil{writeError(w,500,err.Error());return};name:="litecp-app-"+safeSiteID(site.ID)+"-"+safeSiteID(id)
-  if app.SetupCommand!=""{if _,err:=a.system.applicationHostCommand(r.Context(),10*time.Minute,"podman",applicationContainerArgs(*site,app,name+"-setup",app.SetupCommand,false)...);err!=nil{app.Container=name+"-setup";site.Application=&app;_ = save();writeError(w,502,"Dependency setup failed. Uploaded files and setup container retained for review. Open logs to inspect the setup failure.");return}}
-  if output,err:=a.system.applicationHostCommand(r.Context(),time.Minute,"podman",applicationContainerArgs(*site,app,name,app.Command,true)...);err!=nil{app.Container=name;app.StartupDiagnostic=applicationStartupDiagnostic(output,err,app);if saveErr:=save();saveErr!=nil{writeError(w,500,"Application startup failed and diagnostic state could not be saved");return};writeError(w,502,"Application container could not start: "+app.StartupDiagnostic);return}
+  if app.SetupCommand!=""{if _,err:=a.system.applicationHostCommand(r.Context(),10*time.Minute,"podman",a.system.applicationContainerArgs(*site,app,name+"-setup",app.SetupCommand,false)...);err!=nil{app.Container=name+"-setup";site.Application=&app;_ = save();writeError(w,502,"Dependency setup failed. Uploaded files and setup container retained for review. Open logs to inspect the setup failure.");return}}
+  if output,err:=a.system.applicationHostCommand(r.Context(),time.Minute,"podman",a.system.applicationContainerArgs(*site,app,name,app.Command,true)...);err!=nil{app.Container=name;app.StartupDiagnostic=applicationStartupDiagnostic(output,err,app);if saveErr:=save();saveErr!=nil{writeError(w,500,"Application startup failed and diagnostic state could not be saved");return};writeError(w,502,"Application container could not start: "+app.StartupDiagnostic);return}
   if err:=applicationReady(r.Context(),app.Port);err!=nil{_ = a.system.stopApplicationContainer(context.Background(),name);app.Container=name;site.Application=&app;_ = save();writeError(w,502,err.Error());return}
-  app.StartupDiagnostic="";app.Container=name;app.Enabled=true;site.Application=&app
+  app.StartupDiagnostic="";app.Container=name;app.Enabled=true;app.Stopped=false;site.Application=&app
   if err:=a.system.writeApplicationProxy(r.Context(),*site);err!=nil{_ = a.system.stopApplicationContainer(context.Background(),name);writeError(w,502,"Application started but proxy validation failed: "+err.Error());return}
   if err:=save();err!=nil{restoreErr:=a.system.writeApplicationRouting(context.Background(),*site,previous);_ = a.system.stopApplicationContainer(context.Background(),name);if restoreErr!=nil{writeError(w,500,"Application state save failed; previous routing recovery failed: "+restoreErr.Error());return};writeError(w,500,"Application state save failed; previous routing restored");return}
   if _,err:=a.system.applicationHostCommand(r.Context(),30*time.Second,"podman","update","--restart=always",name);err!=nil{writeError(w,502,"Application is running, but boot restart policy could not be enabled");return}

@@ -21,14 +21,14 @@ func hostingAccountHostGuard(site Site) string {
 	return "    if ($host != " + strings.ToLower(site.Domain) + ") { return 421; }\n"
 }
 
-// A delegated file manager can deploy PHP. Only a standard managed website
-// with a dedicated, unprivileged runtime has the supported storage boundary.
+// Delegated applications share the standard managed website's unprivileged
+// runtime identity and storage boundary.
 func hostingRuntimeEligible(site Site) bool {
 	return hostingSiteIDPattern.MatchString(site.ID) &&
 		domainPattern.MatchString(site.Domain) && site.Root == defaultSiteRoot(site.Domain) &&
 		site.RuntimeUID >= 100000 && site.RuntimeUID <= 2147483647 &&
 		site.RuntimeGID >= 100000 && site.RuntimeGID <= 2147483647 &&
-		site.Application == nil && !resourceEnabled(site)
+		!resourceEnabled(site)
 }
 
 func (s *System) hostingBoundaryPath(site Site) string {
@@ -51,6 +51,9 @@ func (s *System) hostingAccountRuntimeReady(site Site) bool {
 	if !hostingRuntimeEligible(site) || !s.hasHostingBoundary(site) {
 		return false
 	}
+	if site.Application != nil && validateApplicationHosting(site, *site.Application) != nil {
+		return false
+	}
 	identity, err := os.ReadFile(s.hostingBoundaryPath(site))
 	if err != nil || string(identity) != hostingBoundaryIdentity(site) {
 		return false
@@ -66,8 +69,11 @@ func (s *System) hostingAccountRuntimeReady(site Site) bool {
 	if err != nil || protected != string(config) || !hostingHardlinksProtected() {
 		return false
 	}
+	if site.Application != nil {
+		return true
+	}
 	pool, err := os.ReadFile(s.phpPoolConfigPath(site))
-	return err == nil && string(pool) == s.phpPoolConfig(site)
+	return err == nil && string(pool) == s.phpPoolConfigWithTuning(site, string(pool))
 }
 
 func (s *System) prepareHostingAccount(ctx context.Context, site Site, sites []Site) error {
@@ -78,6 +84,14 @@ func (s *System) prepareHostingAccount(ctx context.Context, site Site, sites []S
 	}
 	if !hostingRuntimeExclusive(site, sites) {
 		return errors.New("website shares a storage or runtime identity with another website")
+	}
+	if site.Application != nil && site.Application.Enabled && !s.hasHostingBoundary(site) {
+		return errors.New("disable the website runtime before enabling hosting account access")
+	}
+	if site.Application != nil {
+		if err := validateApplicationHosting(site, *site.Application); err != nil {
+			return err
+		}
 	}
 	if !s.demo {
 		if s.usesPHP73Container(site.PHPVersion) {
@@ -108,8 +122,10 @@ func (s *System) prepareHostingAccount(ctx context.Context, site Site, sites []S
 		if err != nil {
 			return err
 		}
-		if err = s.ensureSitePHPPool(ctx, site); err != nil {
-			return fmt.Errorf("verify isolated website PHP runtime: %w", err)
+		if site.Application == nil {
+			if err = s.ensureSitePHPPool(ctx, site); err != nil {
+				return fmt.Errorf("verify isolated website PHP runtime: %w", err)
+			}
 		}
 		// Also reload an already protected file in case it was edited while
 		// an older configuration was still active in the workers.
@@ -163,11 +179,15 @@ func protectHostingNginx(content string, site Site, socket string) (string, erro
 		domain, symlink, host bool
 	}
 	var blocks []serverBlock
-	depth, roots, pools, scripts := 0, 0, 0, 0
+	depth, roots, pools, scripts, proxies := 0, 0, 0, 0, 0
+	inACMELocation := false
 	hostGuard := hostingAccountHostGuard(site)
 	err := walkHostingNginx(content, func(args []string, end byte, offset int) error {
 		if end == '}' {
 			depth--
+			if depth == 1 {
+				inACMELocation = false
+			}
 			if depth < 0 {
 				return errors.New("unbalanced Nginx configuration")
 			}
@@ -188,12 +208,19 @@ func protectHostingNginx(content string, site Site, socket string) (string, erro
 			block := &blocks[len(blocks)-1]
 			single := func(value string) bool { return len(args) == 2 && args[1] == value }
 			switch args[0] {
+			case "location":
+				if depth == 1 && end == '{' {
+					inACMELocation = len(args) == 3 && args[1] == "^~" && args[2] == websiteACMEPath
+				}
 			case "server_name":
 				if depth != 1 || !single(site.Domain) {
 					return errors.New("Nginx server names do not match the website domain")
 				}
 				block.domain = true
 			case "root":
+				if inACMELocation && depth == 2 && single(hostingACMEWebroot(site)) {
+					break
+				}
 				if !single(filepath.ToSlash(site.Root)) {
 					return errors.New("Nginx root differs from the website document root")
 				}
@@ -210,6 +237,12 @@ func protectHostingNginx(content string, site Site, socket string) (string, erro
 					}
 					scripts++
 				}
+			case "proxy_pass":
+				if site.Application == nil || site.Application.Port < 20000 || site.Application.Port >= 40000 ||
+					!single(fmt.Sprintf("http://127.0.0.1:%d", site.Application.Port)) {
+					return errors.New("Nginx proxy does not match the website's isolated application")
+				}
+				proxies++
 			case "include":
 				if !single("fastcgi_params") && !single("/etc/nginx/fastcgi_params") {
 					return errors.New("custom Nginx includes require administrator review")
@@ -237,8 +270,18 @@ func protectHostingNginx(content string, site Site, socket string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if depth != 0 || len(blocks) == 0 || roots == 0 || pools == 0 || scripts == 0 {
-		return "", errors.New("cannot verify the managed Nginx and PHP routing for this website")
+	if depth != 0 || len(blocks) == 0 || roots == 0 {
+		return "", errors.New("cannot verify the managed Nginx routing for this website")
+	}
+	if site.Application == nil {
+		if pools == 0 || scripts == 0 {
+			return "", errors.New("cannot verify the managed PHP routing for this website")
+		}
+	} else {
+		running := site.Application.Enabled && !site.Application.Stopped
+		if pools != 0 || scripts != 0 || running && proxies != 1 || !running && proxies != 0 {
+			return "", errors.New("cannot verify the managed application routing for this website")
+		}
 	}
 	var output strings.Builder
 	last := 0

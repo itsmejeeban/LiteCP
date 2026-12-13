@@ -20,7 +20,7 @@ function hostingNavigation(hash) {
       replaceState(_state, _title, next) { location.hash = next; },
       pushState(_state, _title, next) { location.hash = next; }
     },
-    window: { scrollTo() {}, LiteCP: { syncWebsiteTraffic() {} } },
+    window: { scrollTo() {}, LiteCP: { hostingTools: {}, syncWebsiteTraffic() {} } },
     databaseSiteID: "",
     logTimer: 0,
     logRequest: 0,
@@ -57,4 +57,17 @@ test("hosting database creation defaults to its assigned domain", () => {
   context.navigate("website-traffic");
   assert.equal(location.hash, "#website-traffic");
   assert.deepEqual(calls, ["database sizes", "files"]);
+});
+
+test("customer tools open on the assigned website", () => {
+  const { context, calls, location } = hostingNavigation("#hosting");
+  for (const route of ["applications", "website-dns", "website-redis", "website-cron", "hosting-php", "php-settings", "website-ftp", "website-backups", "website-ssl"]) {
+    context.window.LiteCP.hostingTools[route] = state => calls.push(state.sites[0].id);
+    context.navigate(route);
+    assert.equal(location.hash, `#${route}`);
+    assert.equal(calls.pop(), "assigned-site");
+  }
+  context.navigate("website-ftp/other-site");
+  assert.equal(location.hash, "#hosting");
+  assert.deepEqual(calls, []);
 });

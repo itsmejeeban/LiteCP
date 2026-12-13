@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 	app := twoFactorTestApp(t)
 	app.system.demo = true
-	own := Site{ID: "own", Domain: "own.example", Root: defaultSiteRoot("own.example"), PHPVersion: "8.3",
+	own := Site{ID: "own", Domain: "own.example", Root: defaultSiteRoot("own.example"), AppType: "regular", PHPVersion: "8.3",
 		RuntimeUID: siteRuntimeID("own"), RuntimeGID: siteRuntimeID("own")}
 	other := Site{ID: "foreign", Domain: "foreign.example", Root: defaultSiteRoot("foreign.example"), PHPVersion: "8.3",
 		RuntimeUID: siteRuntimeID("foreign"), RuntimeGID: siteRuntimeID("foreign")}
@@ -92,12 +94,12 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 	assertCode(out, http.StatusForbidden)
 	state := makeRequest("GET", "/api/state", "", customer)
 	assertCode(state, http.StatusOK)
-	for _, blocked := range []string{other.Domain, "foreign_database", "standalone_database", own.Root, "\"system\"", "backupDestinations"} {
+	for _, blocked := range []string{other.Domain, "foreign_database", "standalone_database", own.Root, "backupDestinations", "\"7.3\"", "\"7.4\""} {
 		if strings.Contains(state.Body.String(), blocked) {
 			t.Fatalf("hosting state exposed %q", blocked)
 		}
 	}
-	for _, allowed := range []string{`"accessRole":"hosting"`, own.Domain, "own_database"} {
+	for _, allowed := range []string{`"accessRole":"hosting"`, own.Domain, "own_database", `"phpVersions"`} {
 		if !strings.Contains(state.Body.String(), allowed) {
 			t.Fatalf("hosting state is missing %q: %s", allowed, state.Body)
 		}
@@ -116,6 +118,57 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 	assertCode(makeRequest("PUT", "/api/files/content", `{"siteId":"foreign","path":"index.php","content":"test"}`, customer), http.StatusNotFound)
 	assertCode(makeRequest("POST", "/api/files/upload-url", `{"siteId":"own"}`, customer), http.StatusForbidden)
 	assertCode(makeRequest("DELETE", "/api/databases/foreign-db", "", customer), http.StatusNotFound)
+
+	for _, request := range []struct{ method, path, body string }{
+		{"GET", "/api/sites/dns?site=foreign", ""},
+		{"PUT", "/api/sites/dns?site=foreign", "{}"},
+		{"GET", "/api/sites/redis?site=foreign", ""},
+		{"POST", "/api/sites/redis?site=foreign", "{}"},
+		{"GET", "/api/sites/php-settings?siteId=foreign", ""},
+		{"PUT", "/api/sites/php-settings?siteId=foreign", "{}"},
+		{"POST", "/api/sites/php", `{"id":"foreign","version":"8.4"}`},
+		{"GET", "/api/website-ftp?siteId=foreign", ""},
+		{"POST", "/api/website-ftp?siteId=foreign", "{}"},
+		{"POST", "/api/sites/ssl", `{"id":"foreign","email":"owner@example.net"}`},
+	} {
+		assertCode(makeRequest(request.method, request.path, request.body, customer), http.StatusNotFound)
+	}
+	assertCode(makeRequest("GET", "/api/sites/dns?site=own", "", customer), http.StatusOK)
+	assertCode(makeRequest("GET", "/api/sites/dns?site=own&export=1", "", customer), http.StatusOK)
+	assertCode(makeRequest("GET", "/api/sites/php-settings?siteId=own", "", customer), http.StatusOK)
+	assertCode(makeRequest("PUT", "/api/sites/php-settings?siteId=own", `{"settings":{"memory_limit":"160M"}}`, customer), http.StatusOK)
+	root := app.system.ftpRoot()
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ftpEntries := `[{"id":"mine","siteId":"own","username":"document_login","documentRootOnly":true},
+		{"id":"admin","siteId":"own","username":"home_login"},
+		{"id":"another","siteId":"foreign","username":"foreign_login","documentRootOnly":true}]`
+	if err := os.WriteFile(filepath.Join(root, "accounts.json"), []byte(ftpEntries), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ftp := makeRequest("GET", "/api/website-ftp?siteId=own", "", customer)
+	assertCode(ftp, http.StatusOK)
+	if !strings.Contains(ftp.Body.String(), "document_login") || strings.Contains(ftp.Body.String(), "home_login") || strings.Contains(ftp.Body.String(), "foreign_login") {
+		t.Fatalf("unexpected delegated FTP account list: %s", ftp.Body)
+	}
+	assertCode(makeRequest("POST", "/api/sites/php", `{"id":"own","version":"7.3"}`, customer), http.StatusBadRequest)
+	assertCode(makeRequest("POST", "/api/sites/php", `{"id":"own","version":"8.4"}`, customer), http.StatusOK)
+	if err := app.store.UpdateSite(own.ID, func(site *Site) {
+		site.Application = &ApplicationHosting{Language: "node", Version: "22", Command: "node index.js", Enabled: true}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertCode(makeRequest("POST", "/api/sites/ssl", `{"id":"own","email":"owner@example.net"}`, customer), http.StatusOK)
+	cert, key := websiteCertificatePaths(own.Domain)
+	if application := app.store.SiteByID(own.ID).Application; application.Certificate != cert || application.CertificateKey != key {
+		t.Fatal("SSL did not save the running application's certificate paths")
+	}
+	state = makeRequest("GET", "/api/state", "", customer)
+	assertCode(state, http.StatusOK)
+	if !strings.Contains(state.Body.String(), `"phpVersion":"8.4"`) || !strings.Contains(state.Body.String(), `"ssl":true`) {
+		t.Fatalf("session lost its updated runtime or SSL state: %s", state.Body)
+	}
 
 	resetBody, _ := json.Marshal(map[string]string{"action": "reset-password", "id": accounts.Items[0].ID, "password": "second-hosting-password"})
 	assertCode(makeRequest("POST", "/api/hosting-accounts", string(resetBody), admin), http.StatusOK)

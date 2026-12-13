@@ -1,7 +1,13 @@
 package main
 
 import("context";"encoding/json";"errors";"fmt";"net/http";"os";"path/filepath";"regexp";"strconv";"strings";"time")
-type FTPAccount struct{ID string `json:"id"`;SiteID string `json:"siteId"`;Username string `json:"username"`;CreatedAt time.Time `json:"createdAt"`}
+type FTPAccount struct {
+	ID               string    `json:"id"`
+	SiteID           string    `json:"siteId"`
+	Username         string    `json:"username"`
+	CreatedAt        time.Time `json:"createdAt"`
+	DocumentRootOnly bool      `json:"documentRootOnly,omitempty"`
+}
 var ftpNamePattern=regexp.MustCompile(`^[a-z][a-z0-9_]{2,29}$`)
 func validFTPPassword(password string)bool{return len(password)>=12&&len(password)<=128&&!strings.ContainsAny(password,"\r\n\x00")}
 func(s *System) ftpRoot()string{return filepath.Join(s.dataDir,"ftp")}
@@ -32,9 +38,11 @@ func(s *System) updateFTP(ctx context.Context,site Site,accounts []FTPAccount,ac
 }
 func readFTPState(path string,missing []byte)([]byte,error){content,err:=os.ReadFile(path);if os.IsNotExist(err){return missing,nil};return content,err}
 func(a *App) websiteFTP(w http.ResponseWriter,r *http.Request){
- site:=a.store.SiteByID(r.URL.Query().Get("siteId"));if site==nil{writeError(w,404,"Website not found");return}
+ site:=a.hostingFileSite(r,r.URL.Query().Get("siteId"));if site==nil{writeError(w,404,"Website not found");return}
+ hosting:=hostingAccountFromRequest(r)!=nil
+ belongsToSite:=func(account FTPAccount)bool{return account.SiteID==site.ID&&(!hosting||account.DocumentRootOnly)}
  accounts,err:=a.system.ftpAccounts();if err!=nil{writeError(w,500,"Cannot read FTP accounts");return}
- if r.Method==http.MethodGet{items:=[]FTPAccount{};for _,account:=range accounts{if account.SiteID==site.ID{items=append(items,account)}};_,err:=os.Stat(filepath.Join(a.system.ftpRoot(),"installed"));writeJSON(w,200,map[string]any{"items":items,"available":err==nil,"host":primaryIP(),"port":21,"protocol":"Explicit FTP over TLS (FTPS)","directory":managedSiteRoot(*site)});return}
+ if r.Method==http.MethodGet{items:=[]FTPAccount{};for _,account:=range accounts{if belongsToSite(account){items=append(items,account)}};_,err:=os.Stat(filepath.Join(a.system.ftpRoot(),"installed"));writeJSON(w,200,map[string]any{"items":items,"available":err==nil,"host":primaryIP(),"port":21,"protocol":"Explicit FTP over TLS (FTPS)","directory":managedSiteRoot(*site)});return}
  if a.system.demo{writeError(w,400,"FTPS requires the installed Linux server");return}
  var input struct{Username,Password,ID string;Confirm bool};if decodeJSONWithLimit(r,&input,4096)!=nil{writeError(w,400,"Invalid FTP request");return}
  var account FTPAccount;action:="";next:=append([]FTPAccount{},accounts...)
@@ -42,9 +50,9 @@ func(a *App) websiteFTP(w http.ResponseWriter,r *http.Request){
  case http.MethodPost:
   if !ftpNamePattern.MatchString(input.Username)||!validFTPPassword(input.Password){writeError(w,400,"Username: 3–30 lowercase letters, numbers or underscores, starting with a letter. Password: 12–128 characters.");return}
   if len(accounts)>=200{writeError(w,409,"FTP account limit reached");return};for _,item:=range accounts{if item.Username==input.Username{writeError(w,409,"FTP username already exists");return}}
-  id,err:=randomToken(12);if err!=nil{writeError(w,500,"Cannot allocate account");return};account=FTPAccount{ID:id,SiteID:site.ID,Username:input.Username,CreatedAt:time.Now().UTC()};next=append(next,account);action="useradd"
+  id,err:=randomToken(12);if err!=nil{writeError(w,500,"Cannot allocate account");return};account=FTPAccount{ID:id,SiteID:site.ID,Username:input.Username,CreatedAt:time.Now().UTC(),DocumentRootOnly:hosting};next=append(next,account);action="useradd"
  case http.MethodPut,http.MethodDelete:
-  index:=-1;for i,item:=range accounts{if item.ID==input.ID&&item.SiteID==site.ID{account=item;index=i;break}};if index<0{writeError(w,404,"FTP account not found for this website");return}
+  index:=-1;for i,item:=range accounts{if item.ID==input.ID&&belongsToSite(item){account=item;index=i;break}};if index<0{writeError(w,404,"FTP account not found for this website");return}
   if r.Method==http.MethodDelete{if !input.Confirm{writeError(w,400,"Confirm FTP login removal; website files will be kept");return};next=append(next[:index],next[index+1:]...);action="userdel"}else{if !validFTPPassword(input.Password){writeError(w,400,"Enter a password of 12–128 characters");return};action="passwd"}
  default:writeError(w,405,"Use GET, POST, PUT or DELETE");return
  }

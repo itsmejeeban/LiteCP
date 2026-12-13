@@ -532,7 +532,7 @@ func demoCredentials(domain string) DBCredentials {
 }
 
 func (s *System) EnableSSL(ctx context.Context, site Site, email string, renew ...bool) error {
-	if site.Application != nil && site.Application.Enabled {
+	if site.Application != nil && site.Application.Enabled && !s.hasHostingBoundary(site) {
 		return errors.New("disable the application runtime, enable SSL, then start the runtime again to preserve certificate routing")
 	}
 	if !domainPattern.MatchString(site.Domain) {
@@ -577,6 +577,15 @@ func (s *System) SetCron(site Site, enabled bool) error {
 	}
 	cronUser := "root"
 	command := fmt.Sprintf("/usr/bin/setpriv --reuid=%d --regid=%d --clear-groups %s -q %s", site.RuntimeUID, site.RuntimeGID, phpBinary, cronScript)
+	if s.hasHostingBoundary(site) {
+		if !hostingRuntimeEligible(site) || s.usesPHP73Container(site.PHPVersion) {
+			return errors.New("website needs a valid hosting isolation boundary")
+		}
+		if err := s.prepareHostingCronLauncher(site); err != nil {
+			return err
+		}
+		command = s.hostingCronCommand(site, phpBinary, "-q", cronScript)
+	}
 	if s.usesPHP73Container(site.PHPVersion) {
 		command = fmt.Sprintf("/usr/bin/podman exec --user %d:%d litecp-php73 php -q %s", site.RuntimeUID, site.RuntimeGID, cronScript)
 	}
@@ -626,7 +635,10 @@ func (s *System) SetPHPVersion(ctx context.Context, site Site, phpVersion string
 		}
 		return fmt.Errorf("read nginx configuration: %w", err)
 	}
-	updated, err := replaceFastCGISocket(string(original), s.sitePHPSocket(updatedSite))
+	updated := string(original)
+	if site.Application == nil {
+		updated, err = replaceFastCGISocket(updated, s.sitePHPSocket(updatedSite))
+	}
 	if err != nil {
 		if originalVersion != phpVersion {
 			if cleanupErr := s.removeSitePHPPool(context.Background(), updatedSite); cleanupErr != nil {
@@ -635,8 +647,14 @@ func (s *System) SetPHPVersion(ctx context.Context, site Site, phpVersion string
 		}
 		return err
 	}
+	cronUpdated := false
 	rollback := func(cause error) error {
 		errorsFound := []string{}
+		if cronUpdated {
+			if err := s.SetCron(site, true); err != nil {
+				errorsFound = append(errorsFound, "restore application cron: "+err.Error())
+			}
+		}
 		if originalVersion != phpVersion {
 			if err := s.ensureSitePHPPool(context.Background(), site); err != nil {
 				errorsFound = append(errorsFound, "restore original pool: "+err.Error())
@@ -671,6 +689,7 @@ func (s *System) SetPHPVersion(ctx context.Context, site Site, phpVersion string
 		if err := s.SetCron(updatedSite, true); err != nil {
 			return rollback(fmt.Errorf("update application cron: %w", err))
 		}
+		cronUpdated = true
 	}
 	if originalVersion != phpVersion {
 		if err := s.removeSitePHPPool(context.Background(), site); err != nil {
@@ -1143,6 +1162,14 @@ php_admin_value[session.save_path] = %s
 `, safeSiteID(site.ID), site.RuntimeUID, site.RuntimeGID, s.sitePHPSocket(site), socketOwner, socketGroup, s.newPoolMaxChildren(), allowed, temporary, temporary) + phpPoolSettings(settings)
 }
 
+func (s *System) phpPoolConfigWithTuning(site Site, existing string) string {
+	desired := s.phpPoolConfig(site)
+	if strings.TrimSpace(site.PHPSettings["memory_limit"]) == "" {
+		desired = preserveFPMDirective(existing, desired, "php_admin_value[memory_limit]")
+	}
+	return preservePoolTuning(existing, desired)
+}
+
 func (s *System) ensureSitePHPPool(ctx context.Context, site Site) error {
 	if s.demo {
 		return nil
@@ -1156,17 +1183,11 @@ func (s *System) ensureSitePHPPool(ctx context.Context, site Site) error {
 	if err := os.MkdirAll(filepath.Dir(configPath), 0750); err != nil {
 		return err
 	}
-	desiredConfig := s.phpPoolConfig(site)
 	existingConfig, readErr := os.ReadFile(configPath)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return readErr
 	}
-	if readErr == nil {
-		if strings.TrimSpace(site.PHPSettings["memory_limit"]) == "" {
-			desiredConfig = preserveFPMDirective(string(existingConfig), desiredConfig, "php_admin_value[memory_limit]")
-		}
-		desiredConfig = preservePoolTuning(string(existingConfig), desiredConfig)
-	}
+	desiredConfig := s.phpPoolConfigWithTuning(site, string(existingConfig))
 	configUnchanged := readErr == nil && string(existingConfig) == desiredConfig
 	if !configUnchanged {
 		if readErr == nil {
@@ -1359,7 +1380,7 @@ func (s *System) reconcileSiteNginx(site Site, configPath string) error {
 			return err
 		}
 		site.Application = &app
-		updated = s.applicationNginx(site)
+		updated = s.nginxConfig(site)
 	} else {
 		updated, err = replaceFastCGISocket(string(content), s.sitePHPSocket(site))
 		if err != nil {

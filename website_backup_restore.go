@@ -261,6 +261,10 @@ func (a *App) prepareManualBackupStage(ctx context.Context, site Site, archive s
 	return preview, nil
 }
 func (a *App) websiteBackupUpload(w http.ResponseWriter, r *http.Request) {
+	if hostingAccountFromRequest(r) != nil {
+		writeError(w, 403, "Hosting accounts can restore backups created in their panel.")
+		return
+	}
 	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, 404, "Website not found")
@@ -341,22 +345,30 @@ func (a *App) websiteBackupUpload(w http.ResponseWriter, r *http.Request) {
 	a.store.AddActivity("Manual backup uploaded", site.Domain+": inspected and staged; no live data changed", "success")
 	writeJSON(w, 201, preview)
 }
+
+type websiteBackupRestoreRequest struct {
+	Action, ID, StageID, TargetSiteID, SQL, DatabaseID, Password string
+	Confirm                                                      bool
+}
+
 func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
-	if a.system.demo {
+	hosting := hostingAccountFromRequest(r) != nil
+	if a.system.demo && !hosting {
 		writeError(w, 400, "Backup restore requires the installed Linux server")
 		return
 	}
-	sourceSite := a.store.SiteByID(r.URL.Query().Get("siteId"))
+	sourceSite := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
 	if sourceSite == nil {
 		writeError(w, 404, "Website not found")
 		return
 	}
-	var input struct {
-		Action, ID, StageID, TargetSiteID, SQL, DatabaseID, Password string
-		Confirm                                                      bool
-	}
+	var input websiteBackupRestoreRequest
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, 400, err.Error())
+		return
+	}
+	if hosting {
+		a.restoreHostingWebsiteBackup(w, r, *sourceSite, input)
 		return
 	}
 	if input.Action == "inspect" {
@@ -419,6 +431,110 @@ func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, 400, "Select files or database restore")
+}
+
+func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request, site Site, input websiteBackupRestoreRequest) {
+	id := input.StageID
+	switch input.Action {
+	case "inspect":
+		id = input.ID
+	case "files":
+		if input.TargetSiteID != site.ID {
+			writeError(w, 404, "Target website not found.")
+			return
+		}
+		if site.Application != nil && site.Application.Enabled {
+			writeError(w, 409, "Disable the website application before restoring files.")
+			return
+		}
+	case "database":
+		if a.hostingDatabaseByID(r, input.DatabaseID) == nil {
+			writeError(w, 404, "Target database not found.")
+			return
+		}
+	default:
+		writeError(w, 403, "Select public website files or a database for this website.")
+		return
+	}
+	if input.Action != "inspect" && !input.Confirm {
+		writeError(w, 400, "Confirm restore into the selected empty target.")
+		return
+	}
+	root := a.system.websiteBackupsRoot(site)
+	if !a.system.demo && !hostingWebsiteBackupRootVerified(root) {
+		writeError(w, 409, "Website backup storage needs administrator review.")
+		return
+	}
+	item, err := loadWebsiteZIPBackup(root, id, site.ID)
+	if err != nil || !item.availableToHosting() {
+		writeError(w, 404, "Complete backup not found for this website.")
+		return
+	}
+	if input.Action != "inspect" && a.system.demo {
+		writeError(w, 400, "Backup restore requires the installed Linux server.")
+		return
+	}
+	file, err := secureOpenManaged(root, filepath.Join(id, "website.zip"), os.O_RDONLY, 0)
+	if err != nil {
+		writeError(w, 404, "Complete backup not found for this website.")
+		return
+	}
+	defer file.Close()
+	archive, err := zip.NewReader(file, item.Size)
+	if err != nil || len(archive.File) != 2 {
+		writeError(w, 400, "The local website backup could not be inspected.")
+		return
+	}
+	parent := filepath.Join(a.system.dataDir, "migrations")
+	if err = os.MkdirAll(parent, 0700); err != nil {
+		writeError(w, 500, "Could not create a temporary restore directory.")
+		return
+	}
+	if available, err := a.system.manualBackupFreeBytes(r.Context(), parent); err != nil || available < 512<<20 || item.Size > (available-(512<<20))/2 {
+		writeError(w, 409, "Insufficient free disk space to inspect this backup.")
+		return
+	}
+	stage, err := os.MkdirTemp(parent, "hosting-restore-")
+	if err != nil {
+		writeError(w, 500, "Could not create a temporary restore directory.")
+		return
+	}
+	defer os.RemoveAll(stage)
+	preview, err := inspectManualBackupMembers(r.Context(), archive.File, stage, a.system.manualBackupFreeBytes, migrationExtractLimit)
+	if err != nil || len(preview.Roots) != 1 {
+		writeError(w, 400, "The website backup could not be inspected. Check the archive and available disk space.")
+		return
+	}
+	if input.Action == "inspect" {
+		// Subsequent requests revalidate and stage this archive again. Customers do
+		// not need access to the administrator's retained migration stages.
+		preview.ID = id
+		writeJSON(w, 200, preview)
+		return
+	}
+	if input.Action == "database" {
+		database := a.hostingDatabaseByID(r, input.DatabaseID)
+		if database == nil || a.verifyHostingDatabaseMutation(r.Context(), *database) != nil {
+			writeError(w, 409, "The target database needs administrator review.")
+			return
+		}
+	}
+	preview.ID = filepath.Base(stage)
+	manifest, _ := json.Marshal(preview)
+	if err = writeAtomic(filepath.Join(stage, "manifest.json"), manifest, 0600); err != nil {
+		writeError(w, 500, "Could not verify the temporary restore stage.")
+		return
+	}
+	clone := r.Clone(r.Context())
+	if input.Action == "files" {
+		content, _ := json.Marshal(map[string]string{"ID": preview.ID, "SiteID": site.ID, "Root": "public_html"})
+		clone.Body = io.NopCloser(bytes.NewReader(content))
+		a.migrationImportWithSpaceProbe(w, clone, a.system.manualBackupFreeBytes)
+		return
+	}
+	content, _ := json.Marshal(map[string]any{"ID": preview.ID, "SQL": input.SQL, "DatabaseID": input.DatabaseID, "Password": input.Password, "Confirm": true})
+	clone.Body = io.NopCloser(bytes.NewReader(content))
+	a.migrationDatabaseImport(w, clone)
 }
 
 // Preflight all non-public files before writing. Existing files are never replaced.

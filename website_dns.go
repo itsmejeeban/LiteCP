@@ -490,7 +490,7 @@ func (a *App) publishWebsiteDNS(ctx context.Context, sites []Site) (func(error) 
 	return rollback, nil
 }
 func (a *App) websiteDNS(w http.ResponseWriter, r *http.Request) {
-	site := a.store.SiteByID(r.URL.Query().Get("site"))
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("site"))
 	if site == nil {
 		writeError(w, 404, "Website not found.")
 		return
@@ -516,6 +516,10 @@ func (a *App) websiteDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodPut {
 		writeError(w, 405, "Use GET or PUT.")
+		return
+	}
+	if hostingAccountFromRequest(r) != nil && a.hostingDNSContainsProtectedName(r.Host, *site) {
+		writeError(w, http.StatusForbidden, "Ask the administrator to edit this zone because it contains another managed hostname.")
 		return
 	}
 	var request struct {
@@ -552,6 +556,21 @@ func (a *App) websiteDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.AddActivity("DNS updated", site.Domain, "info")
 	writeJSON(w, 200, map[string]any{"ok": true, "published": a.system.dnsAvailable()})
+}
+
+func (a *App) hostingDNSContainsProtectedName(requestHost string, site Site) bool {
+	suffix := "." + strings.ToLower(site.Domain)
+	for _, name := range a.hostingPanelHostnames(requestHost) {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	for _, other := range a.store.Sites() {
+		if other.ID != site.ID && strings.HasSuffix(hostingHostname(other.Domain), suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) importCPanelDNS(ctx context.Context, root string, job *LiveMigrationJob, site Site) error {

@@ -26,5 +26,11 @@
  select.onchange=()=>{generation++;active='';editor.hidden=true;status.textContent='';};
  editor.onsubmit=async e=>{e.preventDefault();if(busy||!active)return;busy=true;const id=active,settings={};let saved=false;for(const key of Object.keys(labels)){const field=editor.elements.namedItem(key),value=field.value.trim();if(value&&value!==field.dataset.inherited)settings[key]=value}editor.querySelectorAll('input,select,textarea,button').forEach(control=>control.disabled=true);select.disabled=true;picker.querySelector('button').disabled=true;status.textContent='Applying settings…';try{await cp.api('/api/sites/php-settings?siteId='+encodeURIComponent(id),{method:'PUT',body:{settings,custom:editor.elements.custom.value}});saved=true;}catch(e){status.textContent=e.message}finally{busy=false;editor.querySelectorAll('input,select,textarea,button').forEach(control=>control.disabled=false);select.disabled=false;picker.querySelector('button').disabled=busy||!select.options.length;if(active&&!cp.state()?.sites?.some(site=>site.id===active)){generation++;active='';editor.hidden=true;status.textContent='Website no longer exists.';}else if(saved){await open(id);if(active===id)status.textContent='PHP settings saved.';}}};
  document.querySelector('#sitesTable').addEventListener('click',e=>{const b=e.target.closest('[data-site-php-settings]');if(!b)return;cp.navigate('php-settings');render();select.value=b.dataset.sitePhpSettings;open(select.value);});
+ cp.hostingTools['php-settings']=state=>{
+   render();
+   const id=state.sites[0]?.id;
+   if(id)open(id);
+ };
  const previous=window.LiteCPFeatures.render;window.LiteCPFeatures.render=state=>{previous(state);render();};render();
+ if(location.hash==='#php-settings'&&cp.state()?.accessRole==='hosting')cp.navigate('php-settings',false);
 })();

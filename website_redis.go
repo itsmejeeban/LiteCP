@@ -30,6 +30,14 @@ func redisUnit(id string) string      { return fmt.Sprintf("litecpredis%x.servic
 func redisSocket(id string) string    { return fmt.Sprintf("/run/litecp-redis-%x/redis.sock", []byte(id)) }
 func redisDirectory(id string) string { return fmt.Sprintf("/var/lib/litecp-redis/%x", []byte(id)) }
 func redisEnabled(site Site) bool     { return site.Redis != nil && site.Redis.Enabled }
+
+func hostingRedisMemoryLimit(settings WebsiteRedis) int {
+	if settings.MemoryMiB > 256 {
+		return settings.MemoryMiB
+	}
+	return 256
+}
+
 func redisBinary() string {
 	for _, name := range []string{"redis-server", "valkey-server"} {
 		if path, err := exec.LookPath(name); err == nil {
@@ -301,7 +309,7 @@ func (a *App) websiteRedis(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 405, "Use GET, PUT or POST")
 		return
 	}
-	site := a.store.SiteByID(r.URL.Query().Get("site"))
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("site"))
 	if site == nil {
 		writeError(w, 404, "Website not found")
 		return
@@ -310,10 +318,16 @@ func (a *App) websiteRedis(w http.ResponseWriter, r *http.Request) {
 	if site.Redis != nil {
 		settings = *site.Redis
 	}
+	hosting := hostingAccountFromRequest(r) != nil
+	hostingMaxMemory := hostingRedisMemoryLimit(settings)
 	action := "status"
 	if r.Method == "PUT" {
 		if decodeJSONWithLimit(r, &settings, 4096) != nil {
 			writeError(w, 400, "Invalid Redis settings")
+			return
+		}
+		if hosting && settings.MemoryMiB > hostingMaxMemory {
+			writeError(w, 400, fmt.Sprintf("The Redis cache memory limit for this website is %d MiB.", hostingMaxMemory))
 			return
 		}
 		action = "save"
@@ -340,7 +354,11 @@ func (a *App) websiteRedis(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "status" {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, redisStatus(redisPlan{*site, settings, action}))
+		status := redisStatus(redisPlan{*site, settings, action})
+		if hosting {
+			status["maxMemoryMiB"] = hostingMaxMemory
+		}
+		writeJSON(w, 200, status)
 		return
 	}
 	result, err := a.system.redisHostAction(r.Context(), *site, settings, action)
@@ -359,6 +377,9 @@ func (a *App) websiteRedis(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = a.store.AddActivity("Redis cache settings saved", site.Domain, "info")
+	}
+	if hosting {
+		result["maxMemoryMiB"] = hostingRedisMemoryLimit(settings)
 	}
 	writeJSON(w, 200, result)
 }

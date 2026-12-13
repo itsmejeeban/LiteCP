@@ -278,6 +278,7 @@
     $("#copyCredentials").addEventListener("click", copyCredentials);
     $("#sitesTable").addEventListener("click", handleSiteAction);
     $("#sitesTable").addEventListener("change", handlePHPChange);
+    $("#hostingPHPRuntime").addEventListener("change", handlePHPChange);
     $("#siteSearch").addEventListener("input", () => { sitesPage = 1; renderSites(); });
     document.addEventListener("visibilitychange", () => {
       if (location.hash === "#websites") loadWebsiteBandwidth();
@@ -452,10 +453,12 @@
       $("#topOS").textContent = "WEBSITE";
       $("#topHostname").textContent = site?.domain || "";
       $("#hostingTitle").textContent = site?.domain || "My hosting";
-      const details = site ? [site.phpVersion ? `PHP ${site.phpVersion}` : "", site.ssl ? "HTTPS enabled" : "", site.suspended ? "Website suspended" : ""].filter(Boolean) : [];
+      const runtime = site?.application?.enabled ? "Application runtime" : site?.phpVersion ? `PHP ${site.phpVersion}` : "";
+      const details = site ? [runtime, site.ssl ? "HTTPS enabled" : "", site.suspended ? "Website suspended" : ""].filter(Boolean) : [];
       $("#hostingDetails").textContent = site ? details.join(" · ") : "Your assigned website is unavailable.";
       $("#hostingDetails").classList.toggle("hidden", !!site && !details.length);
       $("#hostingTools").classList.toggle("hidden", !site);
+      renderHostingPHP(site);
       $("#databaseEngine").textContent = "MySQL";
       renderFileSiteOptions();
       renderDatabases();
@@ -647,11 +650,18 @@
 
   function renderPHPSelect(site) {
     if(site.application?.enabled)return `<span class="badge">${escapeHTML(site.application.language)} ${escapeHTML(site.application.version)}</span>`;
-    const installed = currentState.system.phpVersions || [];
+    const installed = currentState.system?.phpVersions || [];
     const compatible = [...installed];
     if (!compatible.includes(site.phpVersion)) compatible.unshift(site.phpVersion);
     const options = [...new Set(compatible)].map(version => `<option value="${escapeHTML(version)}" ${version === site.phpVersion ? "selected" : ""}>PHP ${escapeHTML(version)}</option>`).join("");
     return `<select class="inline-php-select" data-php-version data-id="${escapeHTML(site.id)}" aria-label="PHP version for ${escapeHTML(site.domain)}">${options}</select>`;
+  }
+
+  function renderHostingPHP(site = currentState?.sites?.[0]) {
+    $("#hostingPHPDomain").textContent = site?.domain || "";
+    $("#hostingPHPRuntime").innerHTML = !site ? "<p>Your assigned website is unavailable.</p>"
+      : site.application?.enabled ? "<p>This website uses an application runtime.</p>"
+      : `<label class="field"><span>PHP version</span>${renderPHPSelect(site)}</label>`;
   }
 
   function renderBackups() {
@@ -824,9 +834,11 @@
   function operatorPageAllowed(role, page) {
     if (role === "hosting") {
       return ["hosting", "files", "databases", "website-traffic"].includes(page) ||
+        (!!currentState?.sites?.[0] && ["applications", "website-dns", "website-redis", "website-cron", "hosting-php",
+          "php-settings", "website-ftp", "website-backups", "website-ssl"].includes(page)) ||
         (String(page).startsWith("databases/") && page.slice(10) === currentState?.sites?.[0]?.id);
     }
-    if (!role) return page !== "hosting";
+    if (!role) return !["hosting", "hosting-php"].includes(page);
     if (["dashboard", "documentation"].includes(page)) return true;
     const pages = {
       viewer: ["analytics"],
@@ -870,7 +882,7 @@
     if(emailRoute)page="email";
     if(settingsRoute)page="settings";
     const allowed = ["dashboard", "websites", "file-manager", "files", "databases", "email", "services", "backups", "firewall", "logs", "terminal", "settings", "migrations", "extensions", "security", "waf", "server-waf", "website-waf", "website-backups", "website-cron", "website-ftp", "website-ssl", "website-resource-limits", "website-traffic", "website-dns", "website-redis", "php-settings", "website-node", "website-python", "website-ruby", "security-dashboard", "self-hosted-captcha", "file-integrity", "brute-force", "two-factor", "analytics", "disk-usage", "live-process", "activities", "api-access", "documentation", "applications", "system-updates"];
-    if (!allowed.includes(page) && !["hosting", "hosting-accounts", "ssh-port", "panel-port", "operations"].includes(page)) page = hosting ? "hosting" : "dashboard";
+    if (!allowed.includes(page) && !["hosting", "hosting-php", "hosting-accounts", "ssh-port", "panel-port", "operations"].includes(page)) page = hosting ? "hosting" : "dashboard";
     $$("[data-page-view]").forEach(view => view.classList.toggle("active", view.dataset.pageView === page));
     $$("[data-page]").forEach(link => {
       const active = serverExplorer ? link.dataset.page === 'server-files' : link.dataset.page === page;
@@ -902,6 +914,7 @@
     if (page === "databases") loadDatabaseSizes();
     if (hosting) {
       window.LiteCP.syncWebsiteTraffic?.();
+      window.LiteCP.hostingTools?.[page]?.(currentState);
       return;
     }
     if (page === "hosting-accounts" && currentState && !currentState.accessRole) window.LiteCPHostingAccounts?.load();
@@ -1029,7 +1042,11 @@
     showOneTimeCredentials(wordpressIncomplete ? "WordPress setup incomplete" : "Website provisioned", wordpressIncomplete ? "Files and database were retained. Save these credentials, then use WP setup to finish installation." : "Save these database credentials now. The password is not stored by LiteCP.", rows);
   }
 
-  function showOneTimeCredentials(title, description, rows) {
+  function showOneTimeCredentials(title, description, rows, hosting = false) {
+    $("#credentialsModal").classList.toggle("hosting-credentials", hosting);
+    $("#credentialsModal .warning-callout span").textContent = hosting
+      ? "Save the username and password before closing."
+      : "Copy these values into the application installer before closing.";
     $("#credentialsModal [data-manual-credential-copy]")?.remove();
     $("#credentialsModal .warning-callout").classList.remove("hidden");$("#copyCredentials").classList.remove("hidden");$("#closeCredentials").textContent="I’ve saved them";
     credentialText = rows.map(([label, value]) => `${label}: ${value}`).join("\n");
@@ -1148,6 +1165,7 @@
     const site = currentState.sites.find(item => item.id === select.dataset.id);
     if (!site || site.phpVersion === select.value) return;
     const version = select.value;
+    const restoreSelection = currentState.accessRole === "hosting" ? renderHostingPHP : renderSites;
     select.disabled = true;
     try {
       let databasePassword = "";
@@ -1155,7 +1173,7 @@
       if (["7.3", "7.4"].includes(version) && database && !database.legacyAuth) {
         databasePassword = await window.LiteCPFeatures.askPassword(`Current database password for ${database.username}`, false) || "";
         if (!databasePassword) {
-          renderSites();
+          restoreSelection();
           return;
         }
       }
@@ -1164,7 +1182,7 @@
       currentState = await api("/api/state");
       renderAll();
     } catch (error) {
-      renderSites();
+      restoreSelection();
       handleError(error);
     }
   }
@@ -1763,6 +1781,7 @@
   setInterval(()=>{for(const node of document.querySelectorAll('[data-activity-relative]'))node.textContent=relativeTime(Number(node.dataset.activityRelative));},30000);
 
   window.LiteCP = { api, escapeHTML, showToast, handleError, navigate, renderAll, loadFiles, renderFileListing, openEditor,
+    hostingTools: Object.create(null),
     goToFilePath: path => { currentFilePath = path; return loadFiles(); },
     state: () => currentState, path: () => currentFilePath, demo: demoMode,
     refresh: async () => { currentState = await api("/api/state"); renderAll(); },

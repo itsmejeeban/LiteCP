@@ -151,6 +151,11 @@ func (s *System) websiteCronScript(site Site, job WebsiteCronJob) (string, []byt
 }
 
 func (s *System) prepareWebsiteCronScripts(site Site, jobs []WebsiteCronJob) error {
+	if s.hasHostingBoundary(site) {
+		if err := s.prepareHostingCronLauncher(site); err != nil {
+			return err
+		}
+	}
 	for _, job := range jobs {
 		if !job.Enabled {
 			continue
@@ -239,6 +244,11 @@ func (s *System) renderWebsiteCron(site Site, jobs []WebsiteCronJob) ([]byte, er
 		command := fmt.Sprintf("/bin/cat %s | /usr/bin/setpriv --reuid=%d --regid=%d --clear-groups --no-new-privs /bin/sh >/dev/null 2>&1", cronShellQuote(path), site.RuntimeUID, site.RuntimeGID)
 		if resourceEnabled(site) {
 			command = fmt.Sprintf("%s resource-cron %s %s %s >/dev/null 2>&1", cronShellQuote(resourceRuntimeExecutable()), cronShellQuote(s.dataDir), cronShellQuote(site.ID), cronShellQuote(path))
+		} else if s.hasHostingBoundary(site) {
+			if !hostingRuntimeEligible(site) {
+				return nil, errors.New("website needs a valid hosting isolation boundary")
+			}
+			command = "/bin/cat " + cronShellQuote(path) + " | " + s.hostingCronCommand(site, "/bin/sh") + " >/dev/null 2>&1"
 		}
 		if len(command) >= 1000 {
 			return nil, errors.New("cron script path is too long for the system scheduler")
@@ -357,7 +367,7 @@ func serverCronTimezone() string {
 }
 
 func (a *App) websiteCron(w http.ResponseWriter, r *http.Request) {
-	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, 404, "Website not found")
 		return

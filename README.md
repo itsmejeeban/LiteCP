@@ -179,9 +179,11 @@ The included panel certificate is self-signed so the first browser visit will sh
 
 ## Hosting accounts
 
-Open **Websites → Hosting Accounts** as the administrator to create one login per domain. Choose a username and enter a password or let LiteCP generate one. Copy the password when it is displayed and share it privately. The customer signs in at the same panel URL and can manage the assigned domain’s public website files, databases, and traffic reports. The administrator can reset the password, disable the login, or remove the account. These actions revoke existing customer sessions.
+Open **Websites → Hosting Accounts** as the administrator to create one login per domain. Choose a username and enter a password or let LiteCP generate one. Copy the password when it is displayed and share it privately. The customer signs in at the same panel URL. **My hosting** gives them access to website files, databases, traffic reports, applications, DNS, Redis, cron jobs, PHP versions and settings, FTPS, local backups, and SSL for the assigned website. The administrator can reset the password, disable the login, or remove the account. These actions revoke existing customer sessions.
 
-Hosting accounts require a standard managed PHP website with an isolated runtime and a panel hostname separate from the customer site. LiteCP checks the website’s filesystem, PHP, Nginx, and database access before activation. After changing the assigned domain or its PHP version, disable and re-enable the hosting account to recheck the site before customers sign in again. Hosting Accounts scope panel access. They do not set per-account disk or database quotas.
+Hosting accounts require a standard managed website with an isolated runtime and a panel hostname separate from the customer site. LiteCP checks the website’s filesystem, runtime, Nginx, and database access before activation. After changing the assigned domain, disable and re-enable the hosting account to recheck the site before customers sign in again. Resource quotas are set separately.
+
+Customers can restore their local backups to the website’s empty public root or to an empty database assigned to the same website. Running Node.js, Python, or Ruby applications through a hosting account requires Podman 3–5 with `slirp4netns` for network isolation.
 
 ## File manager
 
