@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "7.0.2"
+var version = "7.0.3"
 var buildRevision = ""
 
 //go:embed web/*
@@ -673,9 +673,14 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var hostingUsername bool
 		hosting, hostingUsername = a.store.checkHostingPassword(input.Username, input.Password)
-		if hostingUsername && hosting != nil {
-			site := a.store.SiteByID(hosting.SiteID)
-			credentialsOK = site != nil && hostingRuntimeExclusive(*site, a.store.Sites()) && a.system.hostingAccountRuntimeReady(*site)
+		if hosting != nil {
+			if issue := a.hostingAccountAccessIssue(hosting); issue != "" {
+				a.clearLoginFailures(ip)
+				log.Printf("LITECP_HOSTING_ACCESS site=%q issue=%q", hosting.SiteID, issue)
+				writeError(w, http.StatusConflict, "This website’s hosting access needs an administrator to recheck its setup.")
+				return
+			}
+			credentialsOK = true
 		}
 		if !hostingUsername {
 			operator, credentialsOK = a.authenticateOperator(input.Username, input.Password, input.Code)

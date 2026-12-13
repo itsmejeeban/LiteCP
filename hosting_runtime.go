@@ -48,32 +48,47 @@ func (s *System) hasHostingBoundary(site Site) bool {
 }
 
 func (s *System) hostingAccountRuntimeReady(site Site) bool {
-	if !hostingRuntimeEligible(site) || !s.hasHostingBoundary(site) {
-		return false
+	return s.hostingAccountRuntimeIssue(site) == ""
+}
+
+func (s *System) hostingAccountRuntimeIssue(site Site) string {
+	if !hostingRuntimeEligible(site) {
+		return "website is no longer eligible for hosting account access"
+	}
+	if !s.hasHostingBoundary(site) {
+		return "hosting identity file is missing or unsafe"
 	}
 	if site.Application != nil && validateApplicationHosting(site, *site.Application) != nil {
-		return false
+		return "website application configuration is invalid"
 	}
 	identity, err := os.ReadFile(s.hostingBoundaryPath(site))
 	if err != nil || string(identity) != hostingBoundaryIdentity(site) {
-		return false
+		return "hosting identity does not match the current domain, root, runtime user or PHP version"
 	}
 	if s.demo {
-		return true
+		return ""
 	}
 	_, config, err := s.readHostingNginx(site)
 	if err != nil {
-		return false
+		return "managed Nginx configuration is missing or unsafe"
 	}
 	protected, err := protectHostingNginx(string(config), site, s.sitePHPSocket(site))
-	if err != nil || protected != string(config) || !hostingHardlinksProtected() {
-		return false
+	if err != nil {
+		return "Nginx hosting isolation check failed: " + err.Error()
 	}
-	if site.Application != nil {
-		return true
+	if protected != string(config) {
+		return "managed Nginx configuration is missing hosting isolation directives"
 	}
-	pool, err := os.ReadFile(s.phpPoolConfigPath(site))
-	return err == nil && string(pool) == s.phpPoolConfigWithTuning(site, string(pool))
+	if !hostingHardlinksProtected() {
+		return "Linux hardlink protection is unavailable"
+	}
+	if site.Application == nil {
+		pool, err := os.ReadFile(s.phpPoolConfigPath(site))
+		if err != nil || string(pool) != s.phpPoolConfigWithTuning(site, string(pool)) {
+			return "PHP pool does not match the managed hosting runtime"
+		}
+	}
+	return ""
 }
 
 func (s *System) prepareHostingAccount(ctx context.Context, site Site, sites []Site) error {
@@ -179,6 +194,15 @@ func protectHostingNginx(content string, site Site, socket string) (string, erro
 		domain, symlink, host bool
 	}
 	var blocks []serverBlock
+	var captchaBlocks [][]int
+	if captchaEnabled(site) {
+		expected := captchaNginxBlock(site)
+		for _, bounds := range captchaManagedBlock.FindAllStringIndex(content, -1) {
+			if content[bounds[0]:bounds[1]] == expected {
+				captchaBlocks = append(captchaBlocks, bounds)
+			}
+		}
+	}
 	depth, roots, pools, scripts, proxies := 0, 0, 0, 0, 0
 	inACMELocation := false
 	hostGuard := hostingAccountHostGuard(site)
@@ -238,6 +262,16 @@ func protectHostingNginx(content string, site Site, socket string) (string, erro
 					scripts++
 				}
 			case "proxy_pass":
+				managedCaptchaProxy := false
+				for _, bounds := range captchaBlocks {
+					if depth == 2 && offset > bounds[0] && offset < bounds[1] {
+						managedCaptchaProxy = true
+						break
+					}
+				}
+				if managedCaptchaProxy {
+					break
+				}
 				if site.Application == nil || site.Application.Port < 20000 || site.Application.Port >= 40000 ||
 					!single(fmt.Sprintf("http://127.0.0.1:%d", site.Application.Port)) {
 					return errors.New("Nginx proxy does not match the website's isolated application")

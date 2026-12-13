@@ -101,13 +101,27 @@ func injectCaptchaConfig(config string, site Site) string {
 		// directives and the private worker's cgroup limits are never removed.
 		config = strings.ReplaceAll(config, fmt.Sprintf(" if (-f %s/blocked) { return 503 'This website is temporarily unavailable due to resource limits. Please try again later.'; }\n", resourceDirectory(site.ID)), "")
 	}
+	block := captchaNginxBlock(site)
+	var output strings.Builder
+	previous := 0
+	for _, start := range captchaServerStart.FindAllStringIndex(config, -1) {
+		at := sslServerInsertion(config, start[1], site)
+		output.WriteString(config[previous:at])
+		output.WriteString(block)
+		previous = at
+	}
+	output.WriteString(config[previous:])
+	return output.String()
+}
+
+func captchaNginxBlock(site Site) string {
 	p := site.Captcha
 	dry := "off"
 	if p.Mode == "monitor" {
 		dry = "on"
 	}
 	headers := fmt.Sprintf("proxy_set_header X-LiteCP-Site %q;\n proxy_set_header X-LiteCP-Host $host;\n proxy_set_header X-LiteCP-IP $remote_addr;\n proxy_set_header X-LiteCP-Scheme $scheme;\n proxy_set_header X-LiteCP-URI $request_uri;\n proxy_set_header X-LiteCP-Method $request_method;\n proxy_set_header User-Agent $http_user_agent;\n proxy_set_header Cookie $http_cookie;\n", site.ID)
-	block := fmt.Sprintf(`
+	return fmt.Sprintf(`
  # BEGIN LITECP CAPTCHA
  auth_request /_litecp_captcha_check;
  auth_request_set $litecp_captcha_limited $upstream_http_x_litecp_captcha_limited;
@@ -141,7 +155,6 @@ func injectCaptchaConfig(config string, site Site) string {
  }
  # END LITECP CAPTCHA
 `, p.Connections, dry, headers, headers, headers)
-	return captchaServerStart.ReplaceAllStringFunc(config, func(start string) string { return start + block })
 }
 func captchaZones(_ []Site) string {
 	// Request rates live in the gateway so WAF and CAPTCHA can independently

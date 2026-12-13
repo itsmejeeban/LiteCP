@@ -83,6 +83,20 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 		}
 		return nil
 	}
+	if err := writeAtomic(app.system.hostingBoundaryPath(own), []byte("stale identity\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	login("incorrect-hosting-password", http.StatusUnauthorized)
+	for attempt := 0; attempt < 6; attempt++ {
+		body, _ := json.Marshal(map[string]string{"username": "site-customer", "password": "first-hosting-password"})
+		response := makeRequest("POST", "/api/login", string(body), nil)
+		assertCode(response, http.StatusConflict)
+		if len(response.Result().Cookies()) != 0 || !strings.Contains(response.Body.String(), "administrator to recheck") {
+			t.Fatalf("runtime failure should explain the block without issuing a session: %s", response.Body)
+		}
+	}
+	recheck, _ := json.Marshal(map[string]any{"action": "set-enabled", "id": accounts.Items[0].ID, "enabled": true})
+	assertCode(makeRequest("POST", "/api/hosting-accounts", string(recheck), admin), http.StatusOK)
 	customer := login("first-hosting-password", http.StatusOK)
 	if app.validSession(customer.Value) {
 		t.Fatal("hosting cookie also validated as a regular administrator/operator session")

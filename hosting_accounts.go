@@ -150,14 +150,21 @@ func (a *App) hostingSession(token string) *HostingAccount {
 		}
 	}
 	a.store.mu.RUnlock()
-	if account == nil {
-		return nil
-	}
-	site := a.store.SiteByID(account.SiteID)
-	if site == nil || !hostingRuntimeExclusive(*site, a.store.Sites()) || !a.system.hostingAccountRuntimeReady(*site) {
+	if account == nil || a.hostingAccountAccessIssue(account) != "" {
 		return nil
 	}
 	return account
+}
+
+func (a *App) hostingAccountAccessIssue(account *HostingAccount) string {
+	site := a.store.SiteByID(account.SiteID)
+	if site == nil {
+		return "assigned website is missing"
+	}
+	if !hostingRuntimeExclusive(*site, a.store.Sites()) {
+		return "assigned website shares storage or a runtime identity"
+	}
+	return a.system.hostingAccountRuntimeIssue(*site)
 }
 
 // Hosting sessions have an independent, default-deny route list. Each
