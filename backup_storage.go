@@ -53,6 +53,10 @@ func parseBackupStorage(output string) (remoteStorageSpace, error) {
 
 func (s *System) backupStorageSpace(ctx context.Context, d BackupDestination) remoteStorageSpace {
 	unknown := remoteStorageSpace{CheckedAt: time.Now().UTC()}
+	if d.Protocol == backblazeProtocol {
+		unknown.Message = "Backblaze B2 does not report filesystem capacity for buckets"
+		return unknown
+	}
 	if d.Protocol != "sftp" {
 		unknown.Message = "Capacity reporting is unavailable over FTP/FTPS"
 		return unknown

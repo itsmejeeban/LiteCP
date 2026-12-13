@@ -56,7 +56,9 @@ func (s *System) testBackupConnection(ctx context.Context, destination BackupDes
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	if destination.Protocol == "sftp" {
+	if destination.Protocol == backblazeProtocol {
+		err = testBackblazeConnection(ctx, destination, password)
+	} else if destination.Protocol == "sftp" {
 		// These SFTP batch commands only read the configured directory. Reuse
 		// the uploader's pinned host key and anonymous credential pipe.
 		err = s.runBackupSFTP(ctx, destination, password, backupSFTPDirectoryProbe(destination.RemotePath))
@@ -97,5 +99,9 @@ func (a *App) testBackupDestination(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"message": "Connected successfully. Login and remote folder access verified. Upload permission was not tested; no remote files were changed."})
+	message := "Connected successfully. Login and remote folder access verified. Upload permission was not tested; no remote files were changed."
+	if destination.Protocol == backblazeProtocol {
+		message = "Connected successfully. The application key can list the configured bucket and prefix. Upload permission was not tested."
+	}
+	writeJSON(w, 200, map[string]string{"message": message})
 }

@@ -34,6 +34,9 @@ func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestinatio
 		grouped.RemotePath = path.Join(d.RemotePath, b.RunFolder)
 		d = &grouped
 	}
+	if d.Protocol == backblazeProtocol {
+		return s.backblazeBackupOperation(ctx, *d, b, operation, local)
+	}
 	expected := (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: path.Join(d.RemotePath, filepath.Base(b.Path))}).String()
 	if b.RemotePath != expected {
 		return errors.New("Recorded remote location does not match the saved destination; restore its original configuration first")

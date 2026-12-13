@@ -17,6 +17,44 @@ import (
 	"time"
 )
 
+func TestOperationsAdminLoginAlert(t *testing.T) {
+	a := twoFactorTestApp(t)
+	s, err := a.readOperations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Settings.EmailEnabled = true
+	if err := a.saveOperations(s); err != nil {
+		t.Fatal(err)
+	}
+	for _, password := range []string{"wrong-password", "test-password-long-enough", "test-password-long-enough"} {
+		body, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
+		r := httptest.NewRequest(http.MethodPost, "https://panel.test/api/login", bytes.NewReader(body))
+		r.RemoteAddr = "192.0.2.15:1234"
+		a.login(httptest.NewRecorder(), r)
+	}
+	s, err = a.readOperations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	queued := operationsEmailCandidates(s, now)
+	if len(queued) != 2 || queued[0].ID == queued[1].ID || queued[0].Category != adminLoginAlertCategory || !strings.Contains(queued[0].Detail, "192.0.2.15") {
+		t.Fatalf("expected a separate alert per successful sign-in, got %+v", queued)
+	}
+	s.Alerts[0].LastEmail = now.Add(-25 * time.Hour)
+	s.Alerts[1].LastEmail = now.Add(-6 * time.Minute)
+	s.Alerts[1].EmailError = "temporary failure"
+	queued = operationsEmailCandidates(s, now)
+	if len(queued) != 1 || queued[0].ID != s.Alerts[1].ID {
+		t.Fatalf("expected only the failed delivery to retry, got %+v", queued)
+	}
+	s.Settings.AlertRules = map[string]bool{adminLoginAlertCategory: false}
+	if len(operationsEmailCandidates(s, now)) != 0 {
+		t.Fatal("disabled login alerts were queued")
+	}
+}
+
 func TestOperationsAlertsAcknowledgeResolveAndReopen(t *testing.T) {
 	s := operationsState{Alerts: []operationsAlert{}}
 	now := time.Now().UTC()

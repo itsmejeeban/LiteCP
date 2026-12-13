@@ -233,6 +233,48 @@ func TestWebsiteTrafficDateAggregationAndPagination(t *testing.T) {
 	}
 }
 
+func TestWebsiteBandwidthMatchesTrafficReportWindow(t *testing.T) {
+	now := time.Date(2026, 11, 1, 2, 0, 0, 0, time.FixedZone("UTC+5:30", 19800))
+	state := newTrafficState()
+	for _, timestamp := range []string{
+		"2026-10-01T23:59:59Z", // Before the first UTC day.
+		"2026-10-02T00:00:00Z",
+		"2026-10-31T00:00:00Z",
+		"2026-10-31T20:00:00Z",
+		"2026-11-01T00:00:00Z", // After the last UTC day.
+	} {
+		event, err := parseTrafficEvent(trafficFixture(t, timestamp, func(raw *trafficRaw) { raw.Time = timestamp }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.record(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := &trafficService{bandwidth: map[string]map[string]websiteBandwidth{
+		"ready":   summarizeWebsiteBandwidth(state, websiteBandwidthDates(now)),
+		"quiet":   {},
+		"removed": {},
+		"legacy":  {},
+	}}
+	sites := []Site{
+		{ID: "ready", Root: defaultSiteRoot("ready.example")},
+		{ID: "quiet", Root: defaultSiteRoot("quiet.example")},
+		{ID: "waiting", Root: defaultSiteRoot("waiting.example")},
+		{ID: "legacy", Root: "/var/www/legacy"},
+	}
+	usage := service.websiteBandwidthTotals(sites, now)
+	if got, want := usage["ready"], (websiteBandwidth{Sent: 3702, Received: 900}); got != want {
+		t.Fatalf("ready bandwidth = %+v, want %+v", got, want)
+	}
+	if total, ok := usage["quiet"]; len(usage) != 2 || !ok || total != (websiteBandwidth{}) {
+		t.Fatalf("expected measured zero and no unavailable websites, got %+v", usage)
+	}
+	if got := service.websiteBandwidthTotals(sites, now.AddDate(0, 0, 1))["ready"]; got.Sent != 2468 || got.Received != 600 {
+		t.Fatalf("bandwidth after UTC date boundary = %+v", got)
+	}
+}
+
 func TestWebsiteTrafficNginxConfigurations(t *testing.T) {
 	site := Site{ID: "traffic-test", Domain: "traffic.example", Root: defaultSiteRoot("traffic.example")}
 	system := &System{demo: true}

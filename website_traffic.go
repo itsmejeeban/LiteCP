@@ -263,6 +263,60 @@ type trafficService struct {
 	geoLoaded    time.Time
 	observed     map[string]string
 	states       map[string]*trafficCheckpoint
+	bandwidth    map[string]map[string]websiteBandwidth
+}
+
+type websiteBandwidth struct {
+	Sent     int64 `json:"sent"`
+	Received int64 `json:"received"`
+}
+
+// These are the same inclusive UTC dates as the 30-day Analytics report.
+func websiteBandwidthDates(now time.Time) [30]string {
+	var dates [30]string
+	now = now.UTC()
+	for i := range dates {
+		dates[i] = now.AddDate(0, 0, -i).Format("2006-01-02")
+	}
+	return dates
+}
+
+func summarizeWebsiteBandwidth(state *trafficState, dates [30]string) map[string]websiteBandwidth {
+	daily := map[string]websiteBandwidth{}
+	for _, date := range dates {
+		if day := state.Days[date]; day != nil {
+			var total websiteBandwidth
+			for _, hour := range day.Hours {
+				if hour != nil {
+					total.Sent += hour.Bytes
+					total.Received += hour.RequestBytes
+				}
+			}
+			daily[date] = total
+		}
+	}
+	return daily
+}
+
+func (s *trafficService) websiteBandwidthTotals(sites []Site, now time.Time) map[string]websiteBandwidth {
+	totals := make(map[string]websiteBandwidth)
+	dates := websiteBandwidthDates(now)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, site := range sites {
+		daily, ok := s.bandwidth[site.ID]
+		if !ok || siteHome(site) == "" {
+			continue
+		}
+		var total websiteBandwidth
+		for _, date := range dates {
+			day := daily[date]
+			total.Sent += day.Sent
+			total.Received += day.Received
+		}
+		totals[site.ID] = total
+	}
+	return totals
 }
 
 func newTrafficState() *trafficState {
@@ -705,9 +759,24 @@ func (a *App) collectWebsiteTraffic() {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	sites := a.store.Sites()
+	if len(sites) < len(service.bandwidth) || service.next == 0 {
+		active := make(map[string]bool, len(sites))
+		for _, site := range sites {
+			active[site.ID] = true
+		}
+		for siteID := range service.bandwidth {
+			if !active[siteID] {
+				delete(service.bandwidth, siteID)
+			}
+		}
+	}
 	if len(sites) == 0 {
 		return
 	}
+	if service.bandwidth == nil {
+		service.bandwidth = make(map[string]map[string]websiteBandwidth)
+	}
+	dates := websiteBandwidthDates(time.Now())
 	if time.Since(service.geoLoaded) > time.Minute {
 		service.geo = loadTrafficGeo(a.system.dataDir)
 		service.geoLoaded = time.Now()
@@ -764,6 +833,7 @@ func (a *App) collectWebsiteTraffic() {
 			checkpoint, err := service.trafficCheckpoint(statePath)
 			if err != nil {
 				service.problems[site.ID] = "Cannot read retained analytics history: " + err.Error()
+				delete(service.bandwidth, site.ID)
 				continue
 			}
 			s := checkpoint.state
@@ -787,6 +857,11 @@ func (a *App) collectWebsiteTraffic() {
 				problem = "Collection is catching up within its per-website processing budget."
 			}
 			service.problems[site.ID] = problem
+			if len(s.Days) != 0 || (len(paths) != 0 && problem == "") {
+				service.bandwidth[site.ID] = summarizeWebsiteBandwidth(s, dates)
+			} else {
+				delete(service.bandwidth, site.ID)
+			}
 			if changed {
 				sort.SliceStable(s.Live, func(i, j int) bool { return s.Live[i].Time.Before(s.Live[j].Time) })
 				s.Updated = time.Now().UTC()
@@ -820,6 +895,14 @@ func (a *App) collectWebsiteTraffic() {
 
 func (a *App) websiteTraffic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("view") == "bandwidth" {
+		if a.traffic == nil {
+			writeError(w, http.StatusServiceUnavailable, "Website traffic collector is not started")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"usage": a.traffic.websiteBandwidthTotals(a.store.Sites(), time.Now())})
+		return
+	}
 	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, 404, "Website not found")

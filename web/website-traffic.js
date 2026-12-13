@@ -98,6 +98,14 @@
     renderSites();loadReport();loadLive();
     timer=setInterval(()=>{if(!active())return;loadLive();if(Date.now()>=nextReport)loadReport();},3000);
   }
+  cp.openWebsiteTraffic = siteID => {
+    renderSites();
+    $('[data-site]').value = siteID;
+    $('[data-range]').value = '30';
+    page.querySelectorAll('[data-custom]').forEach(el => { el.hidden = true; });
+    reset();
+    cp.navigate('website-traffic');
+  };
   $('[data-site]').onchange=reset;
   $('[data-range]').onchange=()=>{page.querySelectorAll('[data-custom]').forEach(el=>el.hidden=$('[data-range]').value!=='custom');reset();};
   for(const key of ['from','to','group','dimension','size'])$(`[data-${key}]`).onchange=reset;

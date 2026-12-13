@@ -42,7 +42,7 @@
     ["two-factor", "2FA", "Manage administrator authenticator and recovery codes", ".two-factor-panel", "two factor authentication totp security recovery codes authenticator"],
     ["backups/restore", "Restore backups", "Restore available local and recorded remote website backups", "#backupRestoreInventory", "restore recovery local remote storage"],
     ["backups/create", "Server backups", "Create a backup and review backup history", "#backupRunForm", "backup retention archive restore"],
-    ["backups/add-destination", "Remote backup destinations", "Configure an off-server FTP, FTPS or SFTP destination", "#backupDestinationForm", "remote storage offsite upload password fingerprint"],
+    ["backups/add-destination", "Remote backup destinations", "Configure FTP, FTPS, SFTP or Backblaze B2 storage", "#backupDestinationForm", "remote storage offsite upload password fingerprint backblaze b2 bucket"],
     ["migrations", "Live cPanel / Plesk migration", "Connect to a source server using root SSH access", "#liveSourceForm", "cpanel whm plesk migrate transfer root password private key ssh"],
     ["migrations", "Upload migration archive", "Inspect and import a website backup", "#migrationUploadForm", "migration restore tar zip sql database"],
     ["logs", "Server logs", "View Nginx, PHP, database, mail and cron logs", "#logTarget", "error access journal troubleshooting"],

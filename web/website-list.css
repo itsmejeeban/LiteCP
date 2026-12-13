@@ -22,9 +22,16 @@
 #sitesTable .website-col-runtime{width:110px}
 #sitesTable .website-col-size{width:72px}
 #sitesTable .website-col-database-size{width:105px}
+#sitesTable .website-col-bandwidth{width:128px}
 #sitesTable .website-col-actions{width:auto}
+#sitesTable .websites-table{min-width:1500px}
 #sitesTable .websites-table th,#sitesTable .websites-table td{padding-left:10px;padding-right:10px}
 #sitesTable .domain-copy{min-width:0;overflow-wrap:anywhere}
+#sitesTable .website-bandwidth-period{display:block;color:var(--muted);font-size:10px;font-weight:400;text-transform:none;letter-spacing:normal}
+#sitesTable .website-bandwidth-link{padding:2px 0;border:0;background:transparent;color:var(--ink);font:inherit;line-height:1.35;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:pointer}
+#sitesTable .website-bandwidth-link span{display:block}
+#sitesTable .website-bandwidth-link:hover{text-decoration:underline}
+#sitesTable .website-bandwidth-link:focus-visible{outline:2px solid var(--teal);outline-offset:3px}
 
 #sitesTable .website-suspended > td { background: #fee2e2; }
 :root[data-theme="dark"] #sitesTable .website-suspended > td { background: #492127; }

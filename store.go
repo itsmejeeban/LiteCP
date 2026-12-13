@@ -70,6 +70,7 @@ type BackupDestination struct {
 	Port           int       `json:"port"`
 	Username       string    `json:"username"`
 	RemotePath     string    `json:"remotePath"`
+	Bucket         string    `json:"bucket,omitempty"`
 	HostKeySHA256  string    `json:"hostKeySha256,omitempty"`
 	PasswordCipher string    `json:"passwordCipher,omitempty"`
 	HasPassword    bool      `json:"hasPassword"`

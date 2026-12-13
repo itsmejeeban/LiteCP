@@ -183,7 +183,9 @@ Archive extraction rejects absolute paths, traversal, symbolic/hard links, speci
 
 ## Remote backups
 
-Create an FTP, FTPS, or SFTP destination under **Backups**, then select it when running a website backup. The archive is always retained locally first. Destination passwords are encrypted with AES-GCM using `/var/lib/litecp/secret.key`, and neither the password nor encryption key is returned by the API.
+Create an FTP, FTPS, SFTP, or Backblaze B2 destination under **Backups → Add Remote Destination**, then select it when running or scheduling a website backup. The archive is created locally before upload. Destination passwords and application keys are encrypted with AES-GCM using `/var/lib/litecp/secret.key`. The API omits the saved secrets.
+
+For Backblaze B2, use the bucket’s regional S3 endpoint, bucket name, and a B2 application key ID and key. The optional object prefix groups LiteCP backups within the bucket. Give the key list, read, and write access to the backup location. Add delete access if LiteCP will remove remote backup copies. **Test connection** checks list access without writing an object. [Backblaze S3-compatible application keys](https://www.backblaze.com/docs/cloud-storage-s3-compatible-app-keys)
 
 SFTP destinations require the server's SHA256 host-key fingerprint. Obtain and verify that fingerprint through a trusted channel before saving the destination. Plain FTP does not encrypt credentials or backup contents; prefer SFTP or FTPS.
 

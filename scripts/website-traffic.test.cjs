@@ -67,6 +67,18 @@ test('site switches discard stale asynchronous reports',async()=>{
   assert.match(f.requests.at(-2),/siteId=two/);
 });
 
+test('opening bandwidth from a website selects its 30-day traffic report', async () => {
+  const f = fixture();
+  await flush();
+  f.location.hash = '#websites';
+  f.events.hashchange();
+  f.requests.length = 0;
+  f.window.LiteCP.openWebsiteTraffic('two');
+  await flush();
+  assert.equal(f.location.hash, '#website-traffic');
+  assert.match(f.requests.find(url => !url.includes('view=live')), /siteId=two&range=30/);
+});
+
 test('custom dates, report pagination and live filters reach their endpoints',async()=>{
   const f=fixture();await flush();
   f.nodes.get('[data-next]').onclick();await flush();assert.ok(f.requests.some(url=>new URLSearchParams(url.split('?')[1]).get('page')==='2'));

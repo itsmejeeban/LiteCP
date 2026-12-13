@@ -10,6 +10,7 @@
   let currentState = null;
   let credentialText = "";
   let logTimer = null;
+  let siteBandwidthTimer = null;
   let logRequest = 0;
   let displayedLogs = null;
   let currentFilePath = "";
@@ -111,6 +112,21 @@
     if (path === "/api/state") return structuredClone(demoState);
     if (path === "/api/overview/metrics") return {system: structuredClone(demoState.system)};
     if (path === "/api/overview/metrics?backups=1") return {backups: structuredClone(demoState.backups)};
+    if (path.startsWith("/api/sites/traffic?")) {
+      const query = new URLSearchParams(path.split("?")[1]);
+      const usage = {
+        site_demo_1: { sent: 2361393152, received: 157286400 },
+        site_demo_2: { sent: 702545920, received: 50331648 }
+      };
+      if (query.get("view") === "bandwidth") return { usage };
+      const updated = new Date().toISOString();
+      if (query.get("view") === "live") return { entries: [], limit: 200, updated };
+      const today = updated.slice(0, 10);
+      const includesToday = query.get("range") !== "custom" || (query.get("from") <= today && today <= query.get("to"));
+      const totals = includesToday ? usage[query.get("siteId")] : null;
+      const summary = { requests: totals ? 12500 : 0, pageviews: totals ? 2840 : 0, bytes: totals?.sent || 0, requestBytes: totals?.received || 0, errors: 0, bots: 0, duration: 0, maxDuration: 0 };
+      return { summary, points: totals ? [{ time: today, ...summary }] : [], rows: [], total: 0, page: 1, pages: 1, size: 10, updated, started: updated, malformed: 0, warning: "Showing sample traffic in demo mode." };
+    }
     if (path === "/api/environment-inventory") return {
       software: [
         {name:"Nginx",version:"Available (demo)",installed:true},
@@ -263,6 +279,9 @@
     $("#sitesTable").addEventListener("click", handleSiteAction);
     $("#sitesTable").addEventListener("change", handlePHPChange);
     $("#siteSearch").addEventListener("input", () => { sitesPage = 1; renderSites(); });
+    document.addEventListener("visibilitychange", () => {
+      if (location.hash === "#websites") loadWebsiteBandwidth();
+    });
     $("#servicesGrid").addEventListener("click", handleServiceAction);
     for (const action of ["start", "stop", "restart"]) $("#" + action + "All").addEventListener("click", () => controlAllServices(action));
     $$('[data-quick-backup]').forEach(button => button.addEventListener("click", runBackup));
@@ -390,6 +409,8 @@
   async function logout() {
     try { await api("/api/logout", { method: "POST" }); } catch { /* clear local view anyway */ }
     currentState = null;
+    clearInterval(siteBandwidthTimer);
+    siteBandwidth = null;
     showLogin();
   }
 
@@ -434,7 +455,7 @@
     $("#siteDatabaseLabel").textContent = `Create a ${system.databaseEngine || "database"} database`;
     $("#detailOS").textContent = system.os;
     const profile = system.memoryProfile;
-    $("#detailMemoryProfile").textContent = profile ? `${profile.name} � ${(profile.physicalKiB / 1024).toFixed(0)} MiB physical RAM � ${profile.phpTuning || "Existing tuning preserved"}` : "Not reported";
+    $("#detailMemoryProfile").textContent = profile ? `${profile.name} � ${(profile.physicalKiB / 1024).toFixed(0)} MiB physical RAM � ${profile.phpTuning || "Existing tuning preserved"}` : "Not reported";
     $("#detailMemoryWarning").textContent = profile?.warning || "Swap is excluded from profile selection. Existing service tuning is retained.";
 
     $("#detailIP").textContent = system.ipAddress;
@@ -517,6 +538,32 @@
   let siteSizes = {};
   let siteDatabaseSizes = {};
   let siteSizesLoading = false;
+  let siteBandwidth = null;
+  let siteBandwidthLoading = false;
+
+  function websiteBandwidthDetails(siteID) {
+    if (!siteBandwidth) return "Loading…";
+    const usage = siteBandwidth[siteID];
+    if (!usage) return "Unavailable";
+    return `<span>Sent ${formatBytes(usage.sent)}</span><span>Received ${formatBytes(usage.received)}</span>`;
+  }
+
+  async function loadWebsiteBandwidth() {
+    if (!currentState?.sites.length || document.hidden || siteBandwidthLoading) return;
+    siteBandwidthLoading = true;
+    try {
+      const result = await api("/api/sites/traffic?view=bandwidth");
+      if (currentState) siteBandwidth = result.usage || {};
+    } catch {
+      if (currentState) siteBandwidth = {};
+    } finally {
+      siteBandwidthLoading = false;
+    }
+    for (const button of $$('#sitesTable [data-site-action="bandwidth"]')) {
+      const details = websiteBandwidthDetails(button.dataset.id);
+      if (button.innerHTML !== details) button.innerHTML = details;
+    }
+  }
 
   async function loadSiteSizes(force = false) {
     if (siteSizesLoading || (!force && Object.keys(siteSizes).length)) return;
@@ -565,7 +612,7 @@
     for (const database of currentState.databases || []) {
       if (database.siteId) databaseCounts.set(database.siteId, (databaseCounts.get(database.siteId) || 0) + 1);
     }
-    $("#sitesTable").innerHTML = `<table class="data-table websites-table"><colgroup><col class="website-col-domain"><col class="website-col-application"><col class="website-col-runtime"><col class="website-col-size"><col class="website-col-database-size"><col class="website-col-actions"></colgroup><thead><tr><th><label class="website-select-all"><input type="checkbox" data-sites-select-page aria-label="Select websites on this page"> DOMAIN</label></th><th>APPLICATION</th><th>RUNTIME</th><th>SIZE</th><th>DATABASE SIZE</th><th>ACTIONS</th></tr></thead><tbody>${visibleSites.map(site => `<tr${site.suspended ? ' class="website-suspended"' : ""}><td><span class="domain-cell"><input type="checkbox" data-site-select="${escapeHTML(site.id)}" aria-label="Select ${escapeHTML(site.domain)}">${renderSSLStatusIcon(site)}<span class="domain-copy"><strong><a class="website-link" href="${site.ssl ? "https" : "http"}://${escapeHTML(site.domain)}/" target="_blank" rel="noopener noreferrer" aria-label="Open ${escapeHTML(site.domain)} in a new tab">${escapeHTML(site.domain)}</a></strong></span></span></td><td>${renderApplicationLogo(site)}</td><td>${renderPHPSelect(site)}</td><td class="website-size">${Object.prototype.hasOwnProperty.call(siteSizes, site.id) ? formatBytes(siteSizes[site.id]) : siteSizesLoading ? "Calculating…" : "—"}</td><td class="website-size" title="Combined database data and indexes">${!databaseCounts.has(site.id) ? "0 B" : Object.prototype.hasOwnProperty.call(siteDatabaseSizes, site.id) ? formatBytes(siteDatabaseSizes[site.id]) : "Unavailable"} / ${databaseCounts.get(site.id) || 0} DB</td><td><span class="row-actions"><button type="button" data-site-action="files" data-id="${escapeHTML(site.id)}" title="Open file manager" aria-label="Open file manager for ${escapeHTML(site.domain)}">${icons.folder}<span class="site-action-label">Files</span></button><button type="button" data-site-action="databases" data-id="${escapeHTML(site.id)}" title="Manage website databases" aria-label="Databases for ${escapeHTML(site.domain)}"><span class="site-action-label">Databases</span></button><button type="button" data-site-dns="${escapeHTML(site.id)}" title="Manage website DNS" aria-label="DNS for ${escapeHTML(site.domain)}"><img src="assets/sidebar/dns.svg" alt="" width="28" height="28"><span class="site-action-label">DNS</span></button>${site.appType==='wordpress'?`<button type="button" data-site-action="wordpress-setup" data-id="${escapeHTML(site.id)}" title="Finish WordPress setup">${icons.edit}<span class="site-action-label">WP setup</span></button>`:''}${renderWebsiteRuntimeActions(site)}<button type="button" data-site-cron-jobs="${escapeHTML(site.id)}" title="Manage cron jobs" aria-label="Manage cron jobs for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 10a8.5 8.5 0 1 1-5-6M12 7v5l3 2M19 2v6m-3-3h6"/></svg><span class="site-action-label">Cron jobs</span></button><button type="button" data-site-php-settings="${escapeHTML(site.id)}" title="PHP.ini Settings" aria-label="PHP settings for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6"/></svg><span class="site-action-label">PHP.ini</span></button><button type="button" data-site-ftp="${escapeHTML(site.id)}" title="Manage FTP accounts" aria-label="Manage FTP accounts for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M7 8h10m-3-3 3 3-3 3M17 16H7m3-3-3 3 3 3"/></svg><span class="site-action-label">FTP</span></button><button type="button" data-site-backup="${escapeHTML(site.id)}" title="Manage website backups" aria-label="Manage backups for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="5" rx="1.5"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M12 17v-6m-3 3 3-3 3 3"/></svg><span class="site-action-label">Backup</span></button><button type="button" class="site-suspension-action" data-site-suspend="${escapeHTML(site.id)}" title="${site.suspended ? "Restore website access" : "Suspend website access"}" aria-label="${site.suspended ? "Unsuspend" : "Suspend"} ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true">${site.suspended ? '<path d="m8 5 11 7-11 7Z"/>' : '<path d="M8 5v14M16 5v14"/>'}</svg><span class="site-action-label">${site.suspended ? "Unsuspend" : "Suspend"}</span></button><button class="site-domain-edit" aria-label="Edit domain ${escapeHTML(site.domain)}" title="Edit domain" data-site-action="domain" data-id="${escapeHTML(site.id)}">${icons.edit}<span class="site-action-label">Domain</span></button><button aria-label="${site.ssl ? 'Renew SSL' : 'Install SSL'} for ${escapeHTML(site.domain)}" title="${site.ssl ? 'Renew SSL' : 'Install SSL'}" data-site-action="ssl" data-ssl-renew="${!!site.ssl}" data-id="${escapeHTML(site.id)}">${site.ssl ? '<svg class="ssl-renew-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="ssl-renew-shield" d="M12 2.5 4.5 5.5v6c0 4.7 3.2 8 7.5 10 4.3-2 7.5-5.3 7.5-10v-6Z"/><path class="ssl-renew-arrow" d="M15.8 9.4a4.2 4.2 0 1 0 .3 4.5M16 6.9v3.2h-3.2"/></svg>' : icons.shield}<span class="site-action-label">${site.ssl ? 'Renew SSL' : 'SSL'}</span></button><button class="danger" aria-label="Remove ${escapeHTML(site.domain)}" title="Permanently remove website" data-site-action="delete" data-id="${escapeHTML(site.id)}">${icons.trash}<span class="site-action-label">Remove</span></button></span></td></tr>`).join("")}</tbody></table>`;
+    $("#sitesTable").innerHTML = `<table class="data-table websites-table"><colgroup><col class="website-col-domain"><col class="website-col-application"><col class="website-col-runtime"><col class="website-col-size"><col class="website-col-database-size"><col class="website-col-bandwidth"><col class="website-col-actions"></colgroup><thead><tr><th><label class="website-select-all"><input type="checkbox" data-sites-select-page aria-label="Select websites on this page"> DOMAIN</label></th><th>APPLICATION</th><th>RUNTIME</th><th>SIZE</th><th>DATABASE SIZE</th><th title="Nginx response body bytes sent and request bytes received. Includes recorded origin traffic for the last 30 UTC calendar days.">BANDWIDTH<span class="website-bandwidth-period">Last 30 days · UTC</span></th><th>ACTIONS</th></tr></thead><tbody>${visibleSites.map(site => `<tr${site.suspended ? ' class="website-suspended"' : ""}><td><span class="domain-cell"><input type="checkbox" data-site-select="${escapeHTML(site.id)}" aria-label="Select ${escapeHTML(site.domain)}">${renderSSLStatusIcon(site)}<span class="domain-copy"><strong><a class="website-link" href="${site.ssl ? "https" : "http"}://${escapeHTML(site.domain)}/" target="_blank" rel="noopener noreferrer" aria-label="Open ${escapeHTML(site.domain)} in a new tab">${escapeHTML(site.domain)}</a></strong></span></span></td><td>${renderApplicationLogo(site)}</td><td>${renderPHPSelect(site)}</td><td class="website-size">${Object.prototype.hasOwnProperty.call(siteSizes, site.id) ? formatBytes(siteSizes[site.id]) : siteSizesLoading ? "Calculating…" : "—"}</td><td class="website-size" title="Combined database data and indexes">${!databaseCounts.has(site.id) ? "0 B" : Object.prototype.hasOwnProperty.call(siteDatabaseSizes, site.id) ? formatBytes(siteDatabaseSizes[site.id]) : "Unavailable"} / ${databaseCounts.get(site.id) || 0} DB</td><td><button type="button" class="website-bandwidth-link" data-site-action="bandwidth" data-id="${escapeHTML(site.id)}" title="Open 30-day traffic analytics for ${escapeHTML(site.domain)}">${websiteBandwidthDetails(site.id)}</button></td><td><span class="row-actions"><button type="button" data-site-action="files" data-id="${escapeHTML(site.id)}" title="Open file manager" aria-label="Open file manager for ${escapeHTML(site.domain)}">${icons.folder}<span class="site-action-label">Files</span></button><button type="button" data-site-action="databases" data-id="${escapeHTML(site.id)}" title="Manage website databases" aria-label="Databases for ${escapeHTML(site.domain)}"><span class="site-action-label">Databases</span></button><button type="button" data-site-dns="${escapeHTML(site.id)}" title="Manage website DNS" aria-label="DNS for ${escapeHTML(site.domain)}"><img src="assets/sidebar/dns.svg" alt="" width="28" height="28"><span class="site-action-label">DNS</span></button>${site.appType==='wordpress'?`<button type="button" data-site-action="wordpress-setup" data-id="${escapeHTML(site.id)}" title="Finish WordPress setup">${icons.edit}<span class="site-action-label">WP setup</span></button>`:''}${renderWebsiteRuntimeActions(site)}<button type="button" data-site-cron-jobs="${escapeHTML(site.id)}" title="Manage cron jobs" aria-label="Manage cron jobs for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 10a8.5 8.5 0 1 1-5-6M12 7v5l3 2M19 2v6m-3-3h6"/></svg><span class="site-action-label">Cron jobs</span></button><button type="button" data-site-php-settings="${escapeHTML(site.id)}" title="PHP.ini Settings" aria-label="PHP settings for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6"/></svg><span class="site-action-label">PHP.ini</span></button><button type="button" data-site-ftp="${escapeHTML(site.id)}" title="Manage FTP accounts" aria-label="Manage FTP accounts for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M7 8h10m-3-3 3 3-3 3M17 16H7m3-3-3 3 3 3"/></svg><span class="site-action-label">FTP</span></button><button type="button" data-site-backup="${escapeHTML(site.id)}" title="Manage website backups" aria-label="Manage backups for ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="5" rx="1.5"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M12 17v-6m-3 3 3-3 3 3"/></svg><span class="site-action-label">Backup</span></button><button type="button" class="site-suspension-action" data-site-suspend="${escapeHTML(site.id)}" title="${site.suspended ? "Restore website access" : "Suspend website access"}" aria-label="${site.suspended ? "Unsuspend" : "Suspend"} ${escapeHTML(site.domain)}"><svg viewBox="0 0 24 24" aria-hidden="true">${site.suspended ? '<path d="m8 5 11 7-11 7Z"/>' : '<path d="M8 5v14M16 5v14"/>'}</svg><span class="site-action-label">${site.suspended ? "Unsuspend" : "Suspend"}</span></button><button class="site-domain-edit" aria-label="Edit domain ${escapeHTML(site.domain)}" title="Edit domain" data-site-action="domain" data-id="${escapeHTML(site.id)}">${icons.edit}<span class="site-action-label">Domain</span></button><button aria-label="${site.ssl ? 'Renew SSL' : 'Install SSL'} for ${escapeHTML(site.domain)}" title="${site.ssl ? 'Renew SSL' : 'Install SSL'}" data-site-action="ssl" data-ssl-renew="${!!site.ssl}" data-id="${escapeHTML(site.id)}">${site.ssl ? '<svg class="ssl-renew-icon" viewBox="0 0 24 24" aria-hidden="true"><path class="ssl-renew-shield" d="M12 2.5 4.5 5.5v6c0 4.7 3.2 8 7.5 10 4.3-2 7.5-5.3 7.5-10v-6Z"/><path class="ssl-renew-arrow" d="M15.8 9.4a4.2 4.2 0 1 0 .3 4.5M16 6.9v3.2h-3.2"/></svg>' : icons.shield}<span class="site-action-label">${site.ssl ? 'Renew SSL' : 'SSL'}</span></button><button class="danger" aria-label="Remove ${escapeHTML(site.domain)}" title="Permanently remove website" data-site-action="delete" data-id="${escapeHTML(site.id)}">${icons.trash}<span class="site-action-label">Remove</span></button></span></td></tr>`).join("")}</tbody></table>`;
     window.LiteCPWebsiteBulk?.render();
   }
 
@@ -585,9 +632,9 @@
     if ((currentState.sites || []).some(site => site.id === siteValue)) $("#backupSite").value = siteValue;
     const destinationValue = $("#backupDestination").value;
     const destinations = currentState.backupDestinations || [];
-    $("#backupDestination").innerHTML = '<option value="">Local storage only</option>' + destinations.map(destination => `<option value="${escapeHTML(destination.id)}">${escapeHTML(destination.name)} · ${escapeHTML(destination.protocol.toUpperCase())}</option>`).join("");
+    $("#backupDestination").innerHTML = '<option value="">Local storage only</option>' + destinations.map(destination => `<option value="${escapeHTML(destination.id)}">${escapeHTML(destination.name)} · ${escapeHTML(backupProtocolLabel(destination.protocol))}</option>`).join("");
     if (destinations.some(item => item.id === destinationValue)) $("#backupDestination").value = destinationValue;
-    $("#backupDestinationsTable").innerHTML = destinations.length ? `<table class="data-table"><thead><tr><th>NAME</th><th>PROTOCOL</th><th>SERVER</th><th>REMOTE PATH</th><th>STORAGE</th><th></th></tr></thead><tbody>${destinations.map(destination => `<tr><td><strong>${escapeHTML(destination.name)}</strong></td><td><span class="badge">${escapeHTML(destination.protocol.toUpperCase())}${destination.protocol === "ftp" ? " · Unencrypted" : ""}</span></td><td>${escapeHTML(destination.username)}@${escapeHTML(destination.host)}:${destination.port}</td><td><code>${escapeHTML(destination.remotePath)}</code></td><td data-remote-storage="${escapeHTML(destination.id)}">Checking storage…</td><td><span class="row-actions"><button type="button" class="button button-secondary" data-backup-destination-action="test" data-id="${escapeHTML(destination.id)}">Test connection</button><button type="button" data-backup-destination-action="edit" data-id="${escapeHTML(destination.id)}" title="Edit destination" aria-label="Edit remote destination ${escapeHTML(destination.name)}">${icons.edit}</button><button type="button" class="button button-secondary" data-backup-destination-action="copy" data-id="${escapeHTML(destination.id)}" aria-label="Copy remote destination ${escapeHTML(destination.name)}">Copy</button><button class="danger" data-backup-destination-action="delete" data-id="${escapeHTML(destination.id)}" title="Remove destination" aria-label="Remove backup destination ${escapeHTML(destination.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : '<div class="empty-state"><p>No remote backup destinations configured.</p></div>';
+    $("#backupDestinationsTable").innerHTML = destinations.length ? `<table class="data-table"><thead><tr><th>NAME</th><th>PROTOCOL</th><th>SERVER</th><th>REMOTE PATH</th><th>STORAGE</th><th></th></tr></thead><tbody>${destinations.map(destination => `<tr><td><strong>${escapeHTML(destination.name)}</strong></td><td><span class="badge">${escapeHTML(backupProtocolLabel(destination.protocol))}${destination.protocol === "ftp" ? " · Unencrypted" : ""}</span></td><td>${escapeHTML(destination.username)}@${escapeHTML(destination.host)}:${destination.port}</td><td><code>${escapeHTML((destination.bucket || "") + destination.remotePath)}</code></td><td data-remote-storage="${escapeHTML(destination.id)}">Checking storage…</td><td><span class="row-actions"><button type="button" class="button button-secondary" data-backup-destination-action="test" data-id="${escapeHTML(destination.id)}">Test connection</button><button type="button" data-backup-destination-action="edit" data-id="${escapeHTML(destination.id)}" title="Edit destination" aria-label="Edit remote destination ${escapeHTML(destination.name)}">${icons.edit}</button><button type="button" class="button button-secondary" data-backup-destination-action="copy" data-id="${escapeHTML(destination.id)}" aria-label="Copy remote destination ${escapeHTML(destination.name)}">Copy</button><button class="danger" data-backup-destination-action="delete" data-id="${escapeHTML(destination.id)}" title="Remove destination" aria-label="Remove backup destination ${escapeHTML(destination.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : '<div class="empty-state"><p>No remote backup destinations configured.</p></div>';
     window.LiteCPRemoteStorage?.refresh();
     const backups = currentState.backups || [];
     scheduleBackupHistoryRefresh(backups);
@@ -796,7 +843,12 @@
       logTimer = setInterval(loadLogs, 30000);
     }
     if (page === "files") loadFiles();
-    if (page === "websites") refreshWebsiteList();
+    clearInterval(siteBandwidthTimer);
+    if (page === "websites") {
+      refreshWebsiteList();
+      loadWebsiteBandwidth();
+      siteBandwidthTimer = setInterval(loadWebsiteBandwidth, 30000);
+    }
     if (page === "databases") loadDatabaseSizes();
     if (page === "services" && currentState) renderServices();
     if (backupRoute === "backups/history" && currentState) { renderBackupHistory(currentState.backups || []); refreshBackupHistory(); }
@@ -975,6 +1027,7 @@
     if (!site) return;
     if (button.dataset.siteAction === "files") { $("#fileSiteSelect").value = site.id; currentFilePath = ""; navigate("files"); return; }
     if (button.dataset.siteAction === "databases") { navigate(`databases/${site.id}`); return; }
+    if (button.dataset.siteAction === "bandwidth") { window.LiteCP.openWebsiteTraffic?.(site.id); return; }
     button.disabled = true;
     try {
       if (button.dataset.siteAction === "domain") {
@@ -1110,12 +1163,27 @@
     finally { if (button) { button.disabled = false; button.textContent = "Create backup"; } }
   }
 
-  function configureBackupProtocol() {
+  function backupProtocolLabel(protocol) {
+    return protocol === "b2" ? "Backblaze B2" : protocol.toUpperCase();
+  }
+
+  function configureBackupProtocol(resetPort = true) {
     const protocol = $("#backupProtocol").value;
-    const port = $('#backupDestinationForm input[name="port"]');
-    port.value = protocol === "sftp" ? 22 : protocol === "ftps" ? 990 : 21;
+    const form = $("#backupDestinationForm");
+    const b2 = protocol === "b2";
+    if (resetPort || b2) form.elements.port.value = b2 ? 443 : protocol === "sftp" ? 22 : protocol === "ftps" ? 990 : 21;
+    $("#backupPortField").classList.toggle("hidden", b2);
+    $("#backupBucketField").classList.toggle("hidden", !b2);
+    form.elements.port.disabled = b2;
+    form.elements.bucket.disabled = !b2;
+    form.elements.bucket.required = b2;
+    form.elements.remotePath.required = !b2;
+    form.elements.host.placeholder = b2 ? "s3.us-west-004.backblazeb2.com" : "backup.example.com";
+    $("[data-backup-host-label]", form).textContent = b2 ? "S3 endpoint" : "Host";
+    $("[data-backup-user-label]", form).textContent = b2 ? "Application key ID" : "Username";
+    $("[data-backup-password-label]", form).textContent = b2 ? "Application key" : "Password";
+    $("[data-backup-path-label]", form).textContent = b2 ? "Object prefix (optional)" : "Remote path";
     $("#hostKeyField").classList.toggle("hidden", protocol !== "sftp");
-    $("#hostKeyField input").required = false;
   }
 
   async function createBackupDestination(event) {
@@ -1135,7 +1203,8 @@
       await api("/api/backup-destinations", { method: form.dataset.editID ? "PUT" : "POST", body: {
         id:form.dataset.editID || "",
         name: String(data.get("name")).trim(), protocol: data.get("protocol"), host: String(data.get("host")).trim(),
-        port: Number(data.get("port")), username: String(data.get("username")).trim(), password: data.get("password"),
+        port: data.get("protocol") === "b2" ? 443 : Number(data.get("port")), username: String(data.get("username")).trim(), password: data.get("password"),
+        bucket: String(data.get("bucket") || "").trim(),
         remotePath: String(data.get("remotePath")).trim(), hostKeySha256: String(data.get("hostKeySha256") || "").trim()
       } });
       form.reset(); $("#cancelDestinationEdit").classList.add("hidden"); delete form.dataset.editID;form.elements.password.required=true;form.elements.password.placeholder="";form.querySelector("h2").textContent="Add remote destination"; configureBackupProtocol();
@@ -1164,13 +1233,14 @@
       if(copying) delete form.dataset.editID; else form.dataset.editID=destination.id;
       cancel.textContent=copying?"Cancel copy":"Cancel edit";
       cancel.classList.remove("hidden");
-      for(const name of ["name","protocol","host","port","username","remotePath","hostKeySha256"])form.elements[name].value=destination[name]??"";
+      for(const name of ["name","protocol","host","port","username","remotePath","hostKeySha256","bucket"])form.elements[name].value=destination[name]??"";
       if(copying) form.elements.name.value=destination.name.slice(0,57)+" (copy)";
       form.elements.password.value="";
       form.elements.password.required=copying;
-      form.elements.password.placeholder=copying?"Enter the destination password":"Leave blank to keep saved password";
+      const credentialLabel = destination.protocol === "b2" ? "application key" : "password";
+      form.elements.password.placeholder = copying ? `Enter the ${credentialLabel}` : `Leave blank to keep saved ${credentialLabel}`;
       form.querySelector("h2").textContent=copying?"Copy remote destination":"Edit remote destination";
-      $("#hostKeyField").classList.toggle("hidden",destination.protocol!=="sftp");navigate("backups/add-destination");return;
+      configureBackupProtocol(false);navigate("backups/add-destination");return;
     }
     if(button.dataset.backupDestinationAction!=="delete")return;
     if(!await window.LiteCPDialogs.confirm("Remove this remote destination? Existing backups will not be deleted."))return;

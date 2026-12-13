@@ -147,6 +147,7 @@ func (a *App) whmcsSSO(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "litecp_session", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	http.SetCookie(w, &http.Cookie{Name: "litecp_session", Value: token, Path: "/api/", Expires: expires, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	_ = a.store.AddActivity("WHMCS administrator signed in", "Single-use API login ticket accepted", "success")
+	a.recordAdminLogin(token, r, "WHMCS single sign-on")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

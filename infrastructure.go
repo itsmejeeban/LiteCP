@@ -116,14 +116,17 @@ func (s *System) secretKey() ([]byte, error) {
 func validateBackupDestination(destination BackupDestination, passwordRequired bool) error {
 	destination.Name = strings.TrimSpace(destination.Name)
 	destination.Protocol = strings.ToLower(strings.TrimSpace(destination.Protocol))
-	destination.Host = strings.TrimSpace(destination.Host)
-	destination.Username = strings.TrimSpace(destination.Username)
-	destination.RemotePath = strings.TrimSpace(destination.RemotePath)
 	if destination.Name == "" || len(destination.Name) > 64 {
 		return errors.New("destination name must contain 1 to 64 characters")
 	}
+	if destination.Protocol == backblazeProtocol {
+		return validateBackblazeDestination(destination, passwordRequired)
+	}
+	destination.Host = strings.TrimSpace(destination.Host)
+	destination.Username = strings.TrimSpace(destination.Username)
+	destination.RemotePath = strings.TrimSpace(destination.RemotePath)
 	if destination.Protocol != "ftp" && destination.Protocol != "ftps" && destination.Protocol != "sftp" {
-		return errors.New("backup protocol must be FTP, FTPS or SFTP")
+		return errors.New("backup protocol must be FTP, FTPS, SFTP or Backblaze B2")
 	}
 	if destination.Host == "" || len(destination.Host) > 253 || strings.ContainsAny(destination.Host, "/\r\n\t ") {
 		return errors.New("enter a valid backup server hostname")
@@ -149,6 +152,9 @@ func validateBackupDestination(destination BackupDestination, passwordRequired b
 func (s *System) UploadBackup(ctx context.Context, destination BackupDestination, localPath string) (string, error) {
 	if err := validateBackupDestination(destination, true); err != nil {
 		return "", err
+	}
+	if destination.Protocol == backblazeProtocol {
+		return s.uploadBackblazeBackup(ctx, destination, localPath)
 	}
 	if s.demo {
 		return destination.Protocol + "://" + destination.Host + path.Join(destination.RemotePath, filepath.Base(localPath)), nil

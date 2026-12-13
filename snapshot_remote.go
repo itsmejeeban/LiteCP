@@ -86,6 +86,10 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d := input.Destination
+	if strings.EqualFold(strings.TrimSpace(d.Protocol), backblazeProtocol) {
+		writeError(w, 400, "Backblaze B2 is available under Backup Destinations for website backups.")
+		return
+	}
 	if strings.ContainsAny(d.Host+d.Username+d.RemotePath+d.HostKeySHA256, "\x00\r\n") {
 		writeError(w, 400, "Invalid remote settings")
 		return

@@ -558,11 +558,21 @@ func (a *App) createBackupDestination(w http.ResponseWriter, r *http.Request) {
 		Username      string `json:"username"`
 		Password      string `json:"password"`
 		RemotePath    string `json:"remotePath"`
+		Bucket        string `json:"bucket"`
 		HostKeySHA256 string `json:"hostKeySha256"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	input.Protocol = strings.ToLower(strings.TrimSpace(input.Protocol))
+	if input.Protocol == backblazeProtocol {
+		input.Host = normalizeBackblazeHost(input.Host)
+		input.RemotePath = "/" + strings.Trim(strings.TrimSpace(input.RemotePath), "/")
+		if input.Port == 0 {
+			input.Port = 443
+		}
+		input.HostKeySHA256 = ""
 	}
 	var existing *BackupDestination
 	if r.Method == http.MethodPut {
@@ -574,7 +584,7 @@ func (a *App) createBackupDestination(w http.ResponseWriter, r *http.Request) {
 	}
 	ciphertext := ""
 	if input.Password != "" {
-		if len(input.Password) > 256 || strings.ContainsAny(input.Password, "\r\n") {
+		if len(input.Password) > 256 || strings.ContainsAny(input.Password, "\x00\r\n") {
 			writeError(w, 400, "Backup password must contain 1 to 256 characters")
 			return
 		}
@@ -609,6 +619,9 @@ func (a *App) createBackupDestination(w http.ResponseWriter, r *http.Request) {
 		Host: strings.TrimSpace(input.Host), Port: input.Port, Username: strings.TrimSpace(input.Username),
 		RemotePath: strings.TrimSpace(input.RemotePath), HostKeySHA256: strings.TrimSpace(input.HostKeySHA256),
 		PasswordCipher: ciphertext, HasPassword: true, CreatedAt: createdAt,
+	}
+	if destination.Protocol == backblazeProtocol {
+		destination.Bucket = strings.TrimSpace(input.Bucket)
 	}
 	if err := validateBackupDestination(destination, true); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

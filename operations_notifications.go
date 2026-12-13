@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -16,7 +17,10 @@ type alertCategory struct {
 	Description string `json:"description"`
 }
 
+const adminLoginAlertCategory = "admin-login"
+
 var operationsAlertCategories = []alertCategory{
+	{adminLoginAlertCategory, "Administrator sign-ins", "Email when an administrator successfully signs in to the LiteCP panel."},
 	{"backup", "Backup failures", "Scheduled or manual backup creation and remote upload failures."},
 	{"restore", "Restore failures", "Website and folder imports that fail or require review."},
 	{"backup-verification", "Backup integrity", "Retained backups that fail integrity verification."},
@@ -142,6 +146,9 @@ func (s operationsSettings) alertEmailEnabled(v operationsAlert) bool {
 func operationsEmailCandidates(s operationsState, now time.Time) []operationsAlert {
 	items := []operationsAlert{}
 	for _, v := range s.Alerts {
+		if v.Category == adminLoginAlertCategory && !v.LastEmail.IsZero() && v.EmailError == "" {
+			continue
+		}
 		cooldown := 24 * time.Hour
 		if v.EmailError != "" {
 			cooldown = 5 * time.Minute
@@ -155,6 +162,16 @@ func operationsEmailCandidates(s operationsState, now time.Time) []operationsAle
 		}
 	}
 	return items
+}
+
+func (a *App) recordAdminLogin(token string, r *http.Request, method string) {
+	address := "Unavailable"
+	if ip := net.ParseIP(clientIP(r)); ip != nil {
+		address = ip.String()
+	}
+	detail := fmt.Sprintf("Administrator signed in to LiteCP via %s at %s (UTC). Source IP: %s.",
+		method, time.Now().UTC().Format("2006-01-02 15:04:05"), address)
+	a.recordOperationsEvent(adminLoginAlertCategory, token, "Administrator signed in", detail, "info", "activities")
 }
 
 // Persist failures immediately so short-lived jobs are still notified by the
@@ -173,6 +190,18 @@ func (a *App) recordOperationsEvent(category, key, title, detail, severity, rout
 	if err != nil {
 		log.Print("LiteCP could not record an administrator alert")
 		return
+	}
+	if category == adminLoginAlertCategory {
+		if !s.Settings.alertEmailEnabled(operationsAlert{Category: category}) {
+			return
+		}
+		retained := s.Alerts[:0]
+		for _, alert := range s.Alerts {
+			if alert.Category != category || now.Sub(alert.LastSeen) < 7*24*time.Hour {
+				retained = append(retained, alert)
+			}
+		}
+		s.Alerts = retained
 	}
 	for i := range s.Alerts {
 		if s.Alerts[i].ID == id {
