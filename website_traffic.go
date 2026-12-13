@@ -900,10 +900,19 @@ func (a *App) websiteTraffic(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "Website traffic collector is not started")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"usage": a.traffic.websiteBandwidthTotals(a.store.Sites(), time.Now())})
+		sites := a.store.Sites()
+		if account := hostingAccountFromRequest(r); account != nil {
+			site := a.hostingSiteForRequest(r, account.SiteID)
+			if site == nil {
+				writeError(w, http.StatusNotFound, "Website not found")
+				return
+			}
+			sites = []Site{*site}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"usage": a.traffic.websiteBandwidthTotals(sites, time.Now())})
 		return
 	}
-	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, 404, "Website not found")
 		return

@@ -14,7 +14,7 @@
   }).join('');
  }
  async function refresh(){
-  if(pending||document.hidden||(location.hash&&location.hash!=='#dashboard'))return;
+  if(pending||document.hidden||!cp.state()||cp.state().accessRole==='hosting'||(location.hash&&location.hash!=='#dashboard'))return;
   pending=true;
   try{const result=await cp.api('/api/overview/jobs');render(result.items||[]);}
   catch{container.hidden=true;container.innerHTML='';}

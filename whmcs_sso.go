@@ -82,6 +82,10 @@ func (a *App) issueWHMCSTicket(w http.ResponseWriter, r *http.Request, identifie
 }
 
 func (a *App) whmcsSSO(w http.ResponseWriter, r *http.Request) {
+	if a.isDelegatedHostingHostname(r.Host) {
+		writeError(w, http.StatusForbidden, "Use the dedicated LiteCP panel address.")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if !requestIsHTTPS(r) {

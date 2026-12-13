@@ -21,7 +21,7 @@
   let reportPage = 1, livePage = 1, liveEntries = [], paused = false, generation = 0;
   let timer = null, reportRequest = 0, liveRequest = 0, nextReport = 0;
   let reportBusy = false, liveBusy = false, filterTimer = null;
-  const active = () => location.hash === '#website-traffic' && !document.hidden;
+  const active = () => location.hash === '#website-traffic' && !document.hidden && !!cp.state();
   const bytes = value => { let n=Number(value)||0,i=0;const units=['B','KiB','MiB','GiB','TiB'];while(n>=1024&&i<units.length-1){n/=1024;i++;}return `${n.toFixed(i?1:0)} ${units[i]}`; };
   const count = value => Number(value||0).toLocaleString();
   const duration = value => `${(Number(value||0)*1000).toFixed(1)} ms`;
@@ -98,6 +98,7 @@
     renderSites();loadReport();loadLive();
     timer=setInterval(()=>{if(!active())return;loadLive();if(Date.now()>=nextReport)loadReport();},3000);
   }
+  cp.syncWebsiteTraffic = activate;
   cp.openWebsiteTraffic = siteID => {
     renderSites();
     $('[data-site]').value = siteID;

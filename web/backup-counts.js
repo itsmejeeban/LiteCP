@@ -15,11 +15,13 @@
   document.querySelector('#lastRemoteBackupCreated').textContent=backupAge(remoteTime);
  }
  async function refresh(){
-  if(pending||document.hidden||(location.hash&&location.hash!=='#dashboard'))return;
+  if(pending||document.hidden||!cp.state()||cp.state().accessRole==='hosting'||(location.hash&&location.hash!=='#dashboard'))return;
   pending=true;
   try{const result=await cp.api('/api/backups/counts');local.textContent=result.local;remote.textContent=result.remote;showAge(result.lastLocalCreatedAt,result.lastRemoteCreatedAt);local.title='Existing scheduled backups, completed manual website backups and system snapshots';remote.title='Successful remote uploads recorded in Backup History; remote storage is not scanned';}
   catch(error){local.textContent=remote.textContent='—';local.title=remote.title='Backup counts unavailable: '+error.message;document.querySelector('#lastLocalBackupCreated').textContent=document.querySelector('#lastRemoteBackupCreated').textContent='Last backup unavailable';}
   finally{pending=false;}
  }
+ const navigate=window.LiteCPFeatures.navigate;
+ window.LiteCPFeatures.navigate=id=>{navigate?.(id);if(id==='dashboard')refresh();};
  window.addEventListener('hashchange',refresh);document.addEventListener('visibilitychange',refresh);setInterval(refresh,30000);refresh();
 })();

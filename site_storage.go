@@ -56,12 +56,18 @@ func siteHome(site Site) string {
 	return ""
 }
 func managedSiteRoot(site Site) string {
+	if site.hostingPublicFiles {
+		return site.Root
+	}
 	if home := siteHome(site); home != "" {
 		return home
 	}
 	return site.Root
 }
 func sitePublicPath(site Site) string {
+	if site.hostingPublicFiles {
+		return ""
+	}
 	if siteHome(site) != "" {
 		return "public_html"
 	}

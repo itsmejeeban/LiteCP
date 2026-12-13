@@ -343,10 +343,14 @@
     setLoginFactorMode(false);
     $("#appView").classList.add("hidden");
     $("#loginView").classList.remove("hidden");
-    setTimeout(() => $("#loginPassword").focus(), 50);
+    setTimeout(() => {
+      const username = $('#loginForm input[name="username"]');
+      (username.value ? $("#loginPassword") : username).focus();
+    }, 50);
   }
 
   function showApp() {
+    $("#appView").classList.toggle("hosting-session", currentState.accessRole === "hosting");
     $("#loginView").classList.add("hidden");
     $("#appView").classList.remove("hidden");
     renderAll();
@@ -407,11 +411,15 @@
   }
 
   async function logout() {
-    try { await api("/api/logout", { method: "POST" }); } catch { /* clear local view anyway */ }
+    let signedOut = false;
+    try { await api("/api/logout", { method: "POST" }); signedOut = true; } catch { /* clear local view anyway */ }
     currentState = null;
     clearInterval(siteBandwidthTimer);
     siteBandwidth = null;
+    window.LiteCPHostingAccounts?.reset();
+    closeCredentials();
     showLogin();
+    if (signedOut && !demoMode) location.reload();
   }
 
   async function refreshState() {
@@ -428,6 +436,31 @@
   function renderAll() {
     if (!currentState) return;
     const role = currentState.accessRole;
+    const hosting = role === "hosting";
+    $("#appView").classList.toggle("hosting-session", hosting);
+    $("#panelHomeLink").href = hosting ? "#hosting" : "#dashboard";
+    $("#hostingNavigation").classList.toggle("hidden", !hosting);
+    $$("[data-owner-action]").forEach(button => button.classList.toggle("hidden", !!role));
+    const { username, version } = currentState;
+    const displayName = titleCase(username);
+    $("#profileName").textContent = displayName;
+    $("#profileRole").textContent = hosting ? "Hosting account" : "Administrator";
+    $("#avatar").textContent = username.slice(0, 1).toUpperCase();
+    $("#sideVersion").textContent = `v${version}`;
+    if (hosting) {
+      const site = currentState.sites[0];
+      $("#topOS").textContent = "WEBSITE";
+      $("#topHostname").textContent = site?.domain || "";
+      $("#hostingTitle").textContent = site?.domain || "My hosting";
+      const details = site ? [site.phpVersion ? `PHP ${site.phpVersion}` : "", site.ssl ? "HTTPS enabled" : "", site.suspended ? "Website suspended" : ""].filter(Boolean) : [];
+      $("#hostingDetails").textContent = site ? details.join(" · ") : "Your assigned website is unavailable.";
+      $("#hostingDetails").classList.toggle("hidden", !!site && !details.length);
+      $("#hostingTools").classList.toggle("hidden", !site);
+      $("#databaseEngine").textContent = "MySQL";
+      renderFileSiteOptions();
+      renderDatabases();
+      return;
+    }
     const navigation = document.querySelector(".nav");
     if (navigation) {
       navigation.querySelectorAll('a[href^="#"]').forEach(link => {
@@ -437,14 +470,10 @@
         group.classList.toggle("operator-hidden", Boolean(role) && !group.querySelector('a[href^="#"]:not(.operator-hidden)'));
       });
     }
-    const { system, username, settings, version } = currentState;
-    const displayName = titleCase(username);
+    const { system, settings } = currentState;
     $("#topOS").textContent = system.os;
     $("#topHostname").textContent = system.hostname;
-    $("#profileName").textContent = displayName;
     $("#greetingName").textContent = displayName;
-    $("#avatar").textContent = username.slice(0, 1).toUpperCase();
-    $("#sideVersion").textContent = `v${version}`;
     $("#settingsVersion").textContent = `v${version}`;
     $("#settingsOS").textContent = system.os;
     $("#settingsPHP").textContent = (system.phpVersions || []).map(item => `PHP ${item}`).join(", ") || "No runtime detected";
@@ -724,7 +753,7 @@
     const select = $("#fileSiteSelect");
     const selected = select.value;
     select.innerHTML = (currentState.sites || []).map(site => `<option value="${escapeHTML(site.id)}">${escapeHTML(site.domain)}</option>`).join("");
-	if (location.hash === '#server-files') { select.add(new Option('Server File Explorer', 'server-explorer')); select.value='server-explorer'; }
+	if (location.hash === '#server-files' && currentState.accessRole !== "hosting") { select.add(new Option('Server File Explorer', 'server-explorer')); select.value='server-explorer'; }
     if ((currentState.sites || []).some(site => site.id === selected)) select.value = selected;
   }
 
@@ -747,6 +776,8 @@
     }
   }
   function renderDatabases() {
+    if (!currentState) return;
+    const hosting = currentState.accessRole === "hosting";
     const site = (currentState.sites || []).find(item => item.id === databaseSiteID);
     const heading = document.querySelector('[data-page-view="databases"] .page-heading h1');
     if (heading) heading.textContent = site ? `Databases — ${site.domain}` : "Databases";
@@ -755,7 +786,7 @@
       (!databaseSiteID || item.siteId === databaseSiteID) &&
       (item.name.toLowerCase().includes(query) || (item.domain || "Standalone").toLowerCase().includes(query))
     );
-    $("#databasesTable").innerHTML = databases.length ? `<table class="data-table"><thead><tr><th>DATABASE</th><th>USERNAME</th><th>WEBSITE</th><th>DATABASE SIZE</th><th>AUTH</th><th>CREATED</th><th></th></tr></thead><tbody>${databases.map(database => `<tr><td><span class="database-value"><button class="database-link" data-database-action="open" data-id="${escapeHTML(database.id)}" title="Open ${escapeHTML(database.name)} in phpMyAdmin">${escapeHTML(database.name)}</button><button class="database-copy" data-database-action="copy-name" data-id="${escapeHTML(database.id)}" aria-label="Copy database name ${escapeHTML(database.name)}" title="Copy database name">${icons.copy}</button></span></td><td><span class="database-value"><code>${escapeHTML(database.username)}</code><button class="database-copy" data-database-action="copy-user" data-id="${escapeHTML(database.id)}" aria-label="Copy username ${escapeHTML(database.username)}" title="Copy username">${icons.copy}</button></span></td><td>${escapeHTML(database.domain || "Standalone")}</td><td title="Database data and indexes">${Object.prototype.hasOwnProperty.call(databaseSizes, database.id) ? formatBytes(databaseSizes[database.id]) : databaseSizesLoading ? "Calculating…" : "Unavailable"}</td><td>${database.legacyAuth ? '<span class="badge">Legacy PHP</span>' : '<span class="badge success">Modern</span>'}</td><td>${formatDate(database.createdAt)}</td><td><span class="row-actions"><button class="text-action" data-database-action="password" data-id="${escapeHTML(database.id)}" title="Reset password">Password</button><button class="danger" data-database-action="delete" data-id="${escapeHTML(database.id)}" title="Delete database" aria-label="Delete database ${escapeHTML(database.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><p>${query ? "No databases match your search." : "No managed databases yet."}</p></div>`;
+    $("#databasesTable").innerHTML = databases.length ? `<table class="data-table"><thead><tr><th>DATABASE</th><th>USERNAME</th><th>WEBSITE</th><th>DATABASE SIZE</th><th>AUTH</th><th>CREATED</th><th></th></tr></thead><tbody>${databases.map(database => `<tr><td><span class="database-value">${hosting ? `<strong>${escapeHTML(database.name)}</strong>` : `<button class="database-link" data-database-action="open" data-id="${escapeHTML(database.id)}" title="Open ${escapeHTML(database.name)} in phpMyAdmin">${escapeHTML(database.name)}</button>`}<button class="database-copy" data-database-action="copy-name" data-id="${escapeHTML(database.id)}" aria-label="Copy database name ${escapeHTML(database.name)}" title="Copy database name">${icons.copy}</button></span></td><td><span class="database-value"><code>${escapeHTML(database.username)}</code><button class="database-copy" data-database-action="copy-user" data-id="${escapeHTML(database.id)}" aria-label="Copy username ${escapeHTML(database.username)}" title="Copy username">${icons.copy}</button></span></td><td>${escapeHTML(database.domain || "Standalone")}</td><td title="Database data and indexes">${Object.prototype.hasOwnProperty.call(databaseSizes, database.id) ? formatBytes(databaseSizes[database.id]) : databaseSizesLoading ? "Calculating…" : "Unavailable"}</td><td>${database.legacyAuth ? '<span class="badge">Legacy PHP</span>' : '<span class="badge success">Modern</span>'}</td><td>${formatDate(database.createdAt)}</td><td><span class="row-actions"><button class="text-action" data-database-action="password" data-id="${escapeHTML(database.id)}" title="Reset password">Password</button><button class="danger" data-database-action="delete" data-id="${escapeHTML(database.id)}" title="Delete database" aria-label="Delete database ${escapeHTML(database.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><p>${query ? "No databases match your search." : "No managed databases yet."}</p></div>`;
   }
 
   function renderFirewall() {
@@ -791,7 +822,12 @@
   }
 
   function operatorPageAllowed(role, page) {
-    if (!role || ["dashboard", "documentation"].includes(page)) return true;
+    if (role === "hosting") {
+      return ["hosting", "files", "databases", "website-traffic"].includes(page) ||
+        (String(page).startsWith("databases/") && page.slice(10) === currentState?.sites?.[0]?.id);
+    }
+    if (!role) return page !== "hosting";
+    if (["dashboard", "documentation"].includes(page)) return true;
     const pages = {
       viewer: ["analytics"],
       websites: ["websites", "website-cron", "website-ssl", "website-dns", "website-redis", "website-traffic", "php-settings"],
@@ -802,10 +838,19 @@
   }
 
   function navigate(page, updateHash = true) {
-    if (!operatorPageAllowed(currentState?.accessRole, page)) page = "dashboard";
+    const hosting = currentState?.accessRole === "hosting";
+    if (!operatorPageAllowed(currentState?.accessRole, page)) {
+      page = hosting ? "hosting" : "dashboard";
+      if (hosting && !updateHash && location.hash !== "#hosting") {
+        history.replaceState(null, "", "#hosting");
+      }
+    }
     const databaseRoute = String(page).startsWith("databases/") ? String(page) : "";
     if (databaseRoute) page = "databases";
-    if (page === "databases") { databaseSiteID = databaseRoute ? databaseRoute.slice(10) : ""; renderDatabases(); }
+    if (page === "databases") {
+      databaseSiteID = hosting ? currentState.sites[0]?.id || "" : databaseRoute ? databaseRoute.slice(10) : "";
+      renderDatabases();
+    }
 	const serverExplorer = page === 'server-files';
     document.querySelector('[data-page-view="files"] h1').textContent=serverExplorer?'Server File Explorer':'File manager';
 	if(serverExplorer){page='files';const select=$('#fileSiteSelect');if(!select.querySelector('option[value="server-explorer"]'))select.add(new Option('Server File Explorer','server-explorer'));select.value='server-explorer';currentFilePath='';}
@@ -825,12 +870,17 @@
     if(emailRoute)page="email";
     if(settingsRoute)page="settings";
     const allowed = ["dashboard", "websites", "file-manager", "files", "databases", "email", "services", "backups", "firewall", "logs", "terminal", "settings", "migrations", "extensions", "security", "waf", "server-waf", "website-waf", "website-backups", "website-cron", "website-ftp", "website-ssl", "website-resource-limits", "website-traffic", "website-dns", "website-redis", "php-settings", "website-node", "website-python", "website-ruby", "security-dashboard", "self-hosted-captcha", "file-integrity", "brute-force", "two-factor", "analytics", "disk-usage", "live-process", "activities", "api-access", "documentation", "applications", "system-updates"];
-    if (!allowed.includes(page) && page !== 'ssh-port' && page !== 'panel-port' && page !== 'operations') page = "dashboard";
+    if (!allowed.includes(page) && !["hosting", "hosting-accounts", "ssh-port", "panel-port", "operations"].includes(page)) page = hosting ? "hosting" : "dashboard";
     $$("[data-page-view]").forEach(view => view.classList.toggle("active", view.dataset.pageView === page));
     $$("[data-page]").forEach(link => {
       const active = serverExplorer ? link.dataset.page === 'server-files' : link.dataset.page === page;
       link.classList.toggle("active", active);
       if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    });
+    $$("#hostingNavigation [data-page-target]").forEach(button => {
+      const active = hosting && button.dataset.pageTarget === page;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
     });
     const route=databaseRoute|| (serverExplorer?'server-files':settingsRoute||emailRoute||backupRoute||migrationRoute||page);
     if (updateHash && location.hash !== `#${route}`) history.pushState(null, "", `#${route}`);
@@ -850,6 +900,11 @@
       siteBandwidthTimer = setInterval(loadWebsiteBandwidth, 30000);
     }
     if (page === "databases") loadDatabaseSizes();
+    if (hosting) {
+      window.LiteCP.syncWebsiteTraffic?.();
+      return;
+    }
+    if (page === "hosting-accounts" && currentState && !currentState.accessRole) window.LiteCPHostingAccounts?.load();
     if (page === "services" && currentState) renderServices();
     if (backupRoute === "backups/history" && currentState) { renderBackupHistory(currentState.backups || []); refreshBackupHistory(); }
     window.LiteCPFeatures?.navigate(page);
@@ -975,6 +1030,7 @@
   }
 
   function showOneTimeCredentials(title, description, rows) {
+    $("#credentialsModal [data-manual-credential-copy]")?.remove();
     $("#credentialsModal .warning-callout").classList.remove("hidden");$("#copyCredentials").classList.remove("hidden");$("#closeCredentials").textContent="I’ve saved them";
     credentialText = rows.map(([label, value]) => `${label}: ${value}`).join("\n");
     $("#credentialsTitle").textContent = title;
@@ -993,30 +1049,47 @@
     $("#credentialsModal").classList.remove("hidden");
   }
 
-  function closeCredentials() { credentialText = ""; $("#credentialsModal").classList.add("hidden"); }
+  function closeCredentials() {
+    credentialText = "";
+    $("#credentialsModal [data-manual-credential-copy]")?.remove();
+    $("#credentialList").replaceChildren();
+    $("#credentialsModal").classList.add("hidden");
+  }
+
   async function copyCredentials() {
-    if (!credentialText) return;
+    const text = credentialText;
+    if (!text) return;
+    const list = $("#credentialList");
+    const previousField = $("#credentialsModal [data-manual-credential-copy]");
     try {
-      await navigator.clipboard.writeText(credentialText);
+      await navigator.clipboard.writeText(text);
     } catch {
-      const field = document.createElement("textarea");
-      field.value = credentialText;
+      if (credentialText !== text) return;
+      const field = previousField || document.createElement("textarea");
+      field.value = text;
       field.readOnly = true;
+      field.rows = 4;
+      field.spellcheck = false;
+      field.setAttribute("data-manual-credential-copy", "");
       field.setAttribute("aria-label", "Credentials to copy");
-      field.style.cssText = "position:fixed;left:-9999px;top:0";
-      $("#credentialsModal").append(field);
+      field.style.cssText = "position:fixed;inset:0 auto auto 0;opacity:0";
+      if (!previousField) list.after(field);
+      field.focus({ preventScroll: true });
+      field.select();
       try {
-        field.select();
         if (!document.execCommand("copy")) throw new Error("Copy unavailable");
       } catch {
-        showToast("Copy unavailable", "Use the copy buttons beside the username and password, or reveal the password to copy it manually.", "error");
+        field.style.cssText = "width:100%;margin-top:0.75rem";
+        field.focus();
+        field.select();
+        showToast("Copy manually", "The credentials are selected. Press Ctrl+C or Command+C to copy them.", "info");
         return;
-      } finally {
-        field.value = "";
-        field.remove();
-        $("#copyCredentials").focus();
       }
+      field.remove();
+      $("#copyCredentials").focus();
     }
+    if (credentialText !== text) return;
+    previousField?.remove();
     showToast("Copied", "Credentials copied to your clipboard.");
   }
 
@@ -1423,6 +1496,7 @@
         return;
       }
       if (button.dataset.databaseAction === "open") {
+        if (currentState.accessRole === "hosting") return;
         if (demoMode) { showToast("Server required", "phpMyAdmin is available on the installed server.", "info"); return; }
         const target = "litecp_pma_" + Date.now();
         const tab = window.open("about:blank", target);
@@ -1693,7 +1767,7 @@
     state: () => currentState, path: () => currentFilePath, demo: demoMode,
     refresh: async () => { currentState = await api("/api/state"); renderAll(); },
     refreshMetrics: async () => {
-      if (!currentState) return null;
+      if (!currentState || currentState.accessRole === "hosting") return null;
       const stateBefore = currentState;
       const result = await api("/api/overview/metrics");
       if (currentState !== stateBefore) return null;

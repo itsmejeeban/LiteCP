@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,6 +57,9 @@ func (a *App) credentialStamp() string {
 	return trustHash(a.store.cfg.Admin.PasswordHash + ":" + a.store.cfg.Admin.TwoFactor.Revision)
 }
 func (a *App) trustedRequest(r *http.Request) bool {
+	if session, err := r.Cookie("litecp_session"); err == nil && strings.HasPrefix(session.Value, hostingSessionPrefix) {
+		return false
+	}
 	cookie, err := r.Cookie("litecp_trusted")
 	if err != nil || cookie.Value == "" {
 		return false

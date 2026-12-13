@@ -40,6 +40,7 @@ type Site struct {
 	// the API to remove only files it created if durable state saving fails.
 	provisionedRoot        bool
 	provisionedPlaceholder bool
+	hostingPublicFiles     bool
 }
 
 type Backup struct {
@@ -151,6 +152,7 @@ type Admin struct {
 type Config struct {
 	TrustWHMCSAdminSSO bool                `json:"trustWHMCSAdminSSO,omitempty"`
 	Operators          []PanelOperator     `json:"operators,omitempty"`
+	HostingAccounts    []HostingAccount    `json:"hostingAccounts,omitempty"`
 	APIRules           []APIRule           `json:"apiRules,omitempty"`
 	APICredentials     []APICredential     `json:"apiCredentials,omitempty"`
 	BackupSchedules    []BackupSchedule    `json:"backupSchedules,omitempty"`
@@ -597,9 +599,17 @@ func (s *Store) RemoveSite(id string) error {
 	for i := range s.cfg.Sites {
 		if s.cfg.Sites[i].ID == id {
 			original := append([]Site{}, s.cfg.Sites...)
+			accounts := s.cfg.HostingAccounts
 			s.cfg.Sites = append(s.cfg.Sites[:i], s.cfg.Sites[i+1:]...)
+			s.cfg.HostingAccounts = nil
+			for _, account := range accounts {
+				if account.SiteID != id {
+					s.cfg.HostingAccounts = append(s.cfg.HostingAccounts, account)
+				}
+			}
 			if err := s.saveLocked(); err != nil {
 				s.cfg.Sites = original
+				s.cfg.HostingAccounts = accounts
 				return err
 			}
 			return nil

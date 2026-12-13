@@ -634,6 +634,10 @@ func (a *App) systemHostname(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if a.isDelegatedHostingHostname(input.Hostname) {
+		writeError(w, http.StatusConflict, "Choose a panel hostname separate from delegated hosting domains.")
+		return
+	}
 	if err := a.system.SetHostname(r.Context(), input.Hostname); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

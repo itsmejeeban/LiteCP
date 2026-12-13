@@ -92,6 +92,9 @@ func (a *App) requestOperator(r *http.Request) *PanelOperator {
 }
 
 func (a *App) requestActor(r *http.Request) string {
+	if hosting := hostingAccountFromRequest(r); hosting != nil {
+		return hosting.Username
+	}
 	if op := a.requestOperator(r); op != nil {
 		return op.Username
 	}
@@ -209,6 +212,13 @@ func (a *App) operatorsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		item := PanelOperator{ID: id, Username: input.Username, Role: input.Role, Enabled: true, Revision: id, CreatedAt: time.Now().UTC(), PasswordHash: hash, TOTPCipher: cipher, LastStep: -1}
 		a.store.mu.Lock()
+		for _, v := range a.store.cfg.HostingAccounts {
+			if strings.EqualFold(v.Username, input.Username) {
+				a.store.mu.Unlock()
+				writeError(w, 409, "Username already exists")
+				return
+			}
+		}
 		for _, v := range a.store.cfg.Operators {
 			if v.Username == input.Username {
 				a.store.mu.Unlock()

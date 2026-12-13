@@ -49,6 +49,7 @@
   "/api/firewall",
   "/api/firewall/",
   "/api/firewall/apply-litecp",
+  "/api/hosting-accounts",
   "/api/live-migrations",
   "/api/live-migrations/auto-restore",
   "/api/live-migrations/cancel",

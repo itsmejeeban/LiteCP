@@ -67,10 +67,27 @@ func sumWebsiteDatabaseSizes(site Site, databases []ManagedDatabase, schemas map
 }
 
 func (a *App) schemaDatabaseSizes(ctx context.Context) map[string]int64 {
+	return a.schemaDatabaseSizesForNames(ctx, nil)
+}
+
+func (a *App) schemaDatabaseSizesForNames(ctx context.Context, names []string) map[string]int64 {
 	schemas := map[string]int64{}
 	if !a.system.demo {
 		// LEFT JOIN includes empty databases; absent schemas remain unavailable.
-		query := "SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH),0) FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=s.SCHEMA_NAME GROUP BY s.SCHEMA_NAME;"
+		query := "SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH),0) FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=s.SCHEMA_NAME"
+		if names != nil {
+			quoted := make([]string, 0, len(names))
+			for _, name := range names {
+				if len(name) <= 64 && databaseObjectPattern.MatchString(name) {
+					quoted = append(quoted, "'"+name+"'")
+				}
+			}
+			if len(quoted) == 0 {
+				return schemas
+			}
+			query += " WHERE s.SCHEMA_NAME IN (" + strings.Join(quoted, ",") + ")"
+		}
+		query += " GROUP BY s.SCHEMA_NAME;"
 		output, err := runCommandInput(ctx, 15*time.Second, query, firstAvailableCommand("mysql", "mariadb"), "--protocol=socket", "--user=root", "--batch", "--skip-column-names")
 		if err == nil {
 			for _, line := range strings.Split(output, "\n") {
@@ -89,9 +106,22 @@ func (a *App) schemaDatabaseSizes(ctx context.Context) map[string]int64 {
 }
 
 func (a *App) databaseSizes(w http.ResponseWriter, r *http.Request) {
-	schemas := a.schemaDatabaseSizes(r.Context())
+	databases := a.store.PublicState().Databases
+	var names []string
+	if account := hostingAccountFromRequest(r); account != nil {
+		owned := make([]ManagedDatabase, 0)
+		names = make([]string, 0)
+		for _, db := range databases {
+			if db.SiteID == account.SiteID {
+				owned = append(owned, db)
+				names = append(names, db.Name)
+			}
+		}
+		databases = owned
+	}
+	schemas := a.schemaDatabaseSizesForNames(r.Context(), names)
 	sizes := map[string]int64{}
-	for _, database := range a.store.PublicState().Databases {
+	for _, database := range databases {
 		if size, ok := schemas[database.Name]; ok {
 			sizes[database.ID] = size
 		}

@@ -13,9 +13,9 @@
     available=value.available===true;connect.disabled=!available;
     status.textContent=available?'Disconnected':value.reason||'Browser terminal is unavailable. Use SSH for shell access.';
   }).catch(error=>{status.textContent=error.message;});}
-  checkCapabilities();
-  const previousTerminalRender=window.LiteCPFeatures.render;
-  window.LiteCPFeatures.render=state=>{previousTerminalRender?.(state);if(location.hash==='#terminal'&&!id&&!available)checkCapabilities();};
+  const previousTerminalNavigate=window.LiteCPFeatures.navigate;
+  window.LiteCPFeatures.navigate=page=>{previousTerminalNavigate?.(page);if(page==='terminal'&&!id&&!available&&window.LiteCP.state()&&!window.LiteCP.state().accessRole)checkCapabilities();};
+  if(location.hash==='#terminal'&&window.LiteCP.state()&&!window.LiteCP.state().accessRole)checkCapabilities();
   const menu=document.createElement('div');menu.id='terminalContextMenu';menu.hidden=true;menu.setAttribute('role','menu');
   menu.innerHTML='<button type="button" role="menuitem" data-terminal-menu="select">Select All</button><button type="button" role="menuitem" data-terminal-menu="copy">Copy <small>Ctrl+C</small></button><button type="button" role="menuitem" data-terminal-menu="paste">Paste <small>Ctrl+V</small></button>';
   panel.append(menu);

@@ -513,9 +513,7 @@ func (s *System) createDatabase(ctx context.Context, domain, phpVersion string) 
 	if err != nil {
 		return DBCredentials{}, err
 	}
-	sql := fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '%s'@'localhost' %s; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost'; FLUSH PRIVILEGES;", name, username, s.databaseUserIdentification(password, legacyPHPDatabaseAuth(phpVersion)), name, username)
-	databaseClient := firstAvailableCommand("mysql", "mariadb")
-	if _, err := runCommandInput(ctx, 20*time.Second, sql, databaseClient, "--protocol=socket", "--user=root", "--batch"); err != nil {
+	if err := s.createManagedDatabaseWithAuth(ctx, name, username, password, legacyPHPDatabaseAuth(phpVersion)); err != nil {
 		return DBCredentials{}, fmt.Errorf("create application database: %w", err)
 	}
 	return DBCredentials{Name: name, Username: username, Password: password, Host: "localhost"}, nil
@@ -595,6 +593,9 @@ func (s *System) SetCron(site Site, enabled bool) error {
 }
 
 func (s *System) SetPHPVersion(ctx context.Context, site Site, phpVersion string) error {
+	if s.hasHostingBoundary(site) && s.usesPHP73Container(strings.TrimSpace(phpVersion)) {
+		return errors.New("a website with Hosting Accounts cannot switch to the shared PHP 7.3 container")
+	}
 	if resourceEnabled(site) {
 		return errors.New("disable resource enforcement before changing PHP; re-enable it after the runtime change")
 	}
@@ -974,6 +975,13 @@ func (s *System) nginxPaths(domain string) (string, string) {
 }
 
 func (s *System) nginxConfig(site Site) (content string) {
+	if !resourceEnabled(site) && domainPattern.MatchString(site.Domain) && s.hasHostingBoundary(site) {
+		defer func() {
+			content = sslServerStart.ReplaceAllStringFunc(content, func(start string) string {
+				return start + "\n" + hostingAccountHostGuard(site) + hostingAccountNginxGuard
+			})
+		}()
+	}
 	defer func() { content = injectCaptchaConfig(content, site) }()
 	if resourceEnabled(site) {
 		if saved, err := os.ReadFile(filepath.Join(resourceDirectory(site.ID), "frontend.conf")); err == nil {
@@ -1359,6 +1367,12 @@ func (s *System) reconcileSiteNginx(site Site, configPath string) error {
 		}
 	}
 	updated = injectCaptchaConfig(updated, site)
+	if hostingRuntimeEligible(site) && s.hasHostingBoundary(site) {
+		updated, err = protectHostingNginx(updated, site, s.sitePHPSocket(site))
+		if err != nil {
+			return err
+		}
+	}
 	if updated == string(content) {
 		return nil
 	}

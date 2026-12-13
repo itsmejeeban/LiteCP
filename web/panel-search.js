@@ -12,6 +12,7 @@
     ["settings/repair", "Repair Panel", "Check LiteCP health and repair supported service issues", "#panelRepairPanel", "diagnostics doctor health service error troubleshoot"],
     ["dashboard", "Overview", "CPU, memory, disk and uptime", "", "dashboard resources monitoring status"],
     ["websites", "Websites", "Add and manage WordPress, WHMCS and regular websites", "#sitesTable", "domain hosting php version"],
+    ["hosting-accounts", "Hosting accounts", "Create and manage domain-scoped sign-ins", "#hostingAccountForm", "website customer domain username password account"],
     ["websites", "Add website", "Create hosting for a domain", "", "create new wordpress whmcs install"],
     ["websites", "SSL certificates", "Enable HTTPS using the shield beside a website", "#sitesTable", "letsencrypt tls certificate renewal security"],
     ["websites", "Website cron jobs", "Create, edit and pause scheduled commands using a website's Cron jobs icon", "#sitesTable", "add custom task scheduler automation schedule"],
@@ -151,7 +152,7 @@
     if(event.key==="Tab")close();
   });
   document.addEventListener("keydown",event=>{
-    if(!(event.ctrlKey||event.metaKey)||String(event.key).toLowerCase()!=="k"||!cp.state())return;
+    if(!(event.ctrlKey||event.metaKey)||String(event.key).toLowerCase()!=="k"||!cp.state()||cp.state().accessRole==="hosting")return;
     event.preventDefault();event.stopPropagation();
     const sidebar=document.querySelector("#sidebar");
     if(window.innerWidth>900&&document.body.classList.contains("sidebar-collapsed"))document.querySelector("#sidebarBottomToggle")?.click();

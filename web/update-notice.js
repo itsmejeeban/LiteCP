@@ -15,13 +15,13 @@
  function say(text){if(message)message.textContent=text;}
  function syncInstall(){if(install){install.hidden=!latest;install.disabled=running||!latest;}}
  async function status(){
-  if(!install||app.classList.contains('hidden')||polling)return;
+  if(!install||app.classList.contains('hidden')||app.classList.contains('hosting-session')||polling)return;
   polling=true;
   try{const response=await fetch('/api/updates/status',{credentials:'same-origin',cache:'no-store'});if(!response.ok)return;const result=await response.json();const wasRunning=running;running=result.state==='running';showProgress(result);if(wasRunning&&!running)window.dispatchEvent(new Event("litecp:update-settled"));if(wasRunning&&result.state==='success'){latest='';notice.classList.add('hidden');check(true);}if(result.state!=='idle')say(result.message||'LiteCP update is running…');syncInstall();}
   catch{if(running)say('LiteCP is restarting. Reconnect and sign in again shortly.');}finally{polling=false;}
  }
  async function check(force=false){
-  if(app.classList.contains('hidden')||checking||(!force&&Date.now()-last<300000))return;
+  if(app.classList.contains('hidden')||app.classList.contains('hosting-session')||checking||(!force&&Date.now()-last<300000))return;
   checking=true;if(checkButton)checkButton.disabled=true;
   try {
    const response=await fetch(force?'/api/updates?refresh=1':'/api/updates',{credentials:'same-origin',cache:'no-store'});

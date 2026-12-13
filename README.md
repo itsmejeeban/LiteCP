@@ -177,6 +177,12 @@ The included panel certificate is self-signed so the first browser visit will sh
 7. Confirm the application sees its five-minute system cron. For WordPress, define `DISABLE_WP_CRON` as `true` after the system cron is enabled.
 8. Apply the application's recommended post-install file permissions. For WHMCS, move the cron directory outside the public document root if your security policy requires it.
 
+## Hosting accounts
+
+Open **Websites → Hosting Accounts** as the administrator to create one login per domain. Choose a username and enter a password or let LiteCP generate one. Copy the password when it is displayed and share it privately. The customer signs in at the same panel URL and can manage the assigned domain’s public website files, databases, and traffic reports. The administrator can reset the password, disable the login, or remove the account. These actions revoke existing customer sessions.
+
+Hosting accounts require a standard managed PHP website with an isolated runtime and a panel hostname separate from the customer site. LiteCP checks the website’s filesystem, PHP, Nginx, and database access before activation. After changing the assigned domain or its PHP version, disable and re-enable the hosting account to recheck the site before customers sign in again. Hosting Accounts scope panel access. They do not set per-account disk or database quotas.
+
 ## File manager
 
 Choose a managed website under **File manager**. LiteCP confines operations to the selected website home and refuses symbolic links. Uploads have no panel-imposed size or queue-count cap and run one file at a time; disk space and connection timeouts still apply. The manager supports text editing up to 64 MiB with the server's available iconv encodings, a visual HTML editor with formatting/source tabs, folders, copy/move/rename, permissions, download, trash/restore, and ZIP, TAR, gzip TAR and bzip2 TAR archives. Right-click text files for Edit; HTML files also offer HTML Editor. Images and binary files use View/Download.

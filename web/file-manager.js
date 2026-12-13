@@ -299,6 +299,7 @@
   function filename(value) { const name=String(value).trim(); if (!name || name==="." || name===".." || /[/\\\x00-\x1f]/.test(name)) throw new Error("Enter a file name without slashes or control characters."); return name; }
   async function refresh() { closeMenu(); await cp.loadFiles(); }
   async function action(name) {
+    if (name === "upload-url" && cp.state()?.accessRole === "hosting") return;
     closeMenu(); const items=picked(), item=items[0], activeSite=siteID(), currentPath=cp.path();
     if(listing?.trash && ['restore-items','purge-items'].includes(name)) {
       if(!items.length)return;

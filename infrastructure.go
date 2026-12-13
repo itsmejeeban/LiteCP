@@ -207,6 +207,10 @@ func validateDatabasePassword(password string) error {
 }
 
 func (s *System) CreateManagedDatabase(ctx context.Context, name, username, password string) error {
+	return s.createManagedDatabaseWithAuth(ctx, name, username, password, false)
+}
+
+func (s *System) createManagedDatabaseWithAuth(ctx context.Context, name, username, password string, legacy bool) error {
 	if err := validateDatabaseObjects(name, username); err != nil {
 		return err
 	}
@@ -216,10 +220,32 @@ func (s *System) CreateManagedDatabase(ctx context.Context, name, username, pass
 	if s.demo {
 		return nil
 	}
-	sql := fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '%s'@'localhost' %s; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost'; FLUSH PRIVILEGES;", name, username, s.databaseUserIdentification(password, false), name, username)
 	client := firstAvailableCommand("mysql", "mariadb")
-	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch"); err != nil {
-		return fmt.Errorf("create database: %w", err)
+	pattern, err := managedDatabaseGrantPattern(ctx, client, name)
+	if err != nil {
+		return err
+	}
+	args := []string{"--protocol=socket", "--user=root", "--batch", "--binary-mode"}
+	account := "'" + username + "'@'localhost'"
+	createUser := "CREATE USER " + account + " " + s.databaseUserIdentification(password, legacy) + ";"
+	if _, err = runCommandInput(ctx, 10*time.Second, createUser, client, args...); err != nil {
+		return errors.New("could not create the database user; check that the username is available and the password meets server policy")
+	}
+	cleanupUser := "DROP USER " + account + ";"
+	createDatabase := "CREATE DATABASE `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+	if _, err = runCommandInput(ctx, 10*time.Second, createDatabase, client, args...); err != nil {
+		if _, cleanupErr := runCommandInput(context.Background(), 10*time.Second, cleanupUser, client, args...); cleanupErr != nil {
+			return errors.New("database creation failed and the new database user could not be removed")
+		}
+		return errors.New("could not create the database; check that the schema name is available")
+	}
+	if _, err = runCommandInput(ctx, 10*time.Second, "GRANT ALL PRIVILEGES ON `"+pattern+"`.* TO "+account+";", client, args...); err != nil {
+		_, schemaErr := runCommandInput(context.Background(), 10*time.Second, "DROP DATABASE `"+name+"`;", client, args...)
+		_, userErr := runCommandInput(context.Background(), 10*time.Second, cleanupUser, client, args...)
+		if schemaErr != nil || userErr != nil {
+			return errors.New("database grants failed and the new database or user needs administrator cleanup")
+		}
+		return errors.New("could not grant isolated access to the database")
 	}
 	return nil
 }
@@ -233,7 +259,7 @@ func (s *System) DropManagedDatabase(ctx context.Context, database ManagedDataba
 	}
 	sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'localhost'; FLUSH PRIVILEGES;", database.Name, database.Username)
 	client := firstAvailableCommand("mysql", "mariadb")
-	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch"); err != nil {
+	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch", "--binary-mode"); err != nil {
 		return fmt.Errorf("delete database: %w", err)
 	}
 	return nil
@@ -251,8 +277,8 @@ func (s *System) ResetDatabasePassword(ctx context.Context, database ManagedData
 	}
 	sql := fmt.Sprintf("ALTER USER '%s'@'localhost' %s; FLUSH PRIVILEGES;", database.Username, s.databaseUserIdentification(password, database.LegacyAuth))
 	client := firstAvailableCommand("mysql", "mariadb")
-	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch"); err != nil {
-		return fmt.Errorf("reset database password: %w", err)
+	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch", "--binary-mode"); err != nil {
+		return errors.New("could not reset the database password; check the database service and password policy")
 	}
 	return nil
 }

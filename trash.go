@@ -39,6 +39,9 @@ func (s *System) trashRoot() string {
 
 func (s *System) siteTrashRoot(site Site) string {
 	if home := siteHome(site); home != "" {
+		if site.hostingPublicFiles {
+			return filepath.Join(home, ".trash", "hosting-files")
+		}
 		return filepath.Join(home, ".trash")
 	}
 	return filepath.Join(s.trashRoot(), safeSiteID(site.ID))
@@ -438,7 +441,7 @@ func (a *App) trash(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		siteID = input.SiteID
-		site := a.store.SiteByID(siteID)
+		site := a.hostingFileSite(r, siteID)
 		if site == nil {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
@@ -470,7 +473,7 @@ func (a *App) trash(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	site := a.store.SiteByID(siteID)
+	site := a.hostingFileSite(r, siteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -489,7 +492,7 @@ func (a *App) createFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -512,7 +515,7 @@ func (a *App) transferFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return

@@ -15,6 +15,13 @@ import (
 
 func (a *App) requestSite(r *http.Request) (*Site, error) {
 	siteID := strings.TrimSpace(r.URL.Query().Get("siteId"))
+	if hostingAccountFromRequest(r) != nil {
+		site := a.hostingFileSite(r, siteID)
+		if site == nil {
+			return nil, errors.New("website not found")
+		}
+		return site, nil
+	}
 	if siteID == "server-explorer" && (r.Method != http.MethodGet || a.system.demo) {
 		return nil, errors.New("Server File Explorer is read-only and requires the installed server")
 	}
@@ -65,6 +72,9 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if site.hostingPublicFiles {
+			listing.Home = "/"
+		}
 		writeJSON(w, http.StatusOK, listing)
 	case http.MethodDelete:
 		var input struct {
@@ -75,7 +85,7 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		site := a.store.SiteByID(input.SiteID)
+		site := a.hostingFileSite(r, input.SiteID)
 		if site == nil {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
@@ -142,7 +152,7 @@ func (a *App) fileContent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		site := a.store.SiteByID(input.SiteID)
+		site := a.hostingFileSite(r, input.SiteID)
 		if site == nil {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
@@ -167,7 +177,7 @@ func (a *App) uploadFiles(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
 	}
-	site := a.store.SiteByID(r.FormValue("siteId"))
+	site := a.hostingFileSite(r, r.FormValue("siteId"))
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -247,7 +257,7 @@ func (a *App) createDirectory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -270,7 +280,7 @@ func (a *App) renameFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -293,7 +303,7 @@ func (a *App) changeFilePermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -315,7 +325,7 @@ func (a *App) archiveFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -340,7 +350,7 @@ func (a *App) extractArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	site := a.store.SiteByID(input.SiteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
@@ -406,9 +416,15 @@ func (a *App) createManagedDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	hosting := hostingAccountFromRequest(r)
+	if hosting != nil && input.SiteID != hosting.SiteID {
+		writeError(w, http.StatusNotFound, "Website not found.")
+		return
+	}
 	var domain string
+	var site *Site
 	if input.SiteID != "" {
-		site := a.store.SiteByID(input.SiteID)
+		site = a.hostingSiteForRequest(r, input.SiteID)
 		if site == nil {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
@@ -433,12 +449,23 @@ func (a *App) createManagedDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := a.system.CreateManagedDatabase(r.Context(), input.Name, input.Username, input.Password); err != nil {
+	id, err := randomToken(8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not allocate a database identifier.")
+		return
+	}
+	database := ManagedDatabase{ID: id, SiteID: input.SiteID, Domain: domain, Name: input.Name, Username: input.Username, CreatedAt: time.Now().UTC()}
+	if hosting != nil {
+		if err := verifyHostingDatabaseRecord(*site, database, a.store.Sites(), a.store.PublicState().Databases); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		database.LegacyAuth = legacyPHPDatabaseAuth(site.PHPVersion)
+	}
+	if err := a.system.createManagedDatabaseWithAuth(r.Context(), input.Name, input.Username, input.Password, database.LegacyAuth); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	id, _ := randomToken(8)
-	database := ManagedDatabase{ID: id, SiteID: input.SiteID, Domain: domain, Name: input.Name, Username: input.Username, CreatedAt: time.Now().UTC()}
 	if err := a.store.AddDatabase(database); err != nil {
 		if rollbackErr := a.system.DropManagedDatabase(context.Background(), database); rollbackErr != nil {
 			writeError(w, http.StatusInternalServerError, "Panel state could not be saved, and database rollback failed: "+rollbackErr.Error())
@@ -453,10 +480,16 @@ func (a *App) createManagedDatabase(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) deleteManagedDatabase(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/databases/")
-	database := a.store.DatabaseByID(id)
+	database := a.hostingDatabaseByID(r, id)
 	if database == nil {
 		writeError(w, http.StatusNotFound, "Database not found.")
 		return
+	}
+	if hostingAccountFromRequest(r) != nil {
+		if err := a.verifyHostingDatabaseMutation(r.Context(), *database); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	linkedSite := a.store.SiteByID(database.SiteID)
 	detachPrimary := linkedSite != nil && linkedSite.Database == database.Name
@@ -504,10 +537,16 @@ func (a *App) resetManagedDatabasePassword(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	database := a.store.DatabaseByID(input.ID)
+	database := a.hostingDatabaseByID(r, input.ID)
 	if database == nil {
 		writeError(w, http.StatusNotFound, "Database not found.")
 		return
+	}
+	if hostingAccountFromRequest(r) != nil {
+		if err := a.verifyHostingDatabaseMutation(r.Context(), *database); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	if input.Password == "" {
 		var err error

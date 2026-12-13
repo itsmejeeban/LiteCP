@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "7.0.0"
+var version = "7.0.1"
 var buildRevision = ""
 
 //go:embed web/*
@@ -40,6 +40,8 @@ type session struct {
 	Expires          time.Time
 	OperatorID       string
 	OperatorRevision string
+	HostingAccountID string
+	HostingRevision  string
 }
 
 type loginAttempt struct {
@@ -49,15 +51,15 @@ type loginAttempt struct {
 
 type App struct {
 	whmcsTickets map[string]whmcsLoginTicket
-	apiBuckets map[string]loginAttempt
-	store      *Store
-	system     *System
-	sessions   map[string]session
-	attempts   map[string]loginAttempt
-	mu         sync.Mutex
-	mutationMu sync.Mutex
-	loginMu    sync.Mutex
-	traffic    *trafficService
+	apiBuckets   map[string]loginAttempt
+	store        *Store
+	system       *System
+	sessions     map[string]session
+	attempts     map[string]loginAttempt
+	mu           sync.Mutex
+	mutationMu   sync.Mutex
+	loginMu      sync.Mutex
+	traffic      *trafficService
 
 	resourceUsageMu sync.Mutex
 	resourceCPU     map[string]resourceCPUReading
@@ -377,6 +379,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/operations", a.withAuth(a.operationsAPI))
 	mux.HandleFunc("/api/panel-repair", a.withAuth(a.panelRepair))
 	mux.HandleFunc("/api/operators", a.withAuth(a.operatorsAPI))
+	mux.HandleFunc("/api/hosting-accounts", a.withAuth(a.hostingAccountsAPI))
 	mux.HandleFunc("/api/activity-policy", a.withAuth(a.activityPolicy))
 	mux.HandleFunc("/api/activities", only(http.MethodGet, a.withAuth(a.activities)))
 	mux.HandleFunc("/api/php/extensions", a.withAuth(a.phpExtensions))
@@ -583,6 +586,10 @@ func only(method string, next http.HandlerFunc) http.HandlerFunc {
 
 func (a *App) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if a.isDelegatedHostingHostname(r.Host) {
+			writeError(w, http.StatusForbidden, "Use the dedicated LiteCP panel address.")
+			return
+		}
 		// Set only by the external API dispatcher after credential, permission,
 		// expiry, IP and rate checks. It is bound to this exact route and method.
 		if validExternalAPIGrant(r) {
@@ -590,6 +597,10 @@ func (a *App) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		cookie, err := r.Cookie("litecp_session")
+		if cookie != nil && strings.HasPrefix(cookie.Value, hostingSessionPrefix) {
+			a.serveHostingRequest(w, r, cookie.Value, next)
+			return
+		}
 		operator, limited := a.operatorSession(r)
 		if limited && operator == nil || !limited && (err != nil || !a.validSession(cookie.Value)) && !a.trustedRequest(r) {
 			writeError(w, http.StatusUnauthorized, "Your session has expired. Please sign in again.")
@@ -620,6 +631,10 @@ func (a *App) withAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
+	if a.isDelegatedHostingHostname(r.Host) {
+		writeError(w, http.StatusForbidden, "Use the dedicated LiteCP panel address.")
+		return
+	}
 	if !validOrigin(r) {
 		writeError(w, http.StatusForbidden, "Request origin was rejected.")
 		return
@@ -646,13 +661,22 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var operator *PanelOperator
+	var hosting *HostingAccount
 	input.Username = strings.TrimSpace(input.Username)
 	owner := input.Username == a.store.Username()
 	credentialsOK := false
 	if owner {
 		credentialsOK = a.store.CheckPassword(input.Username, input.Password)
 	} else {
-		operator, credentialsOK = a.authenticateOperator(input.Username, input.Password, input.Code)
+		var hostingUsername bool
+		hosting, hostingUsername = a.store.checkHostingPassword(input.Username, input.Password)
+		if hostingUsername && hosting != nil {
+			site := a.store.SiteByID(hosting.SiteID)
+			credentialsOK = site != nil && hostingRuntimeExclusive(*site, a.store.Sites()) && a.system.hostingAccountRuntimeReady(*site)
+		}
+		if !hostingUsername {
+			operator, credentialsOK = a.authenticateOperator(input.Username, input.Password, input.Code)
+		}
 	}
 	if !credentialsOK {
 		if operator != nil && strings.TrimSpace(input.Code) == "" {
@@ -681,13 +705,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expires := time.Now().Add(12 * time.Hour)
-	a.rememberSession(token, expires)
-	if operator != nil {
-		a.mu.Lock()
-		a.sessions[token] = session{Expires: expires, OperatorID: operator.ID, OperatorRevision: operator.Revision}
-		a.mu.Unlock()
+	switch {
+	case hosting != nil:
+		token = hostingSessionPrefix + token
+		a.rememberPanelSession(token, session{Expires: expires, HostingAccountID: hosting.ID, HostingRevision: hosting.Revision})
+	case operator != nil:
+		a.rememberPanelSession(token, session{Expires: expires, OperatorID: operator.ID, OperatorRevision: operator.Revision})
+	default:
+		a.rememberSession(token, expires)
 	}
-	if operator != nil {
+	if operator != nil || hosting != nil {
 		a.forgetBrowser(w, r)
 	}
 	secure := requestIsHTTPS(r)
@@ -702,7 +729,11 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		}
 		a.recordAdminLogin(token, r, "the panel login form")
 	}
-	_ = a.store.AddActivity("Signed in", "Administrator session started", "success")
+	if hosting != nil {
+		_ = a.store.AddActivity("Hosting account signed in", hosting.Username, "success")
+	} else {
+		_ = a.store.AddActivity("Signed in", "Administrator session started", "success")
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -721,7 +752,7 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) validSession(token string) bool {
-	if token == "" {
+	if token == "" || strings.HasPrefix(token, hostingSessionPrefix) {
 		return false
 	}
 	now := time.Now()
@@ -780,26 +811,35 @@ func (a *App) reserveLoginAttempt(ip string) bool {
 }
 
 func (a *App) rememberSession(token string, expires time.Time) {
+	a.rememberPanelSession(token, session{Expires: expires})
+}
+
+func (a *App) rememberPanelSession(token string, value session) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
 	oldest := ""
+	count := 0
 	for key, current := range a.sessions {
 		if !current.Expires.After(now) {
 			delete(a.sessions, key)
 			continue
 		}
+		if (current.HostingAccountID == "") != (value.HostingAccountID == "") {
+			continue
+		}
+		count++
 		if oldest == "" || current.Expires.Before(a.sessions[oldest].Expires) {
 			oldest = key
 		}
 	}
-	if len(a.sessions) >= 128 {
+	if count >= 128 {
 		delete(a.sessions, oldest)
 	}
 	if a.sessions == nil {
 		a.sessions = make(map[string]session)
 	}
-	a.sessions[token] = session{Expires: expires}
+	a.sessions[token] = value
 }
 
 func (a *App) clearLoginFailures(ip string) {
@@ -827,6 +867,10 @@ func clientIP(r *http.Request) string {
 }
 
 func (a *App) state(w http.ResponseWriter, r *http.Request) {
+	if account := hostingAccountFromRequest(r); account != nil {
+		a.hostingState(w, account)
+		return
+	}
 	state := a.store.PublicState()
 	if accounts, err := a.system.ftpAccounts(); err == nil {
 		count := len(accounts)
@@ -1145,6 +1189,10 @@ func (a *App) changeSiteDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
+	if a.isDelegatedHostingHostname(site.Domain) && a.hostingPanelHostnameConflict(r.Host, input.Domain) {
+		writeError(w, http.StatusConflict, "A delegated hosting domain cannot use the LiteCP panel hostname.")
+		return
+	}
 	if existing := a.store.SiteByDomain(input.Domain); existing != nil && existing.ID != site.ID {
 		writeError(w, http.StatusConflict, "That domain is already managed by LiteCP.")
 		return
@@ -1261,9 +1309,9 @@ func (a *App) deleteSite(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) createBackup(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		RunStartedAt time.Time `json:"runStartedAt,omitempty"`
-		SiteID        string `json:"siteId"`
-		DestinationID string `json:"destinationId"`
+		RunStartedAt  time.Time `json:"runStartedAt,omitempty"`
+		SiteID        string    `json:"siteId"`
+		DestinationID string    `json:"destinationId"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1283,7 +1331,9 @@ func (a *App) createBackup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	started := input.RunStartedAt
-	if started.IsZero() { started = time.Now().UTC() }
+	if started.IsZero() {
+		started = time.Now().UTC()
+	}
 	job, err := a.enqueueBackupRun(*site, destination, started)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
