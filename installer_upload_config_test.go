@@ -68,3 +68,54 @@ func TestInstallerPreservesUnlimitedFileUploadLocation(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadHelpersUseConfiguredRootUpstream(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is required for the isolated Nginx configuration check")
+	}
+	for _, test := range []struct{ script, location string }{
+		{"configure-panel-uploads.sh", "location = /api/files/upload {"},
+		{"configure-phpmyadmin-uploads.sh", "location /api/phpmyadmin/ {"},
+	} {
+		t.Run(test.script, func(t *testing.T) {
+			const upstream = "proxy_pass http://127.0.0.1:19090;"
+			const custom = "proxy_pass http://127.0.0.1:17010;"
+			const root = "    location / {\n        " + upstream + "\n    }\n"
+			for _, alreadyConfigured := range []bool{false, true} {
+				config := filepath.Join(t.TempDir(), "panel.conf")
+				fixture := "server {\n" + root
+				want := upstream
+				if alreadyConfigured {
+					fixture += "    " + test.location + "\n        " + custom + "\n    }\n"
+					want = custom
+				}
+				if err := os.WriteFile(config, []byte(fixture+"}\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				for pass := 0; pass < 2; pass++ {
+					command := exec.Command(bash, filepath.Join("scripts", test.script), config)
+					if output, err := command.CombinedOutput(); err != nil {
+						t.Fatalf("configuration failed: %v: %s", err, output)
+					}
+					content, err := os.ReadFile(config)
+					if err != nil {
+						t.Fatal(err)
+					}
+					result := string(content)
+					start := strings.Index(result, test.location)
+					if start < 0 || strings.Count(result, test.location) != 1 {
+						t.Fatal("dedicated upload location missing or duplicated")
+					}
+					end := strings.Index(result[start:], "}")
+					if end < 0 || !strings.Contains(result[start:start+end], want) {
+						t.Fatalf("upload location did not retain the expected upstream %s: %s", want, result)
+					}
+					if !strings.Contains(result, root) {
+						t.Fatal("main proxy location changed")
+					}
+				}
+			}
+		})
+	}
+}

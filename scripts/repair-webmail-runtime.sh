@@ -38,12 +38,17 @@ echo 'Webmail runtime socket verified.'
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 plugin_source="$script_dir/../deploy/litecp_signon.php"
 plugin_target=/opt/litecp/webmail/plugins/litecp_signon/litecp_signon.php
-if [[ -f $plugin_source && -f $plugin_target ]] && ! cmp -s "$plugin_source" "$plugin_target"; then
+if [[ -f $plugin_source && -f $plugin_target ]]; then
+  bind=$(bash "$script_dir/panel-bind.sh")
+  rendered=$(mktemp "${plugin_target}.candidate.XXXXXX")
+  trap 'rm -f -- "$rendered"' EXIT
+  sed "s|http://127.0.0.1:9090/internal/webmail-ticket|http://$bind/internal/webmail-ticket|" "$plugin_source" > "$rendered"
+  cmp -s "$rendered" "$plugin_target" && exit 0
   if [[ $unit == php83-php-fpm ]]; then php_cli=/opt/remi/php83/root/usr/bin/php; else php_cli=/usr/bin/php8.3; fi
   # Syntax checking needs only the PHP parser. Do not load server extensions
   # (for example ionCube or OPcache), which can crash CLI startup during updates.
   # Keep validation mandatory and leave the installed plugin untouched on failure.
-  if "$php_cli" -n -l "$plugin_source"; then
+  if "$php_cli" -n -l "$rendered"; then
     :
   else
     lint_status=$?
@@ -52,7 +57,8 @@ if [[ -f $plugin_source && -f $plugin_target ]] && ! cmp -s "$plugin_source" "$p
   fi
   recovery=$(mktemp "${plugin_target}.before-update.XXXXXX")
   cp --preserve=mode,ownership,timestamps "$plugin_target" "$recovery"
-  install -m 0644 "$plugin_source" "$plugin_target"
+  chmod 0644 "$rendered"
+  mv -f -- "$rendered" "$plugin_target"
   if command -v restorecon >/dev/null; then restorecon "$plugin_target"; fi
   systemctl reload "$unit"
   echo 'Webmail sign-in plugin updated; previous plugin preserved.'

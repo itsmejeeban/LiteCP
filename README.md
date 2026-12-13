@@ -128,6 +128,8 @@ Always check the current [WHMCS system requirements](https://docs.whmcs.com/8-13
 
 ## Install
 
+LiteCP uses port 9090 for its private loopback listener when available. If another service such as Cockpit owns that port, the installer selects an unused loopback port in 19090–19119. The public panel port stays the same.
+
 Run as root on AlmaLinux or Ubuntu. Git is not required. This downloads the installer launcher, which downloads the source tarball, extracts it and starts installation:
 
 ```bash

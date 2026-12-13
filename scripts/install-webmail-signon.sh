@@ -8,7 +8,13 @@ install -d -m 0755 "$WEBMAIL/plugins/litecp_signon"
 SIGNON_SOURCE="$SCRIPT_DIR/litecp_signon.php"
 [[ -f $SIGNON_SOURCE ]] || SIGNON_SOURCE="$SCRIPT_DIR/../deploy/litecp_signon.php"
 [[ -f $SIGNON_SOURCE ]] || { echo "LiteCP webmail sign-in plugin is missing from the installer." >&2; exit 1; }
-install -m 0644 "$SIGNON_SOURCE" "$WEBMAIL/plugins/litecp_signon/litecp_signon.php"
+bind=$(bash "$SCRIPT_DIR/panel-bind.sh")
+signon=$(mktemp "$WEBMAIL/plugins/litecp_signon/.signon.XXXXXX")
+trap 'rm -f -- "$signon"' EXIT
+sed "s|http://127.0.0.1:9090/internal/webmail-ticket|http://$bind/internal/webmail-ticket|" "$SIGNON_SOURCE" > "$signon"
+chmod 0644 "$signon"
+mv -f -- "$signon" "$WEBMAIL/plugins/litecp_signon/litecp_signon.php"
+trap - EXIT
 if ! grep -q "plugins.*litecp_signon" "$WEBMAIL/config/config.inc.php"; then
   printf '\n$config["plugins"][] = "litecp_signon";\n' >> "$WEBMAIL/config/config.inc.php"
 fi

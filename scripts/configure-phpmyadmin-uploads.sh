@@ -8,7 +8,7 @@ UPLOAD_LOCATION=$(cat <<'EOF'
     location /api/phpmyadmin/ {
         client_max_body_size 5122m;
         client_body_timeout 2700s;
-        proxy_pass http://127.0.0.1:9090;
+        proxy_pass @PANEL_UPSTREAM@;
         proxy_request_buffering off;
         proxy_http_version 1.1;
         proxy_set_header Host $host:$server_port;
@@ -25,15 +25,29 @@ function upload_start(line) { return line ~ /^[[:space:]]*location[[:space:]]+\/
 function root_start(line) { return line ~ /^[[:space:]]*location[[:space:]]+\/[[:space:]]*\{[[:space:]]*$/ }
 FNR == NR {
     if (upload_start($0)) uploads++
-    if (root_start($0)) roots++
+    if (root_start($0)) { roots++; root_depth = 1; next }
+    if (root_depth == 1 && $1 == "proxy_pass") {
+        upstreams++
+        if ($2 ~ /^https?:\/\/[^;[:space:]{}]+;$/ && (NF == 2 || $3 ~ /^#/)) upstream = $2
+    }
+    if (root_depth) {
+        line = $0
+        sub(/(^|[[:space:]])#.*$/, "", line)
+        root_depth += gsub(/\{/, "", line) - gsub(/\}/, "", line)
+    }
     next
 }
 FNR == 1 {
-    if (uploads > 1 || (uploads == 0 && roots != 1)) exit 2
+    if (uploads > 1 || (uploads == 0 && (roots != 1 || upstreams != 1 || !upstream))) exit 2
 }
 {
     if (upload_start($0)) { inside = 1; print; next }
-    if (!uploads && root_start($0)) print block
+    if (!uploads && root_start($0)) {
+        for (i = 1; i <= block_lines; i++) {
+            if (lines[i] ~ /@PANEL_UPSTREAM@/) print "        proxy_pass " upstream
+            else print lines[i]
+        }
+    }
     if (inside && /^[[:space:]]*}[[:space:]]*$/) {
         for (i = 1; i <= 6; i++) if (!seen[key[i]]) print "        " key[i] " " value[i] ";"
         inside = 0
@@ -48,6 +62,7 @@ FNR == 1 {
     print
 }
 BEGIN {
+    block_lines = split(block, lines, "\n")
     key[1] = "client_max_body_size"; value[1] = "5122m"
     key[2] = "client_body_timeout"; value[2] = "2700s"
     key[3] = "proxy_read_timeout"; value[3] = "2700s"
@@ -57,7 +72,7 @@ BEGIN {
 }
 END { if (inside) exit 2 }
 ' "${PANEL_CONFIG}" "${PANEL_CONFIG}") || {
-    echo 'Cannot safely identify the standard panel upload location; configuration left unchanged.' >&2
+    echo 'Cannot safely identify the standard panel upload location or main proxy upstream; configuration left unchanged.' >&2
     exit 1
 }
 printf '%s\n' "${UPDATED}" > "${PANEL_CONFIG}"

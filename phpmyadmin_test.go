@@ -69,6 +69,7 @@ func TestPHPMyAdminTicketOneUseAndSessionBinding(t *testing.T) {
 }
 
 func TestPHPMyAdminTrustedBrowserTicket(t *testing.T) {
+	t.Setenv("LITECP_BIND", "[::1]:19091")
 	store, err := OpenStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +92,8 @@ func TestPHPMyAdminTrustedBrowserTicket(t *testing.T) {
 	pmaTicketMu.Lock()
 	pmaTickets["trusted-launch"] = pmaLaunch{DatabaseID: "trusted-db", Session: token, Expires: time.Now().Add(time.Minute)}
 	pmaTicketMu.Unlock()
-	redeem := httptest.NewRequest("POST", "http://127.0.0.1:9090/internal/phpmyadmin-ticket", strings.NewReader(`{"ticket":"trusted-launch"}`))
-	redeem.RemoteAddr = "127.0.0.1:12345"
+	redeem := httptest.NewRequest("POST", "http://[::1]:19091/internal/phpmyadmin-ticket", strings.NewReader(`{"ticket":"trusted-launch"}`))
+	redeem.RemoteAddr = "[::1]:12345"
 	response := httptest.NewRecorder()
 	app.consumePMATicket(response, redeem)
 	if response.Code != 200 {

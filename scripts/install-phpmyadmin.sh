@@ -55,8 +55,15 @@ PHP
  chmod 640 "${ROOT}/config.inc.php"
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cp "${SCRIPT_DIR}/../deploy/phpmyadmin-signon.php" "${ROOT}/sign-on.php"
-chmod 644 "${ROOT}/sign-on.php"
+bind=$(bash "${SCRIPT_DIR}/panel-bind.sh")
+signon=$(mktemp "${ROOT}/.sign-on.XXXXXX")
+trap 'rm -f -- "$signon"' EXIT
+sed "s|http://127.0.0.1:9090/internal/phpmyadmin-ticket|http://$bind/internal/phpmyadmin-ticket|" \
+  "${SCRIPT_DIR}/../deploy/phpmyadmin-signon.php" > "$signon"
+"${PHP_BIN}" -n -l "$signon"
+chmod 0644 "$signon"
+mv -f -- "$signon" "${ROOT}/sign-on.php"
+trap - EXIT
 if ! grep -q "LiteCPSignon" "${ROOT}/config.inc.php"; then
  cat >> "${ROOT}/config.inc.php" <<'PHP'
 $cfg['Servers'][1]['auth_type'] = 'signon';

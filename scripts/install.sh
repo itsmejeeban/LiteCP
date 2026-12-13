@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="6.0.79"
+LITECP_VERSION="7.0.0"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -353,11 +353,15 @@ else
 fi
 unset LITECP_ADMIN_PASSWORD
 
-cat > /etc/litecp/litecp.env <<'EOF'
-LITECP_DATA_DIR=/var/lib/litecp
-LITECP_BIND=127.0.0.1:9090
-EOF
-chmod 0600 /etc/litecp/litecp.env
+info "Checking the LiteCP internal listener..."
+if [[ "${OS_ID}" == "ubuntu" ]]; then
+  PANEL_CONFIG=/etc/nginx/sites-available/litecp-panel.conf
+else
+  PANEL_CONFIG=/etc/nginx/conf.d/litecp-panel.conf
+fi
+PREVIOUS_PANEL_BIND="$(bash "${SCRIPT_DIR}/panel-bind.sh")"
+PANEL_BIND="$(bash "${SCRIPT_DIR}/panel-bind.sh" --select)" || fail "Could not select a free LiteCP internal port."
+bash "${SCRIPT_DIR}/panel-bind.sh" --configure "${PANEL_BIND}" "${PANEL_CONFIG}"
 bash "${SOURCE_DIR}/scripts/install-privilege-services.sh"
 
 if [[ ! -f /etc/litecp/tls/litecp.key ]]; then
@@ -380,7 +384,7 @@ server {
     location = /api/files/upload {
         client_max_body_size 0;
         client_body_timeout 86400s;
-        proxy_pass http://127.0.0.1:9090;
+        proxy_pass http://@LITECP_PANEL_BIND@;
         proxy_request_buffering off;
         proxy_http_version 1.1;
         proxy_set_header Host $host:$server_port;
@@ -391,7 +395,7 @@ server {
         proxy_send_timeout 86400s;
     }
     location / {
-        proxy_pass http://127.0.0.1:9090;
+        proxy_pass http://@LITECP_PANEL_BIND@;
         proxy_http_version 1.1;
         proxy_request_buffering off;
         proxy_set_header Host $host:$server_port;
@@ -405,18 +409,14 @@ server {
 }
 EOF
 )
+PANEL_NGINX="${PANEL_NGINX//@LITECP_PANEL_BIND@/${PANEL_BIND}}"
+if [[ ! -f "${PANEL_CONFIG}" ]]; then
+  printf '%s\n' "${PANEL_NGINX}" > "${PANEL_CONFIG}"
+fi
 
 if [[ "${OS_ID}" == "ubuntu" ]]; then
-  PANEL_CONFIG=/etc/nginx/sites-available/litecp-panel.conf
-  if [[ ! -f "${PANEL_CONFIG}" ]]; then
-    printf '%s\n' "${PANEL_NGINX}" > "${PANEL_CONFIG}"
-  fi
   ln -sfn /etc/nginx/sites-available/litecp-panel.conf /etc/nginx/sites-enabled/litecp-panel.conf
 else
-  PANEL_CONFIG=/etc/nginx/conf.d/litecp-panel.conf
-  if [[ ! -f "${PANEL_CONFIG}" ]]; then
-    printf '%s\n' "${PANEL_NGINX}" > "${PANEL_CONFIG}"
-  fi
   setsebool -P httpd_can_network_connect 1 >/dev/null 2>&1 || true
   for port in 4321 9091; do
     semanage port -a -t http_port_t -p tcp "$port" >/dev/null 2>&1 || semanage port -m -t http_port_t -p tcp "$port"
@@ -623,6 +623,9 @@ fail2ban-client -t
 systemctl enable --now fail2ban
 
 bash "${SCRIPT_DIR}/install-phpmyadmin.sh"
+if [[ "${PANEL_BIND}" != "${PREVIOUS_PANEL_BIND}" && -f /opt/litecp/webmail/plugins/litecp_signon/litecp_signon.php ]]; then
+  bash "${SCRIPT_DIR}/repair-webmail-runtime.sh"
+fi
 
 printf '\nInstalling encrypted website FTP (FTPS)...\n'
 bash "${SCRIPT_DIR}/install-ftp.sh"

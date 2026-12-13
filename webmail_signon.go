@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -109,10 +110,23 @@ func (a *App) webmailLaunch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"ticket": token, "url": a.system.WebmailURL()})
 }
 
-func (a *App) consumeWebmailTicket(w http.ResponseWriter, r *http.Request) {
+func localSignonRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
-	if err != nil || ip == nil || !ip.IsLoopback() || r.Host != "127.0.0.1:9090" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
+	if err != nil || ip == nil || !ip.IsLoopback() || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
+		return false
+	}
+	bindHost, bindPort, err := net.SplitHostPort(envOr("LITECP_BIND", "127.0.0.1:9090"))
+	bindIP := net.ParseIP(bindHost)
+	port, portErr := strconv.Atoi(bindPort)
+	if err != nil || bindIP == nil || !bindIP.IsLoopback() || portErr != nil || port < 1 || port > 65535 {
+		return false
+	}
+	return r.Host == net.JoinHostPort(bindIP.String(), strconv.Itoa(port))
+}
+
+func (a *App) consumeWebmailTicket(w http.ResponseWriter, r *http.Request) {
+	if !localSignonRequest(r) {
 		writeError(w, 403, "Internal access only.")
 		return
 	}

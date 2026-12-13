@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -139,9 +138,7 @@ func (s *System) pmaCredentials(ctx context.Context, database ManagedDatabase) (
 }
 
 func (a *App) consumePMATicket(w http.ResponseWriter, r *http.Request) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	ip := net.ParseIP(host)
-	if err != nil || ip == nil || !ip.IsLoopback() || r.Host != "127.0.0.1:9090" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "" {
+	if !localSignonRequest(r) {
 		writeError(w, 403, "Internal access only.")
 		return
 	}

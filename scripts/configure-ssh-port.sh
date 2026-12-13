@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 port="${1:-369}"
-[[ "$port" =~ ^[0-9]+$ ]] && ((port >= 1 && port <= 65535)) || { echo 'Invalid SSH port' >&2; exit 1; }
-[[ "$port" != 4321 && "$port" != 9090 && "$port" != 80 && "$port" != 443 ]] || { echo 'Port is reserved by LiteCP' >&2; exit 1; }
+[[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || { echo 'Invalid SSH port' >&2; exit 1; }
+port=$((10#$port))
+bind_helper=/usr/local/lib/litecp/panel-bind.sh
+if [[ -n ${BASH_SOURCE[0]:-} ]]; then
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  [[ ! -f "$script_dir/panel-bind.sh" ]] || bind_helper="$script_dir/panel-bind.sh"
+fi
+bind=$(bash "$bind_helper") || { echo 'Cannot read the LiteCP internal listener address.' >&2; exit 1; }
+[[ "$port" != 4321 && "$port" != "${bind##*:}" && "$port" != 80 && "$port" != 443 ]] || { echo 'Port is reserved by LiteCP' >&2; exit 1; }
 command -v /usr/sbin/sshd >/dev/null
 unit=sshd.service
 systemctl cat "$unit" >/dev/null 2>&1 || unit=ssh.service

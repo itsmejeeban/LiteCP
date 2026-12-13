@@ -59,7 +59,30 @@ func TestWebmailLaunchRequiresAuthentication(t *testing.T) {
 	}
 }
 
+func TestLocalSignonUsesConfiguredFrontendBind(t *testing.T) {
+	for _, bind := range []string{"127.0.0.1:19090", "[::1]:19091"} {
+		t.Setenv("LITECP_BIND", bind)
+		for _, route := range []string{"/internal/webmail-ticket", "/internal/phpmyadmin-ticket"} {
+			request := httptest.NewRequest("POST", "http://"+bind+route, nil)
+			request.RemoteAddr = bind
+			if !localSignonRequest(request) {
+				t.Fatalf("local request to %s was rejected", request.URL)
+			}
+			request.Host = "127.0.0.1:9090"
+			if localSignonRequest(request) {
+				t.Fatal("default port was accepted after selecting another port")
+			}
+			request.Host = bind
+			request.Header.Set("X-Forwarded-Proto", "https")
+			if localSignonRequest(request) {
+				t.Fatal("forwarded sign-in request was accepted")
+			}
+		}
+	}
+}
+
 func TestWebmailTicketSuccessfulRedemption(t *testing.T) {
+	t.Setenv("LITECP_BIND", "127.0.0.1:19090")
 	dir := t.TempDir()
 	store, err := OpenStore(dir)
 	if err != nil {
@@ -81,7 +104,7 @@ func TestWebmailTicketSuccessfulRedemption(t *testing.T) {
 	}
 	app := &App{store: store, system: system, sessions: map[string]session{"active": {Expires: time.Now().Add(time.Hour)}}}
 	redeem := func() *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", "http://127.0.0.1:9090/internal/webmail-ticket", strings.NewReader(`{"ticket":"success"}`))
+		r := httptest.NewRequest("POST", "http://127.0.0.1:19090/internal/webmail-ticket", strings.NewReader(`{"ticket":"success"}`))
 		r.RemoteAddr = "127.0.0.1:2345"
 		w := httptest.NewRecorder()
 		app.consumeWebmailTicket(w, r)

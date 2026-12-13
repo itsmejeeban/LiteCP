@@ -75,6 +75,7 @@ systemctl daemon-reload
 systemctl enable litecp-captcha.service
 bash "$source_dir/scripts/install-application-boot-order.sh"
 install -d -m 0755 /usr/local/lib/litecp /etc/letsencrypt/renewal-hooks/deploy
+install -m 0700 "$source_dir/scripts/panel-bind.sh" /usr/local/lib/litecp/panel-bind.sh
 install -m 0700 "$source_dir/scripts/sync-ftps-tls.py" /usr/local/lib/litecp/sync-ftps-tls.py
 install -m 0700 "$source_dir/scripts/sync-mail-tls.py" /usr/local/lib/litecp/sync-mail-tls.py
 install -m 0755 "$source_dir/scripts/renew-ftps-tls.sh" /etc/letsencrypt/renewal-hooks/deploy/litecp-ftps

@@ -61,7 +61,10 @@ fi
 if [[ -n "$installed_version" ]]; then
   bash "$script_dir/check-privilege-services.sh" "$installed_version" || { echo 'LiteCP service verification failed under SELinux enforcement.' >&2; exit 1; }
 else
-  curl --fail --silent --show-error --max-time 15 http://127.0.0.1:9090/api/version >/dev/null || { echo 'Local panel health check failed.' >&2; exit 1; }
+  bind_helper="$script_dir/panel-bind.sh"
+  [[ -f "$bind_helper" ]] || bind_helper=/usr/local/lib/litecp/panel-bind.sh
+  bind=$(bash "$bind_helper") || { echo 'Cannot read the LiteCP internal listener address.' >&2; exit 1; }
+  curl --fail --silent --show-error --max-time 15 --noproxy '*' "http://$bind/api/version" >/dev/null || { echo 'Local panel health check failed.' >&2; exit 1; }
 fi
 for unit in "${active[@]}"; do systemctl is-active --quiet "$unit" || { echo "Previously active service $unit failed verification." >&2; exit 1; }; done
 echo '[4/4] Saving persistent enforcement configuration...'
