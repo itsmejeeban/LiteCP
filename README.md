@@ -107,6 +107,7 @@ passwords, 2FA or network access restrictions.
 - Ubuntu 22.04 or 24.04 (x86_64 or aarch64)
 - AlmaLinux 8, 9, or 10 (x86_64 or aarch64)
 - A fresh VPS is strongly recommended
+- Fresh installations require at least 900 MiB of usable RAM and 8 GiB of free disk space on the filesystem backing `/var/lib/litecp` before installing packages. If you set `LITECP_WEBSITE_STORAGE_GIB`, allow that size plus 6 GiB free.
 - Use at least 4 GB RAM for the full hosting feature set; 8 GB is recommended for production with mail, antivirus and application hosting.
 - Physical RAM at or below 2 GiB (2,097,152 KiB in `/proc/meminfo`, excluding swap) selects Low Memory; larger servers retain Normal defaults. Installation reports the selected profile and memory warnings. Swap is never created by default. See [memory profiles](docs/memory-profiles.md) for fresh-install defaults, upgrade preservation and verification limits.
 

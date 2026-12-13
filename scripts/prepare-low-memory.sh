@@ -20,6 +20,11 @@ litecp_memory_prepare() {
     END {if (!seen["MemTotal:"] || !seen["SwapTotal:"] || ram <= 0) exit 1; print ram, swap, (seen["MemAvailable:"] ? available : "unknown")}
   ' "${LITECP_MEMINFO_PATH:-/proc/meminfo}")" || { echo '[MEMORY] Cannot inspect physical RAM; installation stopped without changing tuning.' >&2; return 1; }
   read -r memory_kib swap_kib available_memory_kib <<< "$values"
+  # A nominal 1 GiB VM can report less usable RAM after kernel reservations.
+  if [[ ${1:-0} == 1 ]] && (( memory_kib < 900 * 1024 )); then
+    echo "[MEMORY] $((memory_kib / 1024)) MiB usable; at least 900 MiB is required. Resize to a VPS with at least 1 GiB RAM, then rerun the installer." >&2
+    return 1
+  fi
   LITECP_MEMORY_KIB=$memory_kib
   LITECP_MEMORY_PROFILE=normal
   LITECP_BUILD_JOBS=2

@@ -21,10 +21,26 @@ if systemctl list-unit-files mariadb.service --no-legend 2>/dev/null | grep -q '
   fail "MariaDB is installed. LiteCP now requires MySQL; migrate and remove MariaDB before installing or upgrading LiteCP."
 fi
 source "${SCRIPT_DIR}/prepare-low-memory.sh"
-litecp_memory_prepare
-litecp_memory_lock
 FRESH_INSTALL=0
 [[ -f /var/lib/litecp/config.json ]] || FRESH_INSTALL=1
+if [[ "$FRESH_INSTALL" == 1 ]]; then
+  info "Checking available disk space before installing packages"
+  storage_path=/var/lib/litecp
+  while [[ ! -d "$storage_path" ]]; do storage_path="$(dirname -- "$storage_path")"; done
+  disk_bytes="$(LC_ALL=C df -B1 --output=avail -- "$storage_path" | awk 'NR == 2 { print $1 }')"
+  [[ "$disk_bytes" =~ ^[0-9]+$ ]] || fail "Cannot determine available disk space on $storage_path."
+  disk_mib=$((disk_bytes / 1048576))
+  required_disk_gib=8
+  if [[ -n "${LITECP_WEBSITE_STORAGE_GIB:-}" ]]; then
+    [[ "$LITECP_WEBSITE_STORAGE_GIB" =~ ^[1-9][0-9]{0,5}$ ]] && (( LITECP_WEBSITE_STORAGE_GIB >= 2 )) || fail "LITECP_WEBSITE_STORAGE_GIB must be a whole number from 2 to 999999."
+    required_disk_gib=$((LITECP_WEBSITE_STORAGE_GIB + 6))
+  fi
+
+  (( disk_bytes >= required_disk_gib * 1073741824 )) || fail "Disk: $disk_mib MiB available on $storage_path; at least $required_disk_gib GiB is required before installing packages. Expand the filesystem or free space, then rerun the installer."
+  success "Disk requirements met ($disk_mib MiB available on $storage_path)."
+fi
+litecp_memory_prepare "$FRESH_INSTALL"
+litecp_memory_lock
 DATABASE_MEMORY_FRESH=$FRESH_INSTALL
 # Do not retune a pre-existing MySQL instance on a new panel installation.
 [[ ! -d /var/lib/mysql/mysql ]] || DATABASE_MEMORY_FRESH=0

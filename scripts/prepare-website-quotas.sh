@@ -69,7 +69,7 @@ quota_check_fresh_reclaim() {
 
 quota_prepare_fresh() {
   local website_home="$1" image=/var/lib/litecp/website-storage.ext4
-  local available bytes gib backup entry
+  local available bytes gib backup entry storage_path=/var/lib/litecp
   if quota_verify "$website_home"; then quota_check "$website_home"; return; fi
   # Never cover an existing mount or any existing data, including dotfiles.
   if mountpoint -q "$website_home" || [[ -n "$(find "$website_home" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
@@ -79,7 +79,8 @@ quota_prepare_fresh() {
   if [[ -e "$image" || -L "$image" ]] || grep -Fq "$website_home" /etc/fstab; then
     quota_die 'Existing storage image or fstab entry found. Review it before resuming; nothing was overwritten.'; return 1
   fi
-  available="$(df -B1 --output=avail "$website_home" | tail -1 | tr -d ' ')"
+  while [[ ! -d "$storage_path" ]]; do storage_path="$(dirname -- "$storage_path")"; done
+  available="$(df -B1 --output=avail "$storage_path" | tail -1 | tr -d ' ')"
   [[ "$available" =~ ^[0-9]+$ ]] || { quota_die 'Cannot determine available storage.'; return 1; }
   # Cap website capacity at half the available space by default. A sparse
   # image does not reserve that capacity; host free space is shared.
