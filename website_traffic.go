@@ -77,13 +77,22 @@ func injectTrafficLogging(content string, site Site) string {
 		if strings.TrimSpace(line) == "# LiteCP analytics: operational access logging remains disabled" {
 			out = append(out, "        "+directive)
 		}
-		if strings.TrimSpace(line) == "server {" {
-			out = append(out, "    "+directive)
-		}
 		// Existing static-asset locations suppress their inherited logs. Add an
 		// explicit analytics log there without re-enabling the operational log.
 	}
-	return strings.Join(out, "\n")
+	content = strings.Join(out, "\n")
+	var updated strings.Builder
+	last := 0
+	for _, start := range sslServerStart.FindAllStringIndex(content, -1) {
+		// Keep hosting isolation directives first, including during later
+		// traffic logging passes that run after site runtime verification.
+		at := sslServerInsertion(content, start[1], site)
+		updated.WriteString(content[last:at])
+		updated.WriteString("\n    " + directive)
+		last = at
+	}
+	updated.WriteString(content[last:])
+	return updated.String()
 }
 
 func (s *System) reconcileTrafficLogging(ctx context.Context, sites []Site) error {

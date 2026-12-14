@@ -300,6 +300,32 @@ func TestWebsiteTrafficNginxConfigurations(t *testing.T) {
 	}
 }
 
+func TestWebsiteTrafficReconciliationPreservesHostingGuards(t *testing.T) {
+	site := Site{ID: "customer", Domain: "customer.example", Root: defaultSiteRoot("customer.example")}
+	socket := "/run/php/customer.sock"
+	content := "server {\n    server_name customer.example;\n    root " + filepath.ToSlash(site.Root) +
+		";\n    location ~ \\.php$ {\n        fastcgi_pass unix:" + socket +
+		";\n        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n    }\n}\n" +
+		"server {\n    server_name customer.example;\n    return 301 https://customer.example$request_uri;\n}\n"
+	protected, err := protectHostingNginx(content, site, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An older startup may have placed its logging directive before the guard.
+	withOldLogging := strings.ReplaceAll(protected, "server {\n", "server {\n"+trafficLogDirective(site))
+	reconciled := injectTrafficLogging(withOldLogging, site)
+	checked, err := protectHostingNginx(reconciled, site, socket)
+	if err != nil || checked != reconciled {
+		t.Fatalf("analytics reconciliation left a hosting account unable to sign in: %v", err)
+	}
+	if strings.Count(reconciled, trafficLogDirective(site)) != 2 {
+		t.Fatal("expected one managed traffic log per server block")
+	}
+	if again := injectTrafficLogging(reconciled, site); again != reconciled {
+		t.Fatal("a subsequent startup altered the guarded routing")
+	}
+}
+
 func TestWebsiteTrafficAPIIsolationAndLocalGeo(t *testing.T) {
 	dataDir := t.TempDir()
 	store, err := OpenStore(dataDir)
