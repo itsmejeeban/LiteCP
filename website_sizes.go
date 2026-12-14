@@ -11,6 +11,10 @@ import (
 )
 
 func (a *App) siteSizes(w http.ResponseWriter, r *http.Request) {
+	if account := hostingAccountFromRequest(r); account != nil {
+		a.hostingSiteSizes(w, r, account.SiteID)
+		return
+	}
 	sizes := make(map[string]int64)
 	unavailable := make([]string, 0)
 	for _, site := range a.store.Sites() {

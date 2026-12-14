@@ -173,7 +173,7 @@ func hostingRouteAllowed(method, route string) bool {
 	switch method {
 	case http.MethodGet:
 		switch route {
-		case "/api/state", "/api/sites/traffic", "/api/databases/sizes", "/api/files",
+		case "/api/state", "/api/sites/traffic", "/api/sites/sizes", "/api/databases/sizes", "/api/files",
 			"/api/files/search", "/api/files/content", "/api/files/encodings",
 			"/api/files/download", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/dns", "/api/sites/redis", "/api/sites/php-settings",
@@ -261,10 +261,11 @@ func (a *App) hostingState(w http.ResponseWriter, account *HostingAccount) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"accessRole": "hosting", "version": version, "username": account.Username,
-		"sites":     []map[string]any{publicSite},
-		"databases": databases,
-		"settings":  map[string]string{"timezone": timezone},
-		"system":    map[string][]string{"phpVersions": versions},
+		"sites":      []map[string]any{publicSite},
+		"databases":  databases,
+		"technology": a.system.hostingTechnologyStack(*site, len(databases)),
+		"settings":   map[string]string{"timezone": timezone},
+		"system":     map[string][]string{"phpVersions": versions},
 	})
 }
 

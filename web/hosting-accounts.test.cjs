@@ -6,6 +6,17 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const routes = source.slice(source.indexOf("  function operatorPageAllowed"), source.indexOf("  async function refreshWebsiteList"));
+const websiteTools = ["applications", "website-dns", "website-redis", "website-cron", "hosting-php", "php-settings",
+  "website-ftp", "website-backups", "website-ssl"];
+
+test("the hosting sidebar lists each tool once with an accessible name", () => {
+  const markup = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const sidebar = markup.match(/<nav\b[^>]*\bid="hostingNavigation"[^>]*>([\s\S]*?)<\/nav>/);
+  assert.ok(sidebar);
+  const targets = [...sidebar[1].matchAll(/\bdata-page-target="([^"]+)"\s+aria-label="[^"]+"/g)].map(([, route]) => route);
+  assert.deepEqual(targets, ["hosting", "files", "databases", "website-traffic", ...websiteTools]);
+  assert.doesNotMatch(markup, /\bid="hostingTools"/);
+});
 
 function hostingNavigation(hash) {
   const calls = [];
@@ -61,7 +72,7 @@ test("hosting database creation defaults to its assigned domain", () => {
 
 test("customer tools open on the assigned website", () => {
   const { context, calls, location } = hostingNavigation("#hosting");
-  for (const route of ["applications", "website-dns", "website-redis", "website-cron", "hosting-php", "php-settings", "website-ftp", "website-backups", "website-ssl"]) {
+  for (const route of websiteTools) {
     context.window.LiteCP.hostingTools[route] = state => calls.push(state.sites[0].id);
     context.navigate(route);
     assert.equal(location.hash, `#${route}`);
@@ -70,4 +81,50 @@ test("customer tools open on the assigned website", () => {
   context.navigate("website-ftp/other-site");
   assert.equal(location.hash, "#hosting");
   assert.deepEqual(calls, []);
+});
+
+test("the hosting dashboard reads usage for the assigned website and preserves zero sizes", async () => {
+  const values = new Map();
+  const technology = {};
+  const dashboard = { classList: { toggle() {} } };
+  const usage = {
+    setAttribute() {},
+    removeAttribute() {},
+    querySelector(selector) {
+      return { set textContent(value) { values.set(selector, value); } };
+    }
+  };
+  const state = {
+    accessRole: "hosting",
+    sites: [{ id: "assigned-site" }],
+    databases: [{ id: "customer-db" }],
+    technology: [{ label: "Web server", value: "Nginx" }]
+  };
+  const calls = [];
+  let currentState = null;
+  const cp = {
+    hostingTools: {},
+    escapeHTML: String,
+    formatBytes: bytes => `${bytes} B`,
+    state: () => currentState,
+    loadHostingTrafficSummary: () => calls.push("traffic"),
+    api: async url => {
+      calls.push(url);
+      return { sizes: { "assigned-site": 0, "another-site": 900 }, backupSizes: { "assigned-site": 512 } };
+    }
+  };
+  const dashboardSource = fs.readFileSync(path.join(__dirname, "hosting-dashboard.js"), "utf8");
+  vm.runInNewContext(dashboardSource, {
+    window: { LiteCP: cp },
+    document: { getElementById: id => ({ hostingDashboard: dashboard, hostingTechnology: technology, hostingUsage: usage })[id] }
+  });
+  currentState = state;
+  cp.hostingTools.hosting(state);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["/api/sites/sizes?siteId=assigned-site", "traffic"]);
+  assert.match(technology.innerHTML, /<dd>Nginx<\/dd>/);
+  assert.equal(values.get('[data-usage="files"]'), "0 B");
+  assert.equal(values.get('[data-usage="database"]'), "Unavailable");
+  assert.equal(values.get('[data-usage="database-count"]'), "1");
+  assert.equal(values.get('[data-usage="backups"]'), "512 B");
 });

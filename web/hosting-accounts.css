@@ -20,10 +20,6 @@
   text-align: left;
 }
 
-#hostingTools .quick-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-}
-
 #appView.hosting-session :is(
   .website-tool-page .panel:has(> .website-tool-picker),
   .website-tool-page [data-tool-all],
@@ -38,6 +34,133 @@
 
 #hostingPHPRuntime .field {
   max-width: 350px;
+}
+
+.hosting-dashboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.hosting-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hosting-card-icon {
+  display: grid;
+  flex: 0 0 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-soft);
+}
+
+.hosting-stack-list,
+.hosting-metrics {
+  margin: 0;
+}
+
+.hosting-stack-list > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.hosting-stack-list > div:first-child { padding-top: 0; }
+.hosting-stack-list > div:last-child { padding-bottom: 0; border-bottom: 0; }
+
+.hosting-dashboard dt {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hosting-dashboard dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.hosting-stack-list dd {
+  text-align: right;
+  font-weight: 600;
+}
+
+.hosting-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hosting-metrics > div {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-soft);
+}
+
+.hosting-metrics dd {
+  margin-top: 5px;
+  font-size: clamp(15px, 1.7vw, 22px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hosting-traffic-card {
+  grid-column: 1 / -1;
+}
+
+.hosting-traffic-card .hosting-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+}
+
+.hosting-traffic-caption {
+  margin: 16px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hosting-traffic-chart {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: clamp(4px, 1.5vw, 16px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.hosting-traffic-chart li {
+  display: grid;
+  grid-template-rows: 4rem auto;
+  align-items: end;
+  justify-items: center;
+  gap: 5px;
+}
+
+.hosting-traffic-bar {
+  width: min(70%, 52px);
+  height: var(--traffic-height);
+  border-radius: 3px 3px 0 0;
+  background: var(--teal);
+}
+
+.hosting-dashboard-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .hosting-dashboard { grid-template-columns: minmax(0, 1fr); }
 }
 
 .hosting-account-status {

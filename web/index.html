@@ -43,7 +43,7 @@
 <link rel="stylesheet" href="overview-jobs.css?v=4.0.129">
   <link rel="stylesheet" href="waf-policies.css?v=4.0.130">
   <link rel="stylesheet" href="appearance.css?v=4.0.129">
-  <link rel="stylesheet" href="hosting-accounts.css?v=4">
+  <link rel="stylesheet" href="hosting-accounts.css?v=6">
 </head>
 <body>
   <div class="ambient ambient-one"></div>
@@ -127,10 +127,19 @@
         <a class="nav-item" href="#settings" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg><span>Settings</span></a>
       </nav>
       <nav class="nav hidden" id="hostingNavigation" aria-label="Hosting navigation">
-        <button class="nav-item" type="button" data-page-target="hosting"><img src="assets/sidebar/websites.svg" width="22" height="22" alt=""><span>My hosting</span></button>
-        <button class="nav-item" type="button" data-page-target="files"><img src="assets/sidebar/files.svg" width="22" height="22" alt=""><span>File manager</span></button>
-        <button class="nav-item" type="button" data-page-target="databases"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg><span>Databases</span></button>
-        <button class="nav-item" type="button" data-page-target="website-traffic"><img src="assets/sidebar/analytics.svg" width="22" height="22" alt=""><span>Traffic analytics</span></button>
+        <button class="nav-item" type="button" data-page-target="hosting" aria-label="My hosting"><img src="assets/sidebar/websites.svg" width="22" height="22" alt=""><span>My hosting</span></button>
+        <button class="nav-item" type="button" data-page-target="files" aria-label="File manager"><img src="assets/sidebar/files.svg" width="22" height="22" alt=""><span>File manager</span></button>
+        <button class="nav-item" type="button" data-page-target="databases" aria-label="Databases"><svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg><span>Databases</span></button>
+        <button class="nav-item" type="button" data-page-target="website-traffic" aria-label="Traffic analytics"><img src="assets/sidebar/analytics.svg" width="22" height="22" alt=""><span>Traffic analytics</span></button>
+        <button class="nav-item" type="button" data-page-target="applications" aria-label="Applications"><img src="assets/sidebar/applications.svg" width="22" height="22" alt=""><span>Applications</span></button>
+        <button class="nav-item" type="button" data-page-target="website-dns" aria-label="DNS"><img src="assets/sidebar/dns.svg" width="22" height="22" alt=""><span>DNS</span></button>
+        <button class="nav-item" type="button" data-page-target="website-redis" aria-label="Redis"><img src="assets/sidebar/redis.svg" width="22" height="22" alt=""><span>Redis</span></button>
+        <button class="nav-item" type="button" data-page-target="website-cron" aria-label="Cron jobs"><img src="assets/sidebar/activities.svg" width="22" height="22" alt=""><span>Cron jobs</span></button>
+        <button class="nav-item" type="button" data-page-target="hosting-php" aria-label="PHP version"><img src="logo-php.svg" width="22" height="22" alt=""><span>PHP version</span></button>
+        <button class="nav-item" type="button" data-page-target="php-settings" aria-label="PHP.ini"><img src="assets/sidebar/settings.svg" width="22" height="22" alt=""><span>PHP.ini</span></button>
+        <button class="nav-item" type="button" data-page-target="website-ftp" aria-label="FTP"><img src="assets/sidebar/migrations.svg" width="22" height="22" alt=""><span>FTP</span></button>
+        <button class="nav-item" type="button" data-page-target="website-backups" aria-label="Backups"><img src="assets/sidebar/backups.svg" width="22" height="22" alt=""><span>Backups</span></button>
+        <button class="nav-item" type="button" data-page-target="website-ssl" aria-label="SSL"><img src="assets/sidebar/security.svg" width="22" height="22" alt=""><span>SSL</span></button>
       </nav>
     </aside>
     <div class="sidebar-scrim" id="sidebarScrim"></div>
@@ -212,23 +221,39 @@
 
         <section class="page" data-page-view="hosting">
           <div class="page-heading"><div><h1 id="hostingTitle">My hosting</h1><p id="hostingDetails"></p></div></div>
-          <article class="panel quick-panel" id="hostingTools">
-            <div class="panel-head"><h2>Hosting tools</h2></div>
-            <div class="quick-grid">
-              <button type="button" data-page-target="files"><span class="quick-icon"><img src="assets/sidebar/files.svg" width="22" height="22" alt=""></span><span><strong>File manager</strong><small>Upload, edit, and download your website files</small></span></button>
-              <button type="button" data-page-target="databases"><span class="quick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg></span><span><strong>Databases</strong><small>Create databases and manage credentials</small></span></button>
-              <button type="button" data-page-target="website-traffic"><span class="quick-icon"><img src="assets/sidebar/analytics.svg" width="22" height="22" alt=""></span><span><strong>Traffic analytics</strong><small>Review requests and bandwidth for your domain</small></span></button>
-              <button type="button" data-page-target="applications"><span class="quick-icon"><img src="assets/sidebar/applications.svg" width="22" height="22" alt=""></span><span><strong>Applications</strong><small>Configure, enable, and disable your app</small></span></button>
-              <button type="button" data-page-target="website-dns"><span class="quick-icon"><img src="assets/sidebar/dns.svg" width="22" height="22" alt=""></span><span><strong>DNS</strong><small>Edit records and import or export your zone</small></span></button>
-              <button type="button" data-page-target="website-redis"><span class="quick-icon"><img src="assets/sidebar/redis.svg" width="22" height="22" alt=""></span><span><strong>Redis</strong><small>Manage your website cache</small></span></button>
-              <button type="button" data-page-target="website-cron"><span class="quick-icon"><img src="assets/sidebar/activities.svg" width="22" height="22" alt=""></span><span><strong>Cron jobs</strong><small>Schedule and test your website tasks</small></span></button>
-              <button type="button" data-page-target="hosting-php"><span class="quick-icon"><img src="logo-php.svg" width="22" height="22" alt=""></span><span><strong>PHP version</strong><small>Switch your website’s PHP runtime</small></span></button>
-              <button type="button" data-page-target="php-settings"><span class="quick-icon"><img src="assets/sidebar/settings.svg" width="22" height="22" alt=""></span><span><strong>PHP.ini</strong><small>Manage PHP limits and directives</small></span></button>
-              <button type="button" data-page-target="website-ftp"><span class="quick-icon"><img src="assets/sidebar/migrations.svg" width="22" height="22" alt=""></span><span><strong>FTP</strong><small>Manage secure file transfer accounts</small></span></button>
-              <button type="button" data-page-target="website-backups"><span class="quick-icon"><img src="assets/sidebar/backups.svg" width="22" height="22" alt=""></span><span><strong>Backups</strong><small>Create, download, or restore local backups</small></span></button>
-              <button type="button" data-page-target="website-ssl"><span class="quick-icon"><img src="assets/sidebar/security.svg" width="22" height="22" alt=""></span><span><strong>SSL</strong><small>Install or renew your HTTPS certificate</small></span></button>
-            </div>
-          </article>
+          <div class="hosting-dashboard hidden" id="hostingDashboard">
+            <article class="panel" aria-labelledby="hostingStackTitle">
+              <div class="panel-head"><div class="hosting-card-heading">
+                <span class="hosting-card-icon"><img src="assets/sidebar/applications.svg" width="22" height="22" alt=""></span>
+                <h2 id="hostingStackTitle">Technology stack</h2>
+              </div></div>
+              <div class="settings-body"><dl class="hosting-stack-list" id="hostingTechnology"></dl></div>
+            </article>
+            <article class="panel" aria-labelledby="hostingUsageTitle">
+              <div class="panel-head"><div class="hosting-card-heading">
+                <span class="hosting-card-icon"><img src="assets/sidebar/files.svg" width="22" height="22" alt=""></span>
+                <h2 id="hostingUsageTitle">Usage</h2>
+              </div></div>
+              <div class="settings-body">
+                <dl class="hosting-metrics" id="hostingUsage" aria-live="polite">
+                  <div><dt>Public website files</dt><dd data-usage="files">Calculating…</dd></div>
+                  <div><dt>Database storage</dt><dd data-usage="database">Calculating…</dd></div>
+                  <div><dt>Managed databases</dt><dd data-usage="database-count">—</dd></div>
+                  <div><dt>Local backup storage</dt><dd data-usage="backups">Calculating…</dd></div>
+                </dl>
+              </div>
+            </article>
+            <article class="panel hosting-traffic-card" aria-labelledby="hostingTrafficTitle">
+              <div class="panel-head">
+                <div class="hosting-card-heading">
+                  <span class="hosting-card-icon"><img src="assets/sidebar/analytics.svg" width="22" height="22" alt=""></span>
+                  <div><h2 id="hostingTrafficTitle">Traffic analytics</h2><p>Last 7 days (UTC)</p></div>
+                </div>
+                <button class="button button-secondary" type="button" data-page-target="website-traffic">View reports</button>
+              </div>
+              <div id="hostingTrafficSummary" class="settings-body" aria-live="polite"></div>
+            </article>
+          </div>
         </section>
 
         <section class="page" data-page-view="hosting-php">
@@ -372,7 +397,9 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
   <script src="dialogs.js?v=4.0.65" defer></script>
   <script src="password-copy.js?v=username-copy-1" defer></script>
-  <script src="app.js?v=hosting-tools-1" defer></script>
+  <script src="app.js?v=hosting-dashboard-1" defer></script>
+  <script src="hosting-dashboard-traffic.js?v=1" defer></script>
+  <script src="hosting-dashboard.js?v=1" defer></script>
   <script src="hosting-accounts.js?v=3" defer></script>
   <script src="backup-selection.js?v=1" defer></script>
   <script src="website-bulk.js?v=4.0.4" defer></script>

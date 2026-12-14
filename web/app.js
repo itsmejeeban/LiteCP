@@ -453,12 +453,13 @@
       $("#topOS").textContent = "WEBSITE";
       $("#topHostname").textContent = site?.domain || "";
       $("#hostingTitle").textContent = site?.domain || "My hosting";
-      const runtime = site?.application?.enabled ? "Application runtime" : site?.phpVersion ? `PHP ${site.phpVersion}` : "";
-      const details = site ? [runtime, site.ssl ? "HTTPS enabled" : "", site.suspended ? "Website suspended" : ""].filter(Boolean) : [];
-      $("#hostingDetails").textContent = site ? details.join(" · ") : "Your assigned website is unavailable.";
-      $("#hostingDetails").classList.toggle("hidden", !!site && !details.length);
-      $("#hostingTools").classList.toggle("hidden", !site);
+      $("#hostingDetails").textContent = site ? (site.suspended ? "Website suspended" : "") : "Your assigned website is unavailable.";
+      $("#hostingDetails").classList.toggle("hidden", !!site && !site.suspended);
+      $$("#hostingNavigation [data-page-target]").forEach(button => {
+        button.classList.toggle("hidden", !site && button.dataset.pageTarget !== "hosting");
+      });
       renderHostingPHP(site);
+      if (document.querySelector('[data-page-view="hosting"].active')) window.LiteCP.hostingTools.hosting?.(currentState);
       $("#databaseEngine").textContent = "MySQL";
       renderFileSiteOptions();
       renderDatabases();
