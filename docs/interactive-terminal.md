@@ -7,7 +7,8 @@ attempts are limited to five per minute. The password is sent through stdin
 to a short-lived host task and is never passed as a command argument.
 
 Management → Terminal → Connect opens a persistent bash session in a Linux
-pseudo-terminal. The shell runs as root in a transient systemd unit.
+pseudo-terminal. The shell runs as root in a transient systemd unit and exchanges
+terminal input and output with the broker over a private Unix socket.
 Directory changes, shell variables, interactive prompts and command history
 remain in the session. xterm.js renders ANSI colors, cursor movement and
 full-screen applications. Tab, arrow keys, Ctrl+C and Ctrl+D go to the shell.
