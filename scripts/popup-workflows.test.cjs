@@ -24,7 +24,7 @@ function popup(kind, api) {
       this.disabled = false;
       this.open = false;
       this.resets = 0;
-      this.classList = { add() {}, remove() {} };
+      this.classList = { add() {}, remove() {}, toggle() {} };
       this.controls = [];
     }
     set innerHTML(value) {

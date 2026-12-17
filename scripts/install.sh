@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="7.0.6"
+LITECP_VERSION="7.0.7"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -160,28 +160,39 @@ else
   CRON_UNIT="crond"
 fi
 
-info "Installing ionCube Loader and low-memory pools for each PHP runtime"
+info "Installing ionCube Loader, SourceGuardian Loader and low-memory pools for each PHP runtime"
 MACHINE_ARCH="$(uname -m)"
 case "${MACHINE_ARCH}" in
-  x86_64|amd64) IONCUBE_ARCH="x86-64" ;;
-  aarch64|arm64) IONCUBE_ARCH="aarch64" ;;
+  x86_64|amd64) IONCUBE_ARCH="x86-64"; SOURCEGUARDIAN_ARCH="x86_64" ;;
+  aarch64|arm64) IONCUBE_ARCH="aarch64"; SOURCEGUARDIAN_ARCH="aarch64" ;;
   *) fail "ionCube automatic installation supports x86_64 and aarch64; detected ${MACHINE_ARCH}." ;;
 esac
-IONCUBE_TMP="$(mktemp -d)"
-trap 'rm -rf -- "${IONCUBE_TMP}"' EXIT
-curl --fail --location --proto '=https' --tlsv1.2 --retry 3 "https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_${IONCUBE_ARCH}.tar.gz" --output "${IONCUBE_TMP}/ioncube.tar.gz"
-tar -xzf "${IONCUBE_TMP}/ioncube.tar.gz" -C "${IONCUBE_TMP}"
+PHP_LOADER_TMP="$(mktemp -d)"
+trap 'rm -rf -- "${PHP_LOADER_TMP}"' EXIT
+curl --fail --location --proto '=https' --tlsv1.2 --retry 3 "https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_${IONCUBE_ARCH}.tar.gz" --output "${PHP_LOADER_TMP}/ioncube.tar.gz"
+tar -xzf "${PHP_LOADER_TMP}/ioncube.tar.gz" -C "${PHP_LOADER_TMP}"
+SOURCEGUARDIAN_ARCHIVE="${PHP_LOADER_TMP}/sourceguardian.tar.gz"
+sourceguardian_cli_loaded() { "$1" -r 'exit(function_exists("sg_load") ? 0 : 1);'; }
+sourceguardian_fpm_loaded() { "$1" -m | grep -ix sourceguardian >/dev/null; }
+
 for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
   PHP_COMPACT="${PHP_VERSION/.}"
-  IONCUBE_LOADER="${IONCUBE_TMP}/ioncube/ioncube_loader_lin_${PHP_VERSION}.so"
+  IONCUBE_LOADER="${PHP_LOADER_TMP}/ioncube/ioncube_loader_lin_${PHP_VERSION}.so"
   [[ "${PHP_VERSION}" == "8.5" || -f "${IONCUBE_LOADER}" ]] || fail "ionCube Loader does not include PHP ${PHP_VERSION} support for ${MACHINE_ARCH}."
   if [[ "${OS_ID}" == "ubuntu" ]]; then
     PHP_BINARY="/usr/bin/php${PHP_VERSION}"
+    PHP_FPM_BINARY="/usr/sbin/php-fpm${PHP_VERSION}"
+    SOURCEGUARDIAN_INI="/etc/php/${PHP_VERSION}/mods-available/litecp-sourceguardian.ini"
     PHP_EXTENSION_DIR="$(${PHP_BINARY} -r 'echo ini_get("extension_dir");')"
     if [[ -f "${IONCUBE_LOADER}" ]]; then
-    install -m 0644 "${IONCUBE_LOADER}" "${PHP_EXTENSION_DIR}/ioncube_loader_lin_${PHP_VERSION}.so"
-    printf 'zend_extension=%s/ioncube_loader_lin_%s.so\n' "${PHP_EXTENSION_DIR}" "${PHP_VERSION}" > "/etc/php/${PHP_VERSION}/mods-available/ioncube.ini"
-    phpenmod -v "${PHP_VERSION}" ioncube
+      IONCUBE_INI="/etc/php/${PHP_VERSION}/mods-available/ioncube.ini"
+      # Remove links at the previous priority before moving ionCube ahead of other Zend extensions.
+      if [[ -f "${IONCUBE_INI}" ]] && ! grep -qxF '; priority=00' "${IONCUBE_INI}"; then
+        phpdismod -v "${PHP_VERSION}" ioncube
+      fi
+      install -m 0644 "${IONCUBE_LOADER}" "${PHP_EXTENSION_DIR}/ioncube_loader_lin_${PHP_VERSION}.so"
+      printf '; priority=00\nzend_extension=%s/ioncube_loader_lin_%s.so\n' "${PHP_EXTENSION_DIR}" "${PHP_VERSION}" > "${IONCUBE_INI}"
+      phpenmod -v "${PHP_VERSION}" ioncube
     fi
     litecp_memory_php_ini "${SOURCE_DIR}/deploy/php-litecp.ini" "/etc/php/${PHP_VERSION}/mods-available/litecp.ini"
     phpenmod -v "${PHP_VERSION}" litecp
@@ -189,6 +200,8 @@ for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
     litecp_memory_php_pool "${SOURCE_DIR}/deploy/fpm-ubuntu.conf" "$PHP_SOCKET" "/etc/php/${PHP_VERSION}/fpm/pool.d/zz-litecp.conf"
   else
     PHP_BINARY="/opt/remi/php${PHP_COMPACT}/root/usr/bin/php"
+    PHP_FPM_BINARY="/opt/remi/php${PHP_COMPACT}/root/usr/sbin/php-fpm"
+    SOURCEGUARDIAN_INI="/etc/opt/remi/php${PHP_COMPACT}/php.d/01-litecp-sourceguardian.ini"
     PHP_EXTENSION_DIR="$(${PHP_BINARY} -r 'echo ini_get("extension_dir");')"
     if [[ -f "${IONCUBE_LOADER}" ]]; then
     install -m 0644 "${IONCUBE_LOADER}" "${PHP_EXTENSION_DIR}/ioncube_loader_lin_${PHP_VERSION}.so"
@@ -207,12 +220,40 @@ for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
   else
     info "PHP ${PHP_VERSION} installed without ionCube; WHMCS remains restricted to compatible runtimes."
   fi
+
+  if [[ "${SOURCEGUARDIAN_ARCH}" == "aarch64" && "${PHP_VERSION}" == "7.3" ]]; then
+    warn "SourceGuardian Loader is unavailable for PHP 7.3 on ARM64. The vendor provides ARM64 loaders for PHP 7.4 and later."
+    continue
+  fi
+  SOURCEGUARDIAN_SAPIS=()
+  sourceguardian_cli_loaded "${PHP_BINARY}" || SOURCEGUARDIAN_SAPIS+=(cli)
+  sourceguardian_fpm_loaded "${PHP_FPM_BINARY}" || SOURCEGUARDIAN_SAPIS+=(fpm)
+  ((${#SOURCEGUARDIAN_SAPIS[@]} > 0)) || continue
+
+  if [[ ! -f "${SOURCEGUARDIAN_ARCHIVE}" ]]; then
+    curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 \
+      "https://www.sourceguardian.com/loaders/download/loaders.linux-${SOURCEGUARDIAN_ARCH}.tar.gz" \
+      --output "${SOURCEGUARDIAN_ARCHIVE}" || fail "Could not download SourceGuardian Loader for ${MACHINE_ARCH}."
+  fi
+  SOURCEGUARDIAN_LOADER="ixed.${PHP_VERSION}.lin"
+  tar -xOzf "${SOURCEGUARDIAN_ARCHIVE}" -- "${SOURCEGUARDIAN_LOADER}" > "${PHP_LOADER_TMP}/${SOURCEGUARDIAN_LOADER}" ||
+    fail "Could not extract SourceGuardian Loader for PHP ${PHP_VERSION} on ${MACHINE_ARCH}."
+  install -m 0644 "${PHP_LOADER_TMP}/${SOURCEGUARDIAN_LOADER}" "${PHP_EXTENSION_DIR}/${SOURCEGUARDIAN_LOADER}"
+  printf '; priority=01\nzend_extension=%s/%s\n' "${PHP_EXTENSION_DIR}" "${SOURCEGUARDIAN_LOADER}" > "${SOURCEGUARDIAN_INI}"
+  if [[ "${OS_ID}" == "ubuntu" ]]; then
+    for PHP_SAPI in "${SOURCEGUARDIAN_SAPIS[@]}"; do
+      phpenmod -v "${PHP_VERSION}" -s "${PHP_SAPI}" litecp-sourceguardian
+    done
+  fi
+  sourceguardian_cli_loaded "${PHP_BINARY}" || fail "SourceGuardian Loader did not activate for PHP ${PHP_VERSION} CLI."
+  sourceguardian_fpm_loaded "${PHP_FPM_BINARY}" || fail "SourceGuardian Loader did not activate for PHP ${PHP_VERSION} FPM."
+  success "SourceGuardian Loader enabled for PHP ${PHP_VERSION} CLI and FPM."
 done
 
 if [[ "${NEEDS_PHP73_CONTAINER}" -eq 1 ]]; then
   info "Building the isolated PHP 7.3 FPM compatibility runtime"
   bash "${SCRIPT_DIR}/install-application-hosting.sh"
-  PHP73_IMAGE="localhost/litecp-php73:7.3.33-3"
+  PHP73_IMAGE="localhost/litecp-php73:7.3.33-4"
   PHP73_BASE_IMAGE="docker.io/library/php:7.3.33-fpm-bullseye"
   WEB_UID="$(id -u nginx)"
   WEB_GID="$(id -g nginx)"
@@ -227,6 +268,15 @@ if [[ "${NEEDS_PHP73_CONTAINER}" -eq 1 ]]; then
   fi
   PHP73_VERSION_OUTPUT="$(podman run --rm "${PHP73_IMAGE}" php -v)"
   grep -qi ioncube <<< "${PHP73_VERSION_OUTPUT}" || fail "The PHP 7.3 compatibility image failed its ionCube check."
+  if [[ "${SOURCEGUARDIAN_ARCH}" == "aarch64" ]]; then
+    warn "SourceGuardian Loader is unavailable for the PHP 7.3 compatibility image on ARM64."
+  else
+    podman run --rm "${PHP73_IMAGE}" php -r 'exit(function_exists("sg_load") ? 0 : 1);' ||
+      fail "SourceGuardian Loader did not activate for PHP 7.3 compatibility CLI."
+    podman run --rm "${PHP73_IMAGE}" php-fpm -m | grep -ix sourceguardian >/dev/null ||
+      fail "SourceGuardian Loader did not activate for PHP 7.3 compatibility FPM."
+    success "SourceGuardian Loader enabled for the PHP 7.3 compatibility CLI and FPM."
+  fi
   PHP73_MODULE_OUTPUT="$(podman run --rm "${PHP73_IMAGE}" php -m)"
   for PHP73_MODULE in bcmath gd gmp imap intl mysqli opcache pdo_mysql soap zip; do
     if [[ "${PHP73_MODULE}" == "opcache" ]]; then

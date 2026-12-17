@@ -3,13 +3,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const { webcrypto } = require('node:crypto');
 
-function panel(api) {
+function panel(api, { writeText = async () => {}, state = () => null } = {}) {
   let dialog;
   class Element {
-    constructor(tag) { this.children = new Map(); this.listeners = {}; this.disabled = false; this.open = false; this.value = ''; this.classList = { remove() {}, add() {} }; if (tag === 'form') this.elements = { username: new Element(), password: new Element() }; }
+    constructor(tag) {
+      this.children = new Map();
+      this.listeners = {};
+      this.disabled = false;
+      this.open = false;
+      this.value = '';
+      const classes = new Set();
+      this.classList = {
+        remove: name => classes.delete(name),
+        add: name => classes.add(name),
+        contains: name => classes.has(name),
+        toggle: (name, force) => force ? classes.add(name) : classes.delete(name)
+      };
+      if (tag === 'form') this.elements = { username: new Element(), password: new Element() };
+    }
     querySelector(key) { if (!this.children.has(key)) this.children.set(key, new Element(key === 'form' ? 'form' : 'button')); return this.children.get(key); }
-    querySelectorAll() { return [this.querySelector('form').elements.username, this.querySelector('form').elements.password, this.querySelector('[type=submit]'), this.querySelector('[data-ftp-close]')]; }
+    querySelectorAll() { return [this.querySelector('form').elements.username, this.querySelector('form').elements.password, this.querySelector('[type=submit]'), this.querySelector('[data-ftp-generate-copy]'), this.querySelector('[data-ftp-close]')]; }
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
     async dispatch(type, event) { await Promise.all((this.listeners[type] || []).map(fn => fn(event))); }
     showModal() { this.open = true; }
@@ -20,8 +35,22 @@ function panel(api) {
   }
   const table = new Element(); const credentials = [];
   const document = { body: { append() {} }, createElement() { return dialog = new Element(); }, querySelector() { return table; }, querySelectorAll() { return []; } };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/website-ftp.js'), 'utf8'), { document, window: { LiteCP: { api, escapeHTML: String, state: () => null, showOneTimeCredentials: (...args) => credentials.push(args) }, LiteCPPasswordCopy: { enhance() {} }, LiteCPFeatures: { render() {} } } });
-  return { dialog, credentials, open: () => table.dispatch('click', { target: { closest: () => ({ dataset: { siteFtp: 'selected' } }) } }), submit: () => dialog.dispatch('submit', { preventDefault() {}, target: dialog.querySelector('form') }) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/website-ftp.js'), 'utf8'), {
+    document, crypto: webcrypto, navigator: { clipboard: { writeText } },
+    window: {
+      LiteCP: { api, escapeHTML: String, state, showOneTimeCredentials: (...args) => credentials.push(args) },
+      LiteCPPasswordCopy: { enhance() {} },
+      LiteCPFeatures: { render() {} }
+    }
+  });
+  return {
+    dialog, credentials,
+    open: () => table.dispatch('click', { target: { closest: () => ({ dataset: { siteFtp: 'selected' } }) } }),
+    submit: () => dialog.dispatch('submit', { preventDefault() {}, target: dialog.querySelector('form') }),
+    click: (selector, target = dialog.querySelector(selector)) => dialog.dispatch('click', {
+      target: { closest: candidate => candidate === selector ? target : null }
+    })
+  };
 }
 const connection = available => ({ available, items: [], host: 'server.test', port: 21, protocol: 'FTPS', directory: '/home/selected' });
 
@@ -54,4 +83,76 @@ test('failed connection keeps FTP writes disabled', async () => {
   await ui.open(); await ui.submit();
   assert.equal(writes, 0);
   assert.equal(ui.dialog.querySelector('[data-ftp-status]').textContent, 'offline');
+});
+
+test('generate and copy fills the form and copies the exact credentials used to create the account', async () => {
+  const writes = [];
+  const clipboard = [];
+  const ui = panel(async (url, options) => {
+    if (!options) return connection(true);
+    writes.push(options);
+    return {};
+  }, {
+    writeText: async value => clipboard.push(value),
+    state: () => ({ system: { hostname: 'ftps.example.test' } })
+  });
+  await ui.open();
+  await ui.click('[data-ftp-generate-copy]');
+  const { username, password } = ui.dialog.querySelector('form').elements;
+  const expectedUsername = username.value;
+  const expectedPassword = password.value;
+  assert.match(expectedUsername, /^ftp_[a-z0-9]{12}$/);
+  assert.equal(expectedPassword.length, 24);
+  assert.deepEqual(clipboard, [[
+    'Username: ' + expectedUsername,
+    'Password: ' + expectedPassword,
+    'Hostname: ftps.example.test',
+    'IP address: server.test',
+    'FTP port: 21',
+    'Connection: FTPS',
+    'Directory: /home/selected',
+    'Passive ports: 50000-50049'
+  ].join('\n')]);
+  assert.equal(writes.length, 0);
+  assert.match(ui.dialog.querySelector('[data-ftp-status]').textContent, /FTP details copied/);
+  await ui.submit();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, 'POST');
+  assert.equal(writes[0].body.username, expectedUsername);
+  assert.equal(writes[0].body.password, expectedPassword);
+});
+
+test('generate and copy keeps generated credentials when the clipboard denies access', async () => {
+  const ui = panel(async () => connection(true), {
+    writeText: async () => { throw Error('Clipboard denied'); }
+  });
+  await ui.open();
+  await ui.click('[data-ftp-generate-copy]');
+  const { username, password } = ui.dialog.querySelector('form').elements;
+  assert.match(username.value, /^ftp_[a-z0-9]{12}$/);
+  assert.equal(password.value.length, 24);
+  assert.match(ui.dialog.querySelector('[data-ftp-status]').textContent, /Clipboard access is unavailable/);
+});
+
+test('generate and copy is unavailable until FTPS loads and during password edits', async () => {
+  let available = false;
+  const clipboard = [];
+  const ui = panel(async () => connection(available), { writeText: async value => clipboard.push(value) });
+  const button = ui.dialog.querySelector('[data-ftp-generate-copy]');
+  const opening = ui.open();
+  assert.equal(button.disabled, true);
+  await ui.click('[data-ftp-generate-copy]');
+  await opening;
+  assert.equal(button.disabled, true);
+  await ui.click('[data-ftp-generate-copy]');
+  available = true;
+  await ui.open();
+  assert.equal(button.disabled, false);
+  await ui.click('[data-ftp-edit]', { dataset: { ftpEdit: 'existing', ftpUsername: 'ftp_existing' } });
+  assert.equal(button.classList.contains('hidden'), true);
+  await ui.click('[data-ftp-generate-copy]');
+  assert.equal(ui.dialog.querySelector('form').elements.username.value, 'ftp_existing');
+  assert.equal(clipboard.length, 0);
+  await ui.dialog.dispatch('reset', {});
+  assert.equal(button.classList.contains('hidden'), false);
 });

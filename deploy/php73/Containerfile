@@ -37,3 +37,19 @@ RUN rm -f /usr/local/etc/php-fpm.d/www.conf /usr/local/etc/php-fpm.d/www.conf.de
     chmod 0555 /var/empty/litecp; \
     printf 'zend_extension=ioncube_loader_lin_7.3.so\n' > /usr/local/etc/php/conf.d/00-ioncube.ini; \
     php -v | grep -qi ioncube
+
+# The vendor provides ARM64 loaders only for PHP 7.4 and later.
+RUN set -eu; \
+    if [ "${IONCUBE_ARCH}" = x86-64 ]; then \
+        loader_tmp="$(mktemp -d)"; \
+        trap 'rm -rf -- "${loader_tmp}"' EXIT; \
+        curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 \
+            "https://www.sourceguardian.com/loaders/download/loaders.linux-x86_64.tar.gz" \
+            --output "${loader_tmp}/sourceguardian.tar.gz"; \
+        tar -xOzf "${loader_tmp}/sourceguardian.tar.gz" -- ixed.7.3.lin > "${loader_tmp}/ixed.7.3.lin"; \
+        extension_dir="$(php-config --extension-dir)"; \
+        install -m 0644 "${loader_tmp}/ixed.7.3.lin" "${extension_dir}/ixed.7.3.lin"; \
+        printf 'zend_extension=%s/ixed.7.3.lin\n' "${extension_dir}" > /usr/local/etc/php/conf.d/01-sourceguardian.ini; \
+        php -r 'exit(function_exists("sg_load") ? 0 : 1);'; \
+        php-fpm -m | grep -ix sourceguardian >/dev/null; \
+    fi

@@ -270,6 +270,16 @@ body.fm-fullscreen-open .sidebar-toggle-bar {display:none;}
 .website-ftp-dialog .ftp-username-wrap input {padding-right:44px;}
 .website-ftp-dialog .ftp-username-wrap .password-copy-button {position:absolute;right:6px;top:5px;}
 .website-ftp-dialog .ftp-form-actions,.website-ftp-dialog .ftp-account .feature-actions {justify-content:center;}
+.website-ftp-dialog .ftp-generate-copy,.database-create-dialog .database-generate-copy {
+  --ui-accent:#2563eb;
+  --ui-accent-hover:#1d4ed8;
+  --ui-accent-ink:#fff;
+  display:flex;
+  margin:0 auto 16px;
+}
+.database-create-dialog .database-generate-copy {margin:12px auto 0;}
+.database-create-dialog [data-database-copy-status] {text-align:center;margin:10px 0 0;font-size:12px;}
+.database-create-dialog [data-database-copy-status]:empty {display:none;}
 .website-ftp-dialog .ftp-account {border-top:1px solid var(--line);padding:16px 0;}
 .website-ftp-dialog .ftp-details {font-size:12px;}
 .website-ftp-dialog .ftp-details>div {display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;margin:8px 0;}
