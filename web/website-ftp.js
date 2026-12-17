@@ -50,7 +50,7 @@
            <button class="button button-primary" type="submit">Create account</button>
            <button class="button button-ghost" type="reset">Cancel edit</button>
          </div>
-         <button class="button button-primary ftp-generate-copy" type="button" data-ftp-generate-copy>Generate &amp; copy FTP details</button>
+         <button class="button button-primary ftp-generate-copy" type="button" data-ftp-generate-copy>Create FTP account &amp; copy details</button>
        </form>
        <div data-ftp-list></div>
      </div>`;
@@ -106,26 +106,13 @@
 
  dialog.addEventListener('click', async event => {
    if (!event.target.closest('[data-ftp-generate-copy]') || busy || !ready || editing || !connection) return;
-   const active = context();
    const fields = dialog.querySelector('form').elements;
-   const status = dialog.querySelector('[data-ftp-status]');
    const username = generateUsername();
    const password = generatePassword();
    fields.username.value = username;
    fields.password.value = password;
-
-   const details = credentialRows(username, password, connection)
-     .map(([label, value]) => `${label}: ${value}`)
-     .join('\n');
-   let message = 'FTP details copied. Select Create account to activate this login.';
-   try {
-     await navigator.clipboard.writeText(details);
-   } catch {
-     message = 'FTP details generated. Clipboard access is unavailable. Use the copy buttons for the username and password.';
-   }
-   if (current(active) && !busy && !editing && fields.username.value === username && fields.password.value === password) {
-     status.textContent = message;
-   }
+   dialog.querySelector('[data-ftp-status]').textContent = 'Creating FTP account…';
+   await act('POST', {username, password}, {copy: true});
  });
  dialog.addEventListener('click',async event=>{if(!event.target.closest('[data-ftp-copy-username]'))return;const input=dialog.querySelector('form').elements.username;if(!input.value){cp.showToast('No username','Enter or generate a username first.');return;}try{await navigator.clipboard.writeText(input.value);cp.showToast('Copied','Username copied.');}catch{input.focus();input.select();cp.showToast('Copy unavailable','Select and copy the username manually.','error');}});
  dialog.addEventListener('cancel' ,event=>{if(busy)event.preventDefault();});
@@ -137,25 +124,42 @@
    setControls();
  });
  dialog.addEventListener('submit',async event=>{event.preventDefault();if(busy)return;const form=event.target;if(!form.reportValidity())return;await act(editing?'PUT':'POST',{id:editing,username:form.elements.username.value,password:form.elements.password.value});});
- async function act(method,body){
+ async function act(method, body, {copy = false} = {}) {
    const active=context(),details=connection;
    if(busy||!ready||!current(active))return;
    busy=true;
    setControls();
+   let copyResult;
    try{
-     await cp.api('/api/website-ftp?siteId='+encodeURIComponent(active.siteID),{method,body});
+     const rows = method === 'POST' && details ? credentialRows(body.username, body.password, details) : null;
+     const request = cp.api('/api/website-ftp?siteId='+encodeURIComponent(active.siteID),{method,body});
+     let clipboard;
+     if (copy && rows) {
+       clipboard = window.LiteCPPasswordCopy.copyRowsWhenReady(request.then(() => {
+         if (!current(active)) throw new Error('FTP dialog changed before copying.');
+         return rows;
+       }));
+     }
+     await request;
      if(!current(active))return;
      dialog.querySelector('form').reset();
      dialog.querySelector('[data-ftp-status]').textContent='FTP account updated.';
-     if(method==='POST'&&details){
+     if(rows){
        const customer=cp.state()?.accessRole==='hosting';
-       if(!customer)dialog.close();
-       cp.showOneTimeCredentials('FTP account created', 'Save the password now. It is only shown once.',
-         credentialRows(body.username, body.password, details), customer);
-       if(customer)await load(active);
+       if(copy||!customer)dialog.close();
+       cp.showOneTimeCredentials('FTP account created', 'Save the password now. It is only shown once.', rows, customer);
+       copyResult = clipboard;
+       if(customer&&!copy)await load(active);
      }else await load(active);
    }catch(error){if(current(active))dialog.querySelector('[data-ftp-status]').textContent=error.message;}
    finally{if(active.request===popupRequest&&active.siteID===siteID){busy=false;setControls();}}
+
+   if (copyResult) {
+     const copied = await copyResult;
+     if (active.request !== popupRequest || active.siteID !== siteID) return;
+     if (copied) cp.showToast('FTP details copied', 'The new account details are on your clipboard.');
+     else cp.showToast('FTP account created', 'Automatic copy was unavailable. Use Copy credentials in the dialog.', 'info');
+   }
  }
  dialog.addEventListener('click', async event => {
    if (busy) return;

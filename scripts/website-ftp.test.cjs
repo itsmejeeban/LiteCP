@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const { webcrypto } = require('node:crypto');
 
-function panel(api, { writeText = async () => {}, state = () => null } = {}) {
+function panel(api, { writeText = async () => {}, write, state = () => null } = {}) {
   let dialog;
   class Element {
     constructor(tag) {
@@ -33,18 +33,28 @@ function panel(api, { writeText = async () => {}, state = () => null } = {}) {
     reset() { dialog.dispatch('reset', {}); this.elements.username.value = ''; this.elements.password.value = ''; }
     focus() {}
   }
-  const table = new Element(); const credentials = [];
+  const table = new Element(); const credentials = []; const toasts = [];
   const document = { body: { append() {} }, createElement() { return dialog = new Element(); }, querySelector() { return table; }, querySelectorAll() { return []; } };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/website-ftp.js'), 'utf8'), {
-    document, crypto: webcrypto, navigator: { clipboard: { writeText } },
+  const sandbox = vm.createContext({
+    document, crypto: webcrypto, navigator: { clipboard: { writeText, write } }, Blob,
+    ClipboardItem: class {
+      constructor(data) { this.data = data; }
+      getType(type) { return this.data[type]; }
+    },
     window: {
-      LiteCP: { api, escapeHTML: String, state, showOneTimeCredentials: (...args) => credentials.push(args) },
-      LiteCPPasswordCopy: { enhance() {} },
+      LiteCP: {
+        api, escapeHTML: String, state,
+        showOneTimeCredentials: (...args) => credentials.push(args),
+        showToast: (...args) => toasts.push(args)
+      },
       LiteCPFeatures: { render() {} }
     }
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/password-copy.js'), 'utf8'), sandbox);
+  sandbox.window.LiteCPPasswordCopy.enhance = () => {};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/website-ftp.js'), 'utf8'), sandbox);
   return {
-    dialog, credentials,
+    dialog, credentials, toasts,
     open: () => table.dispatch('click', { target: { closest: () => ({ dataset: { siteFtp: 'selected' } }) } }),
     submit: () => dialog.dispatch('submit', { preventDefault() {}, target: dialog.querySelector('form') }),
     click: (selector, target = dialog.querySelector(selector)) => dialog.dispatch('click', {
@@ -85,24 +95,43 @@ test('failed connection keeps FTP writes disabled', async () => {
   assert.equal(ui.dialog.querySelector('[data-ftp-status]').textContent, 'offline');
 });
 
-test('generate and copy fills the form and copies the exact credentials used to create the account', async () => {
+test('one click creates the account once and copies its exact credentials after confirmation', async () => {
   const writes = [];
   const clipboard = [];
+  let resolveCreation;
+  const creation = new Promise(resolve => { resolveCreation = resolve; });
+  let clipboardStarted = false;
   const ui = panel(async (url, options) => {
     if (!options) return connection(true);
     writes.push(options);
-    return {};
+    return creation;
   }, {
-    writeText: async value => clipboard.push(value),
+    write: async ([item]) => {
+      clipboardStarted = true;
+      const value = await item.getType('text/plain');
+      clipboard.push(await value.text());
+    },
     state: () => ({ system: { hostname: 'ftps.example.test' } })
   });
   await ui.open();
-  await ui.click('[data-ftp-generate-copy]');
+  const first = ui.click('[data-ftp-generate-copy]');
+  assert.equal(clipboardStarted, true);
+  assert.equal(clipboard.length, 0);
+  assert.equal(ui.dialog.querySelector('[data-ftp-generate-copy]').disabled, true);
   const { username, password } = ui.dialog.querySelector('form').elements;
   const expectedUsername = username.value;
   const expectedPassword = password.value;
   assert.match(expectedUsername, /^ftp_[a-z0-9]{12}$/);
   assert.equal(expectedPassword.length, 24);
+  await ui.click('[data-ftp-generate-copy]');
+  await ui.submit();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, 'POST');
+  assert.equal(writes[0].body.username, expectedUsername);
+  assert.equal(writes[0].body.password, expectedPassword);
+
+  resolveCreation({});
+  await first;
   assert.deepEqual(clipboard, [[
     'Username: ' + expectedUsername,
     'Password: ' + expectedPassword,
@@ -113,25 +142,53 @@ test('generate and copy fills the form and copies the exact credentials used to 
     'Directory: /home/selected',
     'Passive ports: 50000-50049'
   ].join('\n')]);
-  assert.equal(writes.length, 0);
-  assert.match(ui.dialog.querySelector('[data-ftp-status]').textContent, /FTP details copied/);
-  await ui.submit();
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].method, 'POST');
-  assert.equal(writes[0].body.username, expectedUsername);
-  assert.equal(writes[0].body.password, expectedPassword);
+  assert.equal(ui.credentials.length, 1);
+  assert.equal(ui.toasts[0][0], 'FTP details copied');
+  assert.equal(ui.dialog.open, false);
 });
 
-test('generate and copy keeps generated credentials when the clipboard denies access', async () => {
-  const ui = panel(async () => connection(true), {
-    writeText: async () => { throw Error('Clipboard denied'); }
+test('clipboard denial leaves the created account and its one-time credentials available', async () => {
+  const writes = [];
+  const ui = panel(async (url, options) => {
+    if (!options) return connection(true);
+    writes.push(options);
+    return {};
+  }, {
+    writeText: async () => { throw Error('Clipboard denied'); },
+    state: () => ({ accessRole: 'hosting' })
+  });
+  await ui.open();
+  await ui.click('[data-ftp-generate-copy]');
+  assert.equal(writes.length, 1);
+  assert.equal(ui.credentials.length, 1);
+  assert.equal(ui.credentials[0][2].find(row => row[0] === 'Password')[1], writes[0].body.password);
+  assert.equal(ui.credentials[0][3], true);
+  assert.equal(ui.dialog.open, false);
+  assert.match(ui.toasts[0][1], /Use Copy credentials/);
+});
+
+test('creation failure retains the generated fields and never copies them', async () => {
+  const clipboard = [];
+  const ui = panel(async (url, options) => {
+    if (options) throw Error('FTP creation failed');
+    return connection(true);
+  }, {
+    write: async ([item]) => {
+      const value = await item.getType('text/plain');
+      clipboard.push(await value.text());
+    }
   });
   await ui.open();
   await ui.click('[data-ftp-generate-copy]');
   const { username, password } = ui.dialog.querySelector('form').elements;
   assert.match(username.value, /^ftp_[a-z0-9]{12}$/);
   assert.equal(password.value.length, 24);
-  assert.match(ui.dialog.querySelector('[data-ftp-status]').textContent, /Clipboard access is unavailable/);
+  assert.equal(clipboard.length, 0);
+  assert.equal(ui.credentials.length, 0);
+  assert.equal(ui.toasts.length, 0);
+  assert.equal(ui.dialog.querySelector('[data-ftp-status]').textContent, 'FTP creation failed');
+  assert.equal(ui.dialog.querySelector('[data-ftp-generate-copy]').disabled, false);
+  assert.equal(ui.dialog.open, true);
 });
 
 test('generate and copy is unavailable until FTPS loads and during password edits', async () => {

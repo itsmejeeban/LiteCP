@@ -1,5 +1,25 @@
 (() => {
   "use strict";
+  async function copyRowsWhenReady(rowsReady) {
+    const formatRows = rows => rows.map(([label, value]) => `${label}: ${value}`).join("\n");
+    try {
+      const clipboard = navigator.clipboard;
+      if (typeof ClipboardItem === "function" && clipboard?.write) {
+        // Start the write during the click but supply the data only when the operation succeeds.
+        const data = rowsReady.then(rows => new Blob([formatRows(rows)], {type: "text/plain"}));
+        // Clipboard permission can fail before the browser requests the data.
+        data.catch(() => {});
+        await clipboard.write([new ClipboardItem({"text/plain": data})]);
+      } else {
+        const rows = await rowsReady;
+        await clipboard.writeText(formatRows(rows));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function button(readValue, selectValue, name = "password") {
     const copy = document.createElement("button");
     copy.type = "button";
@@ -38,5 +58,5 @@
     wrapper.append(input, visibilityButton(input));
     if(options.copy!==false)wrapper.append(button(() => input.value, () => { input.focus(); input.select(); }));
   }
-  window.LiteCPPasswordCopy = { enhance, button };
+  window.LiteCPPasswordCopy = { enhance, button, copyRowsWhenReady };
 })();

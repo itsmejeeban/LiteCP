@@ -1498,15 +1498,64 @@
   }
 
   async function createDatabase(event) {
-    event.preventDefault(); const form = event.currentTarget; const data = new FormData(form); const submit = $('button[type="submit"]', form); submit.disabled = true; const inlineError=form.querySelector('[data-database-form-error]'); if(inlineError)inlineError.textContent="";
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = $('button[type="submit"]', form);
+    if (submit.disabled) return;
+
+    const copyButton = form.querySelector("[data-database-create-and-copy]");
+    const copyStatus = form.querySelector("[data-database-copy-status]");
+    const inlineError = form.querySelector("[data-database-form-error]");
+    const data = new FormData(form);
+    const copyDetails = copyButton && event.submitter === copyButton;
+    submit.disabled = true;
+    if (copyButton) copyButton.disabled = true;
+    if (copyStatus) copyStatus.textContent = "Creating database…";
+    if (inlineError) inlineError.textContent = "";
+
+    let rows, clipboard;
     try {
-      const result = await api("/api/databases", { method: "POST", body: { siteId: databaseSiteID, name: String(data.get("name")).trim(), username: String(data.get("username")).trim(), password: data.get("password") } });
-      form.reset(); currentState = await api("/api/state"); renderAll();
-      form.dispatchEvent(new Event("database-created"));
-      showOneTimeCredentials("Database created", "Save this password now. LiteCP does not store database passwords.", [["Host", result.host], ["Database", result.database.name], ["Username", result.database.username], ["Password", result.password]]);
+      const rowsReady = api("/api/databases", {
+        method: "POST",
+        body: {
+          siteId: databaseSiteID,
+          name: String(data.get("name")).trim(),
+          username: String(data.get("username")).trim(),
+          password: data.get("password")
+        }
+      }).then(result => [
+        ["Host", result.host],
+        ["Database", result.database.name],
+        ["Username", result.database.username],
+        ["Password", result.password]
+      ]);
+      if (copyDetails) clipboard = window.LiteCPPasswordCopy.copyRowsWhenReady(rowsReady);
+      rows = await rowsReady;
+    } catch (error) {
+      if (inlineError) inlineError.textContent = error.message;
+      handleError(error);
+      return;
+    } finally {
+      submit.disabled = false;
+      if (copyButton) copyButton.disabled = false;
+      if (copyStatus) copyStatus.textContent = "";
+    }
+
+    form.reset();
+    form.dispatchEvent(new Event("database-created"));
+    showOneTimeCredentials("Database created", "Save this password now. LiteCP does not store database passwords.", rows);
+    clipboard?.then(copied => {
+      if (copied) showToast("Database details copied", "The new database details are on your clipboard.");
+      else showToast("Database created", "Automatic copy was unavailable. Use Copy credentials in the dialog.", "info");
+    });
+
+    try {
+      currentState = await api("/api/state");
+      renderAll();
       loadDatabaseSizes(true);
-    } catch (error) { if(inlineError)inlineError.textContent=error.message; handleError(error); }
-    finally { submit.disabled = false; }
+    } catch (error) {
+      showToast("Database list refresh failed", error.message, "error");
+    }
   }
 
   async function handleDatabaseAction(event) {

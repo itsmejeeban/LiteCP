@@ -19,42 +19,19 @@
   passwordWrapper.classList.add('database-password-field');generatePassword.className='password-copy-button database-generate-button';generatePassword.title='Generate password';generatePassword.setAttribute('aria-label','Generate password');generatePassword.textContent='Generate';passwordWrapper.append(generatePassword);passwordActions.classList.add('hidden');
 
   const copyDetails = document.createElement('button');
-  copyDetails.type = 'button';
+  copyDetails.type = 'submit';
+  copyDetails.dataset.databaseCreateAndCopy = '';
   copyDetails.className = 'button button-primary database-generate-copy';
-  copyDetails.textContent = 'Generate & copy database details';
+  copyDetails.textContent = 'Create database & copy details';
   const copyStatus = document.createElement('p');
   copyStatus.dataset.databaseCopyStatus = '';
   copyStatus.setAttribute('role', 'status');
   body.append(copyDetails, copyStatus);
 
-  let copyRequest = 0;
-  function clearCopyStatus() {
-   copyRequest++;
-   copyStatus.textContent = '';
-  }
-  form.addEventListener('input', clearCopyStatus);
-  form.addEventListener('reset', clearCopyStatus);
-  dialog.addEventListener('close', clearCopyStatus);
-
-  copyDetails.addEventListener('click', async () => {
+  copyDetails.addEventListener('click', () => {
    if (submit.disabled) return;
    for (const generator of identifierGenerators) generator.click();
    generatePassword.click();
-
-   const request = ++copyRequest;
-   const details = [
-    'Host: localhost',
-    `Database: ${form.elements.name.value}`,
-    `Username: ${form.elements.username.value}`,
-    `Password: ${password.value}`
-   ].join('\n');
-   let message = 'Database details copied. Select Create database to finish.';
-   try {
-    await navigator.clipboard.writeText(details);
-   } catch {
-    message = 'Database details generated. Clipboard access is unavailable. Use the copy buttons beside the fields.';
-   }
-   if (dialog.open && request === copyRequest && !submit.disabled) copyStatus.textContent = message;
   });
  }
  const error=document.createElement('p');error.dataset.databaseFormError='';error.setAttribute('role','alert');error.className='feature-note';body.append(error);
