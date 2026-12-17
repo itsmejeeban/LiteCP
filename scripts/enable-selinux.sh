@@ -74,5 +74,6 @@ echo '[4/4] Saving persistent enforcement configuration...'
 sed -i -E 's/^SELINUX=(permissive|enforcing)$/SELINUX=enforcing/' "$config"
 grep -qx 'SELINUX=enforcing' "$config"
 systemctl stop "$guard.timer"
+guard_started=0
 committed=1
 printf 'SELinux is enforcing and configured to remain enforcing after reboot. Previous configuration: %s\n' "$backup"

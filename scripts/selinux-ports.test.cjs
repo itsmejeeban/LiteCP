@@ -26,6 +26,12 @@ test('installer enables SELinux after services are verified and uses guarded acc
  assert.ok(script.indexOf('bash "$script_dir/check-privilege-services.sh"')<script.indexOf("sed -i -E"));
 });
 
+test('successful SELinux enforcement clears the rollback timer before exit cleanup', () => {
+ const script = fs.readFileSync('scripts/enable-selinux.sh', 'utf8').replace(/\r\n/g, '\n');
+ assert.match(script, /^systemctl stop "\$guard\.timer"\nguard_started=0\ncommitted=1$/m);
+ assert.match(script, /if \[\[ "\$guard_started" == 1 \]\]; then systemctl stop "\$guard\.timer"/);
+});
+
 test('PHP 7.3 socket labels are applied before each runtime start',()=>{
  const repair=fs.readFileSync('scripts/repair-php73-selinux.sh','utf8');
  const installer=fs.readFileSync('scripts/install.sh','utf8');
