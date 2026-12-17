@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os/exec"
@@ -112,7 +113,11 @@ func (a *App) interactiveTerminal(w http.ResponseWriter, r *http.Request) {
 		err := verifyTerminalRootPassword(r.Context(), credentials.Password)
 		credentials.Password = ""
 		if err != nil {
-			writeError(w, 403, err.Error())
+			if errors.Is(err, errTerminalRootPasswordRejected) {
+				writeError(w, http.StatusForbidden, err.Error())
+			} else {
+				writeError(w, http.StatusServiceUnavailable, err.Error())
+			}
 			return
 		}
 		interactiveTerminals.Lock()
