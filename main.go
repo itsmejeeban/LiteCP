@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "7.0.9"
+var version = "7.0.10"
 var buildRevision = ""
 
 //go:embed web/*
@@ -489,6 +489,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/databases", only(http.MethodPost, a.withAuth(a.createManagedDatabase)))
 	mux.HandleFunc("/api/databases/sizes", only(http.MethodGet, a.withAuth(a.databaseSizes)))
 	mux.HandleFunc("/api/databases/password", only(http.MethodPut, a.withAuth(a.resetManagedDatabasePassword)))
+	mux.HandleFunc("/api/databases/website", only(http.MethodPut, a.withAuth(a.assignManagedDatabaseWebsite)))
 	mux.HandleFunc("/api/databases/", only(http.MethodDelete, a.withAuth(a.deleteManagedDatabase)))
 	mux.HandleFunc("/api/firewall/apply-litecp", a.withAuth(a.litecpFirewallControl))
 	mux.HandleFunc("/api/backup-destinations/host-key", only(http.MethodPost, a.withAuth(a.backupHostKey)))

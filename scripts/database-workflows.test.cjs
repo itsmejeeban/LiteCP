@@ -140,3 +140,35 @@ test('size refresh requested during an old query runs again for the newly create
   pending[0]({sizes:{old:1}});await first;assert.equal(pending.length,2);
   pending[1]({sizes:{old:1,new:0}});await new Promise(resolve=>setImmediate(resolve));
 });
+
+test('assigning a standalone database refreshes its website and preserves the credentials', async () => {
+  const code = source.slice(source.indexOf('  async function assignDatabaseWebsite('), source.indexOf('  async function createFirewallRule('));
+  const database = {id: 'db', name: 'sample', username: 'sample_user'};
+  const sites = [{id: 'z', domain: 'z.example.test'}, {id: 'a', domain: 'a.example.test'}];
+  const calls = [];
+  const button = {disabled: false};
+  const sandbox = vm.createContext({
+    currentState: {databases: [database], sites}, siteDatabaseSizes: {a: 12},
+    window: {LiteCPDialogs: {select: async (message, choices, selected) => {
+      assert.match(message, /sample/);
+      assert.equal(selected, '');
+      assert.equal(JSON.stringify(choices.map(choice => choice.value)), '["","a","z"]');
+      return 'a';
+    }}},
+    async api(url, options) {
+      calls.push(url);
+      if (url === '/api/state') throw Error('State refresh temporarily unavailable');
+      assert.equal(options.method, 'PUT');
+      assert.equal(JSON.stringify(options.body), '{"id":"db","siteId":"a"}');
+      return {database: {...database, siteId: 'a', domain: 'a.example.test'}};
+    },
+    renderAll: () => calls.push('render'),
+    loadSiteSizes: force => { assert.equal(force, true); calls.push('sizes'); },
+    showToast() {}
+  });
+  await vm.runInContext(code + ';assignDatabaseWebsite', sandbox)(database, button);
+  assert.equal(sandbox.currentState.databases[0].domain, 'a.example.test');
+  assert.equal(sandbox.currentState.databases[0].username, 'sample_user');
+  assert.deepEqual(calls, ['/api/databases/website', '/api/state', 'render', 'sizes']);
+  assert.equal(button.disabled, false);
+});

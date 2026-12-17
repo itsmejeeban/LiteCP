@@ -478,6 +478,60 @@ func (a *App) createManagedDatabase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"database": database, "password": input.Password, "host": "localhost"})
 }
 
+func (a *App) assignManagedDatabaseWebsite(w http.ResponseWriter, r *http.Request) {
+	// Website assignment changes who can manage the database. Require a full panel session.
+	if validExternalAPIGrant(r) || hostingAccountFromRequest(r) != nil || a.requestOperator(r) != nil {
+		writeError(w, http.StatusForbidden, "Only the panel owner can change database assignments.")
+		return
+	}
+	var input struct {
+		ID     string  `json:"id"`
+		SiteID *string `json:"siteId"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(input.ID) == "" || input.SiteID == nil {
+		writeError(w, http.StatusBadRequest, "Choose a database and a website or Standalone.")
+		return
+	}
+	database := a.store.DatabaseByID(strings.TrimSpace(input.ID))
+	if database == nil {
+		writeError(w, http.StatusNotFound, "Database not found.")
+		return
+	}
+	siteID := strings.TrimSpace(*input.SiteID)
+	if siteID != "" && siteID != database.SiteID {
+		site := a.store.SiteByID(siteID)
+		if site == nil {
+			writeError(w, http.StatusNotFound, "Website not found.")
+			return
+		}
+		if a.isDelegatedHostingHostname(site.Domain) {
+			if systemDatabaseName(database.Name) || validateDatabaseObjects(database.Name, database.Username) != nil {
+				writeError(w, http.StatusConflict, "Database is not an isolated managed schema for this website.")
+				return
+			}
+			if err := a.system.verifyHostingDatabaseGrants(r.Context(), *database, false); err != nil {
+				writeError(w, http.StatusConflict, err.Error())
+				return
+			}
+		}
+	}
+	updated, err := a.store.AssignDatabaseWebsite(database.ID, siteID)
+	switch {
+	case errors.Is(err, errMissingManagedDatabase), errors.Is(err, errMissingDatabaseWebsite):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, errDatabaseAssignmentConflict):
+		writeError(w, http.StatusConflict, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "Could not save the database website assignment.")
+	default:
+		writeJSON(w, http.StatusOK, map[string]ManagedDatabase{"database": updated})
+	}
+}
+
 func (a *App) deleteManagedDatabase(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/databases/")
 	database := a.hostingDatabaseByID(r, id)

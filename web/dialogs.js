@@ -57,15 +57,23 @@
     find('[data-dialog-description]').id = `${id}-description`;
     find('[data-dialog-description]').textContent = item.message;
     find('[data-dialog-submit]').textContent = options.confirmText;
-    const field = find('[data-dialog-field]'), control = find('[data-dialog-input]');
+    const field = find('[data-dialog-field]');
+    let control = find('[data-dialog-input]');
     field.hidden = !item.input;
     if (item.input) {
       find('[data-dialog-label]').textContent = options.label;
-      control.type = options.type || "text";
+      if (options.choices) {
+        const select = document.createElement("select");
+        for (const choice of options.choices) select.add(new Option(choice.label, choice.value));
+        control.replaceWith(select);
+        control = select;
+      } else {
+        control.type = options.type || "text";
+        if (options.maxLength) control.maxLength = options.maxLength;
+        if (options.placeholder) control.placeholder = options.placeholder;
+      }
       control.value = options.value ?? "";
       control.required = options.required ?? false;
-      if (options.maxLength) control.maxLength = options.maxLength;
-      if (options.placeholder) control.placeholder = options.placeholder;
       find('[data-dialog-hint]').textContent = options.hint || "";
       find('[data-dialog-hint]').hidden = !options.hint;
       control.addEventListener('input', () => { control.setCustomValidity('');control.removeAttribute('aria-invalid');find('[data-dialog-error]').hidden=true; });
@@ -101,6 +109,7 @@
   }
   window.LiteCPDialogs = {
     confirm: (message, options = {}) => ask(message, options, false),
-    prompt: (message, value = "", options = {}) => ask(message, { value, ...options }, true)
+    prompt: (message, value = "", options = {}) => ask(message, { value, ...options }, true),
+    select: (message, choices, value = "", options = {}) => ask(message, { ...options, choices, value }, true)
   };
 })();

@@ -20,8 +20,12 @@ func TestAPICatalogCoversPanelRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Hosting account credential provisioning is restricted to the administrator panel.
-	excluded := map[string]bool{"/api/hosting-accounts": true, "/api/whmcs/sso": true, "/api/login": true, "/api/logout": true, "/api/v1": true, "/api/v1/request": true, "/api/phpmyadmin/": true}
+	// Panel authentication and owner-only operations must stay outside the external API.
+	excluded := map[string]bool{
+		"/api/databases/website": true, "/api/hosting-accounts": true, "/api/whmcs/sso": true,
+		"/api/panel-repair": true, "/api/system/hostname/postfix": true, "/api/phpmyadmin/": true,
+		"/api/login": true, "/api/logout": true, "/api/v1": true, "/api/v1/request": true,
+	}
 	paths := map[string]bool{}
 	names := map[string]bool{}
 	for _, p := range apiActions {

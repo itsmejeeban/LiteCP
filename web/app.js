@@ -192,6 +192,14 @@
       const item = { id: `db_${Date.now()}`, name: options.body.name, username: options.body.username, createdAt: new Date().toISOString() };
       demoState.databases.push(item); return { database: item, password: options.body.password || "demo-generated-password", host: "localhost" };
     }
+    if (path === "/api/databases/website" && options.method === "PUT") {
+      const database = demoState.databases.find(item => item.id === options.body.id);
+      const website = demoState.sites.find(item => item.id === options.body.siteId);
+      if (!database || options.body.siteId && !website) throw new Error("Database or website not found.");
+      database.siteId = website?.id || "";
+      database.domain = website?.domain || "";
+      return { database };
+    }
     if (path.startsWith("/api/databases/") && options.method === "DELETE") { demoState.databases = demoState.databases.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
     if (path === "/api/backup-destinations" && options.method === "POST") { const item = { id: `remote_${Date.now()}`, ...options.body, hasPassword: true, createdAt: new Date().toISOString() }; delete item.password; demoState.backupDestinations.push(item); return item; }
     if (path.startsWith("/api/backup-destinations/") && options.method === "DELETE") { demoState.backupDestinations = demoState.backupDestinations.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
@@ -575,6 +583,7 @@
   let siteSizes = {};
   let siteDatabaseSizes = {};
   let siteSizesLoading = false;
+  let siteSizesRefreshPending = false;
   let siteBandwidth = null;
   let siteBandwidthLoading = false;
 
@@ -603,7 +612,11 @@
   }
 
   async function loadSiteSizes(force = false) {
-    if (siteSizesLoading || (!force && Object.keys(siteSizes).length)) return;
+    if (siteSizesLoading) {
+      if (force) siteSizesRefreshPending = true;
+      return;
+    }
+    if (!force && Object.keys(siteSizes).length) return;
     siteSizesLoading = true;
     try {
       const result = await api("/api/sites/sizes");
@@ -614,6 +627,10 @@
       if (error.status !== 401) showToast("Website sizes unavailable", error.message, "error");
     } finally {
       siteSizesLoading = false;
+      if (siteSizesRefreshPending) {
+        siteSizesRefreshPending = false;
+        loadSiteSizes(true);
+      }
     }
   }
 
@@ -790,6 +807,12 @@
       if (databaseSizesRefreshPending) { databaseSizesRefreshPending = false; loadDatabaseSizes(); }
     }
   }
+  function renderDatabaseWebsite(database) {
+    const label = escapeHTML(database.domain || "Standalone");
+    if (currentState.accessRole || (!currentState.sites?.length && !database.siteId)) return label;
+    return `<span class="database-value">${label}<button type="button" class="database-copy" data-database-action="assign" data-id="${escapeHTML(database.id)}" aria-label="Assign website for ${escapeHTML(database.name)}" title="Assign website">${icons.edit}</button></span>`;
+  }
+
   function renderDatabases() {
     if (!currentState) return;
     const hosting = currentState.accessRole === "hosting";
@@ -801,7 +824,7 @@
       (!databaseSiteID || item.siteId === databaseSiteID) &&
       (item.name.toLowerCase().includes(query) || (item.domain || "Standalone").toLowerCase().includes(query))
     );
-    $("#databasesTable").innerHTML = databases.length ? `<table class="data-table"><thead><tr><th>DATABASE</th><th>USERNAME</th><th>WEBSITE</th><th>DATABASE SIZE</th><th>AUTH</th><th>CREATED</th><th></th></tr></thead><tbody>${databases.map(database => `<tr><td><span class="database-value">${hosting ? `<strong>${escapeHTML(database.name)}</strong>` : `<button class="database-link" data-database-action="open" data-id="${escapeHTML(database.id)}" title="Open ${escapeHTML(database.name)} in phpMyAdmin">${escapeHTML(database.name)}</button>`}<button class="database-copy" data-database-action="copy-name" data-id="${escapeHTML(database.id)}" aria-label="Copy database name ${escapeHTML(database.name)}" title="Copy database name">${icons.copy}</button></span></td><td><span class="database-value"><code>${escapeHTML(database.username)}</code><button class="database-copy" data-database-action="copy-user" data-id="${escapeHTML(database.id)}" aria-label="Copy username ${escapeHTML(database.username)}" title="Copy username">${icons.copy}</button></span></td><td>${escapeHTML(database.domain || "Standalone")}</td><td title="Database data and indexes">${Object.prototype.hasOwnProperty.call(databaseSizes, database.id) ? formatBytes(databaseSizes[database.id]) : databaseSizesLoading ? "Calculating…" : "Unavailable"}</td><td>${database.legacyAuth ? '<span class="badge">Legacy PHP</span>' : '<span class="badge success">Modern</span>'}</td><td>${formatDate(database.createdAt)}</td><td><span class="row-actions"><button class="text-action" data-database-action="password" data-id="${escapeHTML(database.id)}" title="Reset password">Password</button><button class="danger" data-database-action="delete" data-id="${escapeHTML(database.id)}" title="Delete database" aria-label="Delete database ${escapeHTML(database.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><p>${query ? "No databases match your search." : "No managed databases yet."}</p></div>`;
+    $("#databasesTable").innerHTML = databases.length ? `<table class="data-table"><thead><tr><th>DATABASE</th><th>USERNAME</th><th>WEBSITE</th><th>DATABASE SIZE</th><th>AUTH</th><th>CREATED</th><th></th></tr></thead><tbody>${databases.map(database => `<tr><td><span class="database-value">${hosting ? `<strong>${escapeHTML(database.name)}</strong>` : `<button class="database-link" data-database-action="open" data-id="${escapeHTML(database.id)}" title="Open ${escapeHTML(database.name)} in phpMyAdmin">${escapeHTML(database.name)}</button>`}<button class="database-copy" data-database-action="copy-name" data-id="${escapeHTML(database.id)}" aria-label="Copy database name ${escapeHTML(database.name)}" title="Copy database name">${icons.copy}</button></span></td><td><span class="database-value"><code>${escapeHTML(database.username)}</code><button class="database-copy" data-database-action="copy-user" data-id="${escapeHTML(database.id)}" aria-label="Copy username ${escapeHTML(database.username)}" title="Copy username">${icons.copy}</button></span></td><td>${renderDatabaseWebsite(database)}</td><td title="Database data and indexes">${Object.prototype.hasOwnProperty.call(databaseSizes, database.id) ? formatBytes(databaseSizes[database.id]) : databaseSizesLoading ? "Calculating…" : "Unavailable"}</td><td>${database.legacyAuth ? '<span class="badge">Legacy PHP</span>' : '<span class="badge success">Modern</span>'}</td><td>${formatDate(database.createdAt)}</td><td><span class="row-actions"><button class="text-action" data-database-action="password" data-id="${escapeHTML(database.id)}" title="Reset password">Password</button><button class="danger" data-database-action="delete" data-id="${escapeHTML(database.id)}" title="Delete database" aria-label="Delete database ${escapeHTML(database.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><p>${query ? "No databases match your search." : "No managed databases yet."}</p></div>`;
   }
 
   function renderFirewall() {
@@ -1562,6 +1585,10 @@
     const button = event.target.closest("[data-database-action]"); if (!button) return;
     const database = (currentState.databases || []).find(item => item.id === button.dataset.id); if (!database) return;
     try {
+      if (button.dataset.databaseAction === "assign") {
+        await assignDatabaseWebsite(database, button);
+        return;
+      }
       if (button.dataset.databaseAction === "copy-name" || button.dataset.databaseAction === "copy-user") {
         await navigator.clipboard.writeText(button.dataset.databaseAction === "copy-name" ? database.name : database.username);
         showToast("Copied", button.dataset.databaseAction === "copy-name" ? "Database name copied." : "Database username copied.");
@@ -1591,6 +1618,37 @@
       }
       currentState = await api("/api/state"); renderAll();
     } catch (error) { handleError(error); }
+  }
+
+  async function assignDatabaseWebsite(database, button) {
+    if (currentState.accessRole || button.disabled) return;
+    const currentWebsite = database.siteId || "";
+    const choices = [{ value: "", label: "Standalone" }];
+    const websites = [...(currentState.sites || [])].sort((a, b) => a.domain.localeCompare(b.domain));
+    for (const website of websites) choices.push({ value: website.id, label: website.domain });
+    const selected = choices.some(choice => choice.value === currentWebsite) ? currentWebsite : "";
+    const siteId = await window.LiteCPDialogs.select(
+      `Choose which website manages and backs up ${database.name}.`,
+      choices, selected, { title: "Assign database", label: "Website", confirmText: "Save assignment" }
+    );
+    if (siteId === null || siteId === currentWebsite) return;
+
+    button.disabled = true;
+    try {
+      const result = await api("/api/databases/website", { method: "PUT", body: { id: database.id, siteId } });
+      currentState.databases = currentState.databases.map(item => item.id === database.id ? result.database : item);
+      try {
+        currentState = await api("/api/state");
+      } catch (error) {
+        showToast("Database list refresh failed", error.message, "error");
+      }
+      siteDatabaseSizes = {};
+      renderAll();
+      loadSiteSizes(true);
+      showToast("Database assignment saved", result.database.domain ? `Assigned to ${result.database.domain}.` : "The database is now standalone.");
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function createFirewallRule(event) {

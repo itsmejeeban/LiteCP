@@ -28,6 +28,7 @@
   "/api/databases/password",
   "/api/databases/phpmyadmin",
   "/api/databases/sizes",
+  "/api/databases/website",
   "/api/developer-mode",
   "/api/environment-inventory",
   "/api/files",

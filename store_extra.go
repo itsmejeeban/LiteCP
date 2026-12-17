@@ -2,7 +2,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
+)
+
+var (
+	errMissingManagedDatabase     = errors.New("database not found")
+	errMissingDatabaseWebsite     = errors.New("website not found")
+	errDatabaseAssignmentConflict = errors.New("database assignment conflicts with website or database ownership")
 )
 
 func (s *Store) AddDatabase(database ManagedDatabase) error {
@@ -43,6 +50,68 @@ func (s *Store) DatabaseBySiteID(siteID string) *ManagedDatabase {
 		}
 	}
 	return nil
+}
+
+func (s *Store) AssignDatabaseWebsite(id, siteID string) (ManagedDatabase, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	databaseIndex := -1
+	for i, database := range s.cfg.Databases {
+		if database.ID == id {
+			databaseIndex = i
+			break
+		}
+	}
+	if databaseIndex < 0 {
+		return ManagedDatabase{}, errMissingManagedDatabase
+	}
+	var destination Site
+	if siteID != "" {
+		for _, site := range s.cfg.Sites {
+			if site.ID == siteID {
+				destination = site
+				break
+			}
+		}
+		if destination.ID == "" {
+			return ManagedDatabase{}, errMissingDatabaseWebsite
+		}
+	}
+
+	previous := s.cfg.Databases[databaseIndex]
+	updated := previous
+	updated.SiteID, updated.Domain = destination.ID, destination.Domain
+	if updated == previous {
+		return updated, nil
+	}
+
+	sites := append([]Site(nil), s.cfg.Sites...)
+	for i := range sites {
+		// A moved primary database must leave the old site's backup and restore metadata too.
+		if previous.SiteID != siteID && previous.SiteID != "" && sites[i].ID == previous.SiteID && sites[i].Database == previous.Name {
+			sites[i].Database, sites[i].DBUser = "", ""
+			break
+		}
+	}
+	databases := append([]ManagedDatabase(nil), s.cfg.Databases...)
+	databases[databaseIndex] = updated
+	if err := verifyHostingDatabaseRecord(destination, updated, sites, databases); err != nil {
+		return ManagedDatabase{}, fmt.Errorf("%w: %v", errDatabaseAssignmentConflict, err)
+	}
+
+	originalSites, originalDatabases, originalActivities := s.cfg.Sites, s.cfg.Databases, s.cfg.Activities
+	s.cfg.Sites, s.cfg.Databases = sites, databases
+	detail := updated.Name + " is now standalone"
+	if updated.SiteID != "" {
+		detail = updated.Name + " assigned to " + updated.Domain
+	}
+	s.appendActivityLocked("Database website updated", detail, "success")
+	if err := s.saveLocked(); err != nil {
+		s.cfg.Sites, s.cfg.Databases, s.cfg.Activities = originalSites, originalDatabases, originalActivities
+		return ManagedDatabase{}, err
+	}
+	return updated, nil
 }
 
 func (s *Store) UpdateDatabase(id string, update func(*ManagedDatabase)) error {
