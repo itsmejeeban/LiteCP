@@ -25,3 +25,31 @@ test('installer enables SELinux after services are verified and uses guarded acc
  assert.ok(script.indexOf('bash "$script_dir/check-privilege-services.sh"')>script.indexOf('setenforce 1'));
  assert.ok(script.indexOf('bash "$script_dir/check-privilege-services.sh"')<script.indexOf("sed -i -E"));
 });
+
+test('PHP 7.3 socket labels are applied before each runtime start',()=>{
+ const repair=fs.readFileSync('scripts/repair-php73-selinux.sh','utf8');
+ const installer=fs.readFileSync('scripts/install.sh','utf8');
+ const labelSetup=installer.indexOf('bash "${SOURCE_DIR}/scripts/repair-php73-selinux.sh"');
+ assert.match(repair,/runtime_pattern='\/run\/litecp-php73\(\/\.\*\)\?'/);
+ assert.match(repair,/semanage fcontext -a -t httpd_var_run_t "\$runtime_pattern"/);
+ assert.match(repair,/ExecStartPre=\+\/usr\/sbin\/restorecon -R \/run\/litecp-php73/);
+ assert.match(repair,/allow httpd_t container_runtime_t:unix_stream_socket connectto;/);
+ assert.ok(labelSetup>=0&&labelSetup<installer.indexOf('systemctl enable --now nginx'));
+});
+
+test('installer verifies an actual Nginx to PHP 7.3 response while enforcing',()=>{
+ const installer=fs.readFileSync('scripts/install.sh','utf8');
+ const enable=fs.readFileSync('scripts/enable-selinux.sh','utf8');
+ const repair=fs.readFileSync('scripts/repair-php73-selinux.sh','utf8');
+ const check='bash "$script_dir/repair-php73-selinux.sh" --check';
+ assert.match(installer,/SELinux is already enforcing[^\n]*\n[\s\S]*?bash "\$\{SCRIPT_DIR\}\/repair-php73-selinux\.sh" --check/);
+ assert.ok(enable.indexOf(check)>enable.indexOf('setenforce 1'));
+ assert.ok(enable.indexOf(check)<enable.indexOf('Saving persistent enforcement configuration'));
+ assert.match(repair,/include \/run\/litecp-php73\/nginx-check\.\*\/server\.conf;/);
+ assert.match(repair,/config="\$probe\/server\.conf"/);
+ assert.match(repair,/listen unix:\$probe\/http\.sock;/);
+ assert.match(repair,/fastcgi_pass unix:\$runtime\/health\.sock;/);
+ assert.match(repair,/add_header X-LiteCP-FastCGI \\\$upstream_status always;/);
+ assert.match(repair,/grep -qi '\^X-LiteCP-FastCGI: 404/);
+ assert.match(repair,/trap cleanup_probe EXIT/);
+});

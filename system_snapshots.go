@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 )
 
 const snapshotRoot = "/var/backups/litecp/system-snapshots"
+
+var errSnapshotNotRegular = errors.New("select a regular snapshot ZIP")
 
 func snapshotPath(name string) (string, error) {
 	if name == "" || filepath.Base(name) != name || !strings.HasSuffix(name, ".zip") || strings.ContainsAny(name, "\\\x00\r\n") {
@@ -120,10 +123,79 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 		}
 		a.store.AddActivity("System snapshot requested", name, "info")
 		writeJSON(w, 202, map[string]string{"name": name, "message": "Snapshot started. Hosted services pause briefly while data is captured."})
+	case http.MethodDelete:
+		a.deleteLocalSystemSnapshot(w, r)
 	default:
-		writeError(w, 405, "Use GET or POST.")
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		writeError(w, 405, "Use GET, POST, or DELETE.")
 	}
 }
+
+func (a *App) deleteLocalSystemSnapshot(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Name    string `json:"name"`
+		Confirm bool   `json:"confirm"`
+	}
+	if decodeJSONWithLimit(r, &input, 4096) != nil || !input.Confirm {
+		writeError(w, 400, "Confirm deletion of one local snapshot.")
+		return
+	}
+	path, err := snapshotPath(input.Name)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	snapshotSettingsMu.Lock()
+	defer snapshotSettingsMu.Unlock()
+	cfg, err := a.readSnapshotSettings()
+	if err != nil {
+		writeError(w, 500, "Cannot check snapshot upload status.")
+		return
+	}
+	if cfg.Pending == input.Name {
+		writeError(w, 409, "Wait for this snapshot's remote upload to finish before deleting it.")
+		return
+	}
+	active, err := snapshotJobActive(r.Context())
+	if err != nil {
+		writeError(w, 503, "Cannot check whether a snapshot operation is running.")
+		return
+	}
+	if active {
+		writeError(w, 409, "Wait for the current snapshot creation or restore to finish before deleting snapshots.")
+		return
+	}
+	switch err := removeLocalSnapshotFile(path); {
+	case errors.Is(err, os.ErrNotExist):
+		writeError(w, 404, "Local snapshot not found.")
+	case errors.Is(err, errSnapshotNotRegular):
+		writeError(w, 400, "Select a regular snapshot ZIP.")
+	case err != nil:
+		writeError(w, 500, "Cannot delete the local snapshot.")
+	default:
+		_ = a.store.AddActivity("Local system snapshot deleted", input.Name, "warning")
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func removeLocalSnapshotFile(path string) error {
+	root, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if !root.IsDir() {
+		return errSnapshotNotRegular
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errSnapshotNotRegular
+	}
+	return os.Remove(path)
+}
+
 func (a *App) uploadSystemSnapshot(w http.ResponseWriter, r *http.Request) {
 	if a.system.demo {
 		writeError(w, 400, "Server required.")
@@ -144,15 +216,21 @@ func (a *App) uploadSystemSnapshot(w http.ResponseWriter, r *http.Request) {
 	id, _ := randomToken(12)
 	name := "uploaded-" + safeSiteID(id) + ".zip"
 	path, _ := snapshotPath(name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	// Publish only completed uploads so snapshot actions cannot see a partial ZIP.
+	f, err := os.CreateTemp(snapshotRoot, "upload-*.part")
 	if err != nil {
 		writeError(w, 500, "Cannot store upload.")
 		return
 	}
+	defer os.Remove(f.Name())
 	_, err = io.Copy(f, part)
 	closeErr := f.Close()
 	if err != nil || closeErr != nil {
 		writeError(w, 500, "Upload incomplete.")
+		return
+	}
+	if err := os.Link(f.Name(), path); err != nil {
+		writeError(w, 500, "Cannot save the uploaded snapshot.")
 		return
 	}
 	writeJSON(w, 201, map[string]string{"name": name})
@@ -203,6 +281,17 @@ func (a *App) restoreSystemSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	snapshotSettingsMu.Lock()
+	defer snapshotSettingsMu.Unlock()
+	cfg, settingsErr = a.readSnapshotSettings()
+	if settingsErr != nil || cfg.Pending != "" {
+		writeError(w, 409, "Wait for the snapshot upload before restoring")
+		return
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		writeError(w, 404, "Local snapshot not found.")
+		return
+	}
 	err = a.startSnapshotJob(r.Context(), "restore", path, "RESTORE ENTIRE LITECP")
 	if err != nil {
 		writeError(w, 502, "Cannot start snapshot restore: "+err.Error())
@@ -211,14 +300,34 @@ func (a *App) restoreSystemSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]string{"message": "Restore scheduled. The panel will disconnect. Sign in with the snapshot administrator credentials after completion."})
 }
 
+func snapshotJobActive(ctx context.Context) (bool, error) {
+	for _, unit := range []string{"litecp-system-snapshot.service", "litecp-system-snapshot.timer"} {
+		state, err := runCommand(ctx, 5*time.Second, "systemctl", "is-active", unit)
+		if err == nil {
+			return true, nil
+		}
+		switch strings.TrimSpace(state) {
+		case "inactive", "failed", "unknown":
+			continue
+		case "activating", "deactivating", "reloading", "refreshing", "maintenance":
+			return true, nil
+		default:
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 func (a *App) startSnapshotJob(ctx context.Context, action, path, confirmation string) error {
 	if err := os.MkdirAll(snapshotRoot, 0700); err != nil {
 		return err
 	}
-	for _, unit := range []string{"litecp-system-snapshot.service", "litecp-system-snapshot.timer"} {
-		if _, err := runCommand(ctx, 5*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
-			return fmt.Errorf("A snapshot operation is already running")
-		}
+	active, err := snapshotJobActive(ctx)
+	if err != nil {
+		return fmt.Errorf("Cannot check whether a snapshot operation is running: %w", err)
+	}
+	if active {
+		return fmt.Errorf("A snapshot operation is already running")
 	}
 	if _, err := os.Lstat(path); err == nil && action == "create" {
 		return fmt.Errorf("Snapshot filename already exists; try again")
@@ -233,7 +342,7 @@ func (a *App) startSnapshotJob(ctx context.Context, action, path, confirmation s
 	if err := writeAtomic(filepath.Join(snapshotRoot, "status.json"), []byte(`{"state":"queued"}`), 0600); err != nil {
 		return err
 	}
-	_, err := runCommand(ctx, 10*time.Second, "systemd-run", args...)
+	_, err = runCommand(ctx, 10*time.Second, "systemd-run", args...)
 	if err != nil {
 		return fmt.Errorf("Another snapshot operation may already be running; wait for it to finish.")
 	}

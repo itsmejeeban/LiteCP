@@ -67,6 +67,9 @@ else
   curl --fail --silent --show-error --max-time 15 --noproxy '*' "http://$bind/api/version" >/dev/null || { echo 'Local panel health check failed.' >&2; exit 1; }
 fi
 for unit in "${active[@]}"; do systemctl is-active --quiet "$unit" || { echo "Previously active service $unit failed verification." >&2; exit 1; }; done
+if systemctl is-active --quiet litecp-php73-fpm.service; then
+  bash "$script_dir/repair-php73-selinux.sh" --check
+fi
 echo '[4/4] Saving persistent enforcement configuration...'
 sed -i -E 's/^SELINUX=(permissive|enforcing)$/SELINUX=enforcing/' "$config"
 grep -qx 'SELINUX=enforcing' "$config"

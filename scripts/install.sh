@@ -1,15 +1,41 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="7.0.5"
+LITECP_VERSION="7.0.6"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
-info() { printf '\033[1;36m[INFO]\033[0m %s\n' "$*"; }
-success() { printf '\033[1;32m[OK]\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+# Record installer events without capturing command output or arguments that can contain credentials.
+install_log=
+install_stage='Checking installation prerequisites'
+record_install_event() {
+  [[ -n "$install_log" ]] || return 0
+  if ! printf '[%s] %(%Y-%m-%d %H:%M:%S %z)T %s\n' "$1" -1 "$2" >> "$install_log"; then
+    printf 'Warning: Cannot write the LiteCP installation log.\n' >&2
+    install_log=
+  fi
+}
+info() { install_stage="$*"; record_install_event INFO "$*"; printf '\033[1;36m[INFO]\033[0m %s\n' "$*"; }
+success() { record_install_event OK "$*"; printf '\033[1;32m[OK]\033[0m %s\n' "$*"; }
+warn() { record_install_event WARN "$*"; printf 'Warning: %s\n' "$*" >&2; }
+install_error() { record_install_event ERROR "$*"; printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; }
+fail() { install_error "$*"; exit 1; }
+unexpected_install_error() {
+  if (( BASH_SUBSHELL == 0 )); then
+    install_error "$install_stage failed (install.sh line $2, exit status $1). See the installer console for command output."
+  fi
+}
 
 [[ "$(id -u)" -eq 0 ]] || fail "Run this installer as root."
+log_path=/var/log/litecp-install.log
+if [[ ! -L "$log_path" && ( ! -e "$log_path" || -f "$log_path" ) ]] &&
+   (umask 077; : >> "$log_path") && chmod 0600 "$log_path"; then
+  install_log="$log_path"
+else
+  warn "Cannot open the LiteCP installation log."
+fi
+trap 'unexpected_install_error "$?" "$LINENO"' ERR
+info "Starting LiteCP ${LITECP_VERSION} installation"
 [[ -r /etc/os-release ]] || fail "Cannot identify this Linux distribution."
 # shellcheck disable=SC1091
 source /etc/os-release
@@ -247,7 +273,7 @@ install -m 0700 "${SCRIPT_DIR}/prepare-storage-trim.sh" /usr/local/lib/litecp/pr
 if [[ "$FRESH_INSTALL" == 1 ]]; then
   info "Configuring automatic unused-block reclamation for server storage"
   if ! bash /usr/local/lib/litecp/prepare-storage-trim.sh --prepare-fresh; then
-    info "WARNING: Automatic root trimming was not verified. Review the storage warnings above before creating cloud snapshots. Installation will continue."
+    warn "Automatic root trimming was not verified. Review the storage warnings above before creating cloud snapshots. Installation will continue."
   fi
 else
   info "Existing installation preserved; automatic storage trim settings were not changed."
@@ -341,6 +367,7 @@ systemctl enable --now litecp-resolvers.timer
 
 ADMIN_USERNAME="${LITECP_ADMIN_USERNAME:-admin}"
 if [[ ! -f /var/lib/litecp/config.json ]]; then
+  info "Initializing the LiteCP administrator"
   # Generate for every fresh installation, even if an old provisioning password
   # remains in the caller's environment. Never reset an existing administrator.
   set +x # Never expose generated credentials through shell tracing.
@@ -622,12 +649,13 @@ EOF
 fail2ban-client -t
 systemctl enable --now fail2ban
 
+info "Installing phpMyAdmin"
 bash "${SCRIPT_DIR}/install-phpmyadmin.sh"
 if [[ "${PANEL_BIND}" != "${PREVIOUS_PANEL_BIND}" && -f /opt/litecp/webmail/plugins/litecp_signon/litecp_signon.php ]]; then
   bash "${SCRIPT_DIR}/repair-webmail-runtime.sh"
 fi
 
-printf '\nInstalling encrypted website FTP (FTPS)...\n'
+info "Installing encrypted website FTP (FTPS)"
 bash "${SCRIPT_DIR}/install-ftp.sh"
 systemctl is-active --quiet litecp-ftps || fail "FTPS did not start; inspect journalctl -u litecp-ftps."
 
@@ -652,14 +680,17 @@ bash "${SCRIPT_DIR}/check-privilege-services.sh" "${LITECP_VERSION}"
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
   if [[ "$(getenforce)" == Enforcing ]] && grep -qx 'SELINUX=enforcing' /etc/selinux/config; then
     info "SELinux is already enforcing and configured to remain enforcing after reboot."
+    if [[ "${NEEDS_PHP73_CONTAINER}" == 1 ]]; then
+      bash "${SCRIPT_DIR}/repair-php73-selinux.sh" --check || fail "Could not verify the Nginx connection to PHP 7.3 FPM under SELinux enforcement."
+    fi
   else
     info "Enabling SELinux enforcement with rollback protection..."
     if ! bash "${SCRIPT_DIR}/enable-selinux.sh" "${LITECP_VERSION}" "${PHP_UNITS[@]}"; then
-      printf 'Warning: SELinux enforcement could not be verified. Review the output above before retrying from the Security Dashboard.\n' >&2
+      install_error "SELinux enforcement could not be verified. Review the installer console before retrying from the Security Dashboard."
     fi
   fi
 elif [[ "${OS_ID}" == "almalinux" ]]; then
-  printf 'Warning: SELinux is inactive. Enable it at the OS level and relabel the filesystem before switching to enforcing mode.\n' >&2
+  warn "SELinux is inactive. Enable it at the OS level and relabel the filesystem before switching to enforcing mode."
 fi
 success "LiteCP - By Hostingtom is installed."
 printf 'SSH port: %s (allow this TCP port in any external cloud firewall).\n' "${SSH_PROTECTION_PORTS:-22}"

@@ -4,6 +4,9 @@
 .backup-tab-panel .compact-form-card {margin:0;}
 .snapshot-row {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid #303030;}
 .snapshot-row strong {overflow-wrap:anywhere;flex:1;min-width:160px;}
+.snapshot-progress {margin:14px 0;}
+.snapshot-progress progress:not([hidden]) {display:block;width:100%;max-width:480px;height:12px;accent-color:var(--teal);}
+.snapshot-progress p {margin:6px 0 0;color:var(--muted);}
 [data-backup-panel="system-snapshot"] {max-width:1000px;}
 
 .backup-tab-panel[data-backup-panel="restore"] {width:100%;min-width:0;}

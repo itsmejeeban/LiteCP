@@ -292,6 +292,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; strok
 .log-toolbar select { width: 210px; height: 34px; border: 1px solid var(--line); border-radius: 7px; padding: 0 9px; color: var(--ink); background: white; outline: none; font-size: 10px; }
 .log-live { font-size: 8px; color: #829597; display: flex; align-items: center; gap: 8px; }
 .log-viewer { min-height: 490px; max-height: 62vh; overflow: auto; margin: 0; padding: 20px; background: #0c2e34; color: #c7dddc; font: 10px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace; white-space: pre-wrap; }
+.log-viewer .installation-log-error { color: #ff9b9b; }
 .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .settings-card { overflow: hidden; }
 .settings-body { padding: 20px; }

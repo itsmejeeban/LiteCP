@@ -944,6 +944,12 @@ func (s *System) RemoveBackupFile(path string) error {
 func (s *System) Logs(ctx context.Context, target string) ([]string, error) {
 	if s.demo {
 		now := time.Now().Format("2006/01/02 15:04:05")
+		if target == "installation" {
+			return []string{
+				"[INFO] " + now + " Preview installation started",
+				"[ERROR] " + now + " Preview PHP-FPM readiness check failed",
+			}, nil
+		}
 		return []string{
 			now + " [notice] LiteCP preview log stream connected",
 			now + " [info] PHP-FPM pool www is healthy (2 idle workers)",
@@ -953,6 +959,19 @@ func (s *System) Logs(ctx context.Context, target string) ([]string, error) {
 	}
 	var command []string
 	switch target {
+	case "installation":
+		const path = "/var/log/litecp-install.log"
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return []string{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("installation log is not a regular file")
+		}
+		command = []string{"tail", "-n", "100", path}
 	case "nginx-access":
 		command = []string{"tail", "-n", "100", "/var/log/nginx/access.log"}
 	case "nginx-error", "":

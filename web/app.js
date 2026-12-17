@@ -145,6 +145,10 @@
       const start = (page - 1) * perPage;
       return { items: structuredClone(demoState.activities.slice(start, start + perPage)), total: demoState.activities.length, page, perPage };
     }
+    if (path === "/api/logs?target=installation") return { target: "installation", lines: [
+      "[INFO] 2026/09/01 10:17:48 Preview installation started",
+      "[ERROR] 2026/09/01 10:18:02 Preview PHP-FPM readiness check failed"
+    ] };
     if (path.startsWith("/api/logs")) return { target: "demo", lines: [
       "2026/09/01 10:18:02 [notice] LiteCP preview log stream connected",
       "2026/09/01 10:17:55 [info] PHP-FPM pool www is healthy (2 idle workers)",
@@ -1644,7 +1648,23 @@
       if (request !== logRequest) return;
       displayedLogs = {target, text: result.lines.join("\n")};
       $("#copyLogs").disabled = $("#downloadLogs").disabled = !result.lines.length;
-      viewer.textContent = result.lines.length ? result.lines.join("\n") : "No recent entries for this source.";
+      if (target === "installation" && result.lines.length) {
+        viewer.textContent = "";
+        result.lines.forEach((line, index) => {
+          if (index > 0) viewer.append("\n");
+          if (line.startsWith("[ERROR] ")) {
+            const entry = document.createElement("span");
+            entry.className = "installation-log-error";
+            entry.textContent = line;
+            viewer.append(entry);
+          } else {
+            viewer.append(line);
+          }
+        });
+      } else {
+        const emptyMessage = target === "installation" ? "No installation log has been recorded on this server." : "No recent entries for this source.";
+        viewer.textContent = displayedLogs.text || emptyMessage;
+      }
       status.textContent = `Up to 100 entries · Updated ${new Date().toLocaleTimeString()} · Refreshes every 30 seconds`;
     } catch (error) {
       if (request !== logRequest) return;

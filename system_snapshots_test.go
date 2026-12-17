@@ -1,7 +1,11 @@
 package main
 
 import (
+	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +18,77 @@ func TestSystemSnapshotsRequireAuthentication(t *testing.T) {
 			t.Fatalf("%s got %d", path, w.Code)
 		}
 	}
+	w := httptest.NewRecorder()
+	a.routes().ServeHTTP(w, httptest.NewRequest("DELETE", "/api/system-snapshots", nil))
+	if w.Code != 401 {
+		t.Fatalf("snapshot deletion without a session returned %d", w.Code)
+	}
+}
+
+func TestSnapshotDeletionRequiresConfirmationAndSafeName(t *testing.T) {
+	for _, body := range []string{`{"name":"snapshot.zip"}`, `{"name":"../snapshot.zip","confirm":true}`} {
+		w := httptest.NewRecorder()
+		(&App{}).deleteLocalSystemSnapshot(w, httptest.NewRequest("DELETE", "/api/system-snapshots", strings.NewReader(body)))
+		if w.Code != 400 {
+			t.Fatalf("invalid request returned %d: %s", w.Code, body)
+		}
+	}
+}
+
+func TestSnapshotDeletionRejectsPendingUpload(t *testing.T) {
+	a := &App{system: &System{dataDir: t.TempDir()}}
+	if err := a.writeSnapshotSettings(snapshotSettings{Pending: "snapshot.zip"}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	a.deleteLocalSystemSnapshot(w, httptest.NewRequest("DELETE", "/api/system-snapshots", strings.NewReader(`{"name":"snapshot.zip","confirm":true}`)))
+	if w.Code != 409 {
+		t.Fatalf("pending upload returned %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRemoveLocalSnapshotFileOnlyRemovesRegularFile(t *testing.T) {
+	root := t.TempDir()
+	chosen := filepath.Join(root, "chosen.zip")
+	keep := filepath.Join(root, "keep.zip")
+	for _, path := range []string{chosen, keep} {
+		if err := os.WriteFile(path, []byte("snapshot fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeLocalSnapshotFile(chosen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(chosen); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("selected snapshot still exists: %v", err)
+	}
+	if err := removeLocalSnapshotFile(chosen); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing snapshot returned %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal(err)
+	}
+
+	directory := filepath.Join(root, "directory.zip")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeLocalSnapshotFile(directory); !errors.Is(err, errSnapshotNotRegular) {
+		t.Fatalf("snapshot directory returned %v", err)
+	}
+
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(root, "link.zip")
+		if err := os.Symlink(keep, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if err := removeLocalSnapshotFile(link); !errors.Is(err, errSnapshotNotRegular) {
+			t.Fatalf("snapshot symlink returned %v", err)
+		}
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 func TestSnapshotPathsCannotEscape(t *testing.T) {
 	for _, name := range []string{"../x.zip", "/etc/secret.zip", "x\\y.zip", "", "x.tar", "x.zip\n"} {
