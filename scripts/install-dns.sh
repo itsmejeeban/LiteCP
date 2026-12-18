@@ -114,8 +114,14 @@ ReadWritePaths=-/etc/litecp/dns
 EOF
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
   command -v semanage >/dev/null || { echo 'Install policycoreutils-python-utils for SELinux DNS labels.' >&2; exit 1; }
+  # Register the rule at the policy's lookup path. named and restorecon
+  # still use the real runtime directory created by systemd under /run.
+  runtime_prefix=$(LC_ALL=C semanage fcontext -l |
+    awk 'NF == 3 && $1 == "/run" && $2 == "=" { target = $3 } END { print target == "/var/run" ? "/var/run" : "/run" }')
+  dns_runtime_spec="$runtime_prefix/litecp-dns(/.*)?"
   semanage fcontext -a -t named_conf_t '/etc/litecp/dns(/.*)?' 2>/dev/null || semanage fcontext -m -t named_conf_t '/etc/litecp/dns(/.*)?'
-  semanage fcontext -a -t named_var_run_t '/run/litecp-dns(/.*)?' 2>/dev/null || semanage fcontext -m -t named_var_run_t '/run/litecp-dns(/.*)?'
+  semanage fcontext -a -t named_var_run_t "$dns_runtime_spec" 2>/dev/null ||
+    semanage fcontext -m -t named_var_run_t "$dns_runtime_spec"
   restorecon -R /etc/litecp/dns
 fi
 if [[ -f /etc/apparmor.d/usr.sbin.named ]]; then
