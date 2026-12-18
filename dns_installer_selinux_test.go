@@ -27,6 +27,11 @@ func TestDNSInstallerUsesSELinuxPolicyRuntimePath(t *testing.T) {
 	if !found {
 		t.Fatal("DNS installer SELinux block end not found")
 	}
+	const helper = `source "$(dirname -- "${BASH_SOURCE[0]}")/selinux-runtime.sh"`
+	if !strings.Contains(block, helper) {
+		t.Fatal("DNS installer must source the SELinux runtime helper")
+	}
+	block = strings.Replace(block, helper, strings.ReplaceAll(selinuxRuntimeScript, "\r\n", "\n"), 1)
 	fixture := `
 set -euo pipefail
 mode=$1
@@ -56,8 +61,9 @@ restorecon() { printf 'restorecon %s\n' "$*"; }
 		{"legacy", config + "-a named_var_run_t /var/run/litecp-dns(/.*)?" + relabel, 0},
 		{"existing", config + "-a named_var_run_t /var/run/litecp-dns(/.*)?\n-m named_var_run_t /var/run/litecp-dns(/.*)?" + relabel, 0},
 		{"current", config + "-a named_var_run_t /run/litecp-dns(/.*)?" + relabel, 0},
+		{"no-equivalence", config + "-a named_var_run_t /run/litecp-dns(/.*)?" + relabel, 0},
 		{"disabled", "", 0},
-		{"list-failed", "", 1},
+		{"list-failed", "Could not read SELinux file context equivalences.", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(shell, "-c", fixture, "dns-selinux-test", tc.name)

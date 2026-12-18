@@ -6,6 +6,15 @@
 .integrity-page [data-settings]{display:flex;flex-wrap:wrap;align-items:end;gap:16px;margin:20px 0}.integrity-page [data-settings] label{display:block}.integrity-page [data-settings] select{display:block;margin-top:6px}.integrity-page code{overflow-wrap:anywhere}.integrity-page progress{width:100%}.integrity-page [hidden]{display:none!important}
 .firewall-direction{display:inline-block;padding:3px 8px;border-radius:5px;border:1px solid;font-size:12px;font-weight:500;white-space:nowrap}.firewall-direction-inbound{color:#93c5fd;background:#172e50;border-color:#315f99}.firewall-direction-outbound{color:#d8b4fe;background:#35204e;border-color:#75509b}.firewall-remarks{white-space:pre-wrap;overflow-wrap:anywhere;min-width:180px;max-width:420px}
 .two-factor-panel{max-width:780px;margin-bottom:16px}.two-factor-panel .settings-body{padding:18px}.two-factor-panel [data-mfa-enrollment]{padding:16px 0}.two-factor-panel [data-mfa-secret],.two-factor-panel pre{overflow-wrap:anywhere;white-space:pre-wrap}.two-factor-panel [hidden]{display:none!important}.two-factor-panel [data-mfa-enrollment] img{background:#fff;max-width:100%;height:auto}.two-factor-panel .field{margin:14px 0}
+.mfa-print-sheet { display: none; }
+@media print {
+  html body.mfa-printing { display: block; min-height: 0; margin: 0; padding: 0; color: #000; background: #fff !important; color-scheme: light; }
+  body.mfa-printing > :not(.mfa-print-sheet) { display: none !important; }
+  body.mfa-printing > .mfa-print-sheet { display: block; font: 12pt/1.5 system-ui, sans-serif; }
+  .mfa-print-sheet h1 { margin: 0 0 .5em; font-size: 18pt; }
+  .mfa-print-sheet p { margin: 0 0 1em; }
+  .mfa-print-sheet pre { margin: 0; font: 11pt/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+}
 
 /* Keep wide rule tables scrollable without widening the mobile page. */
 [data-page-view="firewall"] #firewallTable,

@@ -14,18 +14,38 @@ import (
 var panelUpdateScript string
 
 func (a *App) panelUpdateStatus(w http.ResponseWriter, r *http.Request) {
-	status := map[string]string{"state": "idle"}
-	if data, err := os.ReadFile(filepath.Join(a.system.dataDir, "panel-update.json")); err == nil {
-		_ = json.Unmarshal(data, &status)
-	}
-	if status["state"] == "running" && !a.system.demo {
-		active, _ := runCommand(r.Context(), 3*time.Second, "systemctl", "is-active", "litecp-panel-update.service")
-		if strings.TrimSpace(active) != "active" && strings.TrimSpace(active) != "activating" {
-			status["state"] = "failed"
-			status["message"] = "The update job stopped. Review journalctl -u litecp-panel-update before retrying."
+	var unitState func() string
+	if !a.system.demo {
+		unitState = func() string {
+			output, _ := runCommand(r.Context(), 3*time.Second, "systemctl", "is-active", "litecp-panel-update.service")
+			return strings.TrimSpace(output)
 		}
 	}
-	writeJSON(w, http.StatusOK, status)
+	writeJSON(w, http.StatusOK, readPanelUpdateStatus(filepath.Join(a.system.dataDir, "panel-update.json"), unitState))
+}
+
+func readPanelUpdateStatus(path string, unitState func() string) map[string]string {
+	read := func() map[string]string {
+		var status map[string]string
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &status) == nil && status["state"] != "" {
+			return status
+		}
+		return map[string]string{"state": "idle"}
+	}
+	status := read()
+	if status["state"] != "running" || unitState == nil {
+		return status
+	}
+	switch unitState() {
+	case "inactive", "failed", "unknown":
+		// The worker can report its result and exit between our file read and the unit probe.
+		status = read()
+		if status["state"] == "running" {
+			status["state"] = "failed"
+			status["message"] = "The update job stopped before reporting a result. Review journalctl -u litecp-panel-update before retrying."
+		}
+	}
+	return status
 }
 
 func (a *App) startPanelUpdate(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +70,7 @@ func (a *App) startPanelUpdate(w http.ResponseWriter, r *http.Request) {
 	// Escape them so Bash receives the script and arguments verbatim.
 	script := strings.ReplaceAll(panelUpdateScript, "$", "$$")
 	dataDir := strings.ReplaceAll(a.system.dataDir, "$", "$$")
-	_, err := runCommand(r.Context(), 10*time.Second, "systemd-run", "--quiet", "--unit=litecp-panel-update", "--collect", "--property=RuntimeMaxSec=1800", "--property=UMask=0077", "--setenv=GOMAXPROCS=1", "--", "/bin/bash", "-c", script, "litecp-update", release.Latest, dataDir)
+	_, err := runCommand(r.Context(), 10*time.Second, "systemd-run", "--quiet", "--unit=litecp-panel-update", "--collect", "--property=RuntimeMaxSec=1800", "--property=TimeoutStopSec=120", "--property=UMask=0077", "--setenv=GOMAXPROCS=1", "--", "/bin/bash", "-c", script, "litecp-update", release.Latest, dataDir)
 	if err != nil {
 		writeError(w, http.StatusConflict, "Could not start the update. Another update may already be running; check its status.")
 		return

@@ -36,11 +36,26 @@ test('PHP 7.3 socket labels are applied before each runtime start',()=>{
  const repair=fs.readFileSync('scripts/repair-php73-selinux.sh','utf8');
  const installer=fs.readFileSync('scripts/install.sh','utf8');
  const labelSetup=installer.indexOf('bash "${SOURCE_DIR}/scripts/repair-php73-selinux.sh"');
- assert.match(repair,/runtime_pattern='\/run\/litecp-php73\(\/\.\*\)\?'/);
+ assert.match(repair,/source .*\/selinux-runtime\.sh"/);
+ assert.match(repair,/runtime_pattern=\$\(litecp_selinux_runtime_spec \/run\/litecp-php73\)/);
  assert.match(repair,/semanage fcontext -a -t httpd_var_run_t "\$runtime_pattern"/);
  assert.match(repair,/ExecStartPre=\+\/usr\/sbin\/restorecon -R \/run\/litecp-php73/);
  assert.match(repair,/allow httpd_t container_runtime_t:unix_stream_socket connectto;/);
  assert.ok(labelSetup>=0&&labelSetup<installer.indexOf('systemctl enable --now nginx'));
+});
+
+test('update and webmail installers use the policy path for runtime labels', () => {
+ for (const path of ['scripts/install-features.sh', 'scripts/repair-webmail-runtime.sh']) {
+  const source = fs.readFileSync(path, 'utf8');
+  assert.match(source, /source .*\/selinux-runtime\.sh"/);
+  assert.match(source, /runtime_pattern=\$\(litecp_selinux_runtime_spec \/run\/litecp-webmail\)/);
+  assert.match(source, /semanage fcontext -a -t httpd_var_run_t "\$runtime_pattern"/);
+  assert.match(source, /restorecon -R \/run\/litecp-webmail/);
+ }
+ const worker = fs.readFileSync('scripts/update-panel.sh', 'utf8');
+ for (const script of ['repair-php73-selinux.sh', 'repair-webmail-runtime.sh']) {
+  assert.ok(worker.includes(`bash "$work/source/scripts/${script}"`));
+ }
 });
 
 test('installer verifies an actual Nginx to PHP 7.3 response while enforcing',()=>{

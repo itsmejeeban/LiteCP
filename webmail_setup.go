@@ -158,7 +158,14 @@ func (a *App) configureWebmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Cannot record setup status.")
 		return
 	}
-	for name, content := range map[string]string{"prepare-low-memory.sh": lowMemoryInstaller, "panel-bind.sh": webmailPanelBindReader, "install-features.sh": webmailFeatureInstaller, "install-webmail-signon.sh": webmailSignonInstaller, "litecp_signon.php": webmailSignonPlugin} {
+	for name, content := range map[string]string{
+		"prepare-low-memory.sh":     lowMemoryInstaller,
+		"panel-bind.sh":             webmailPanelBindReader,
+		"install-features.sh":       webmailFeatureInstaller,
+		"install-webmail-signon.sh": webmailSignonInstaller,
+		"selinux-runtime.sh":        selinuxRuntimeScript,
+		"litecp_signon.php":         webmailSignonPlugin,
+	} {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte(strings.ReplaceAll(content, "\r\n", "\n")), 0700); err != nil {
 			writeError(w, 500, "Cannot prepare webmail installer.")
 			return

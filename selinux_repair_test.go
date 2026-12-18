@@ -40,7 +40,7 @@ func TestSELinuxRepairStagesHelperScripts(t *testing.T) {
 	if err := stageSELinuxRepairScripts(job); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"job.sh", "enable-selinux.sh", "repair-waf-labels.sh", "repair-php73-selinux.sh"} {
+	for _, name := range []string{"job.sh", "enable-selinux.sh", "repair-waf-labels.sh", "repair-php73-selinux.sh", "selinux-runtime.sh"} {
 		content, err := os.ReadFile(filepath.Join(job, name))
 		if err != nil {
 			t.Fatalf("repair job could not read %s: %v", name, err)

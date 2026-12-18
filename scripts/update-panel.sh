@@ -16,26 +16,45 @@ panel_stop_started=0
 binary_install_started=0
 update_root=/usr/local/lib/litecp-updates
 work=''
-failure_message='Update failed. The previous panel binary has been retained. Review journalctl -u litecp-panel-update.'
+update_step='Downloading the official LiteCP release'
+failure_message=''
 failed() {
+  local exit_status="$1" line="$2" recovery_failed=0
   trap - ERR
+  trap '' HUP INT TERM
   # Still attempt to start the panel if a recovery command itself fails.
   set +e
+  printf '%s failed at line %s (exit %s).\n' "$update_step" "$line" "$exit_status" >&2
+  failure_message=${failure_message:-"$update_step failed (exit $exit_status)."}
   if [[ "$panel_stop_started" == 1 ]]; then
     if [[ -d "$work/service-recovery" ]]; then
-      systemctl stop litecp litecp-broker.service litecp-broker.socket
-      bash "$work/source/scripts/install-privilege-services.sh" --restore "$work/service-recovery"
+      systemctl stop litecp litecp-broker.service litecp-broker.socket || recovery_failed=1
+      bash "$work/source/scripts/install-privilege-services.sh" --restore "$work/service-recovery" || recovery_failed=1
     fi
     if [[ "$binary_install_started" == 1 ]]; then
-      cp --preserve=mode "$work/previous-litecp" /usr/local/bin/litecp
-      if [[ -f "$work/previous-system-snapshot.py" ]]; then install -m 0700 "$work/previous-system-snapshot.py" /usr/local/lib/litecp/system-snapshot.py; fi
-      systemctl try-restart litecp-captcha.service
+      cp --preserve=mode "$work/previous-litecp" /usr/local/bin/litecp || recovery_failed=1
+      if [[ -f "$work/previous-system-snapshot.py" ]]; then
+        install -m 0700 "$work/previous-system-snapshot.py" /usr/local/lib/litecp/system-snapshot.py || recovery_failed=1
+      fi
+      systemctl try-restart litecp-captcha.service || recovery_failed=1
     fi
-    systemctl start litecp
+    systemctl start litecp || recovery_failed=1
+    if [[ "$recovery_failed" == 0 ]]; then
+      failure_message+=" The previous panel was restarted."
+    else
+      failure_message+=" Panel recovery did not complete."
+    fi
   fi
+  failure_message+=" Review journalctl -u litecp-panel-update."
   printf '%s\n' "$failure_message" >&2
   status failed "$failure_message"
-  exit 1
+  exit "$exit_status"
+}
+run_update_step() {
+  update_step="$1"
+  shift
+  status running "$update_step."
+  "$@"
 }
 check_recovery_space() {
   local destination="$1" available_kib data_kib reserve_kib=1048576
@@ -50,8 +69,11 @@ check_recovery_space() {
     return 1
   fi
 }
-trap failed ERR
-status running "Downloading the official LiteCP release."
+trap 'failed "$?" "$LINENO"' ERR
+trap 'failed 129 "$LINENO"' HUP
+trap 'failed 130 "$LINENO"' INT
+trap 'failed 143 "$LINENO"' TERM
+status running "$update_step."
 for tool in curl python3 go systemctl flock; do command -v "$tool" >/dev/null; done
 exec 9>/run/lock/litecp-panel-update.lock
 flock -n 9
@@ -107,6 +129,7 @@ with tarfile.open(archive,'r:gz') as source:
                 shutil.copyfileobj(src,out)
 PY
 completed_stages=1
+update_step='Building LiteCP'
 status running "Building LiteCP. Existing websites remain online."
 cd "$work/source"
 source "$work/source/scripts/prepare-low-memory.sh"
@@ -123,6 +146,7 @@ with tarfile.open(sys.argv[1],'r:gz') as archive:
 PY
 )"
 CGO_ENABLED=0 go build -p=1 -mod=readonly -trimpath -ldflags "-s -w -X main.version=${tag#v} -X main.buildRevision=${BUILD_REVISION}" -o "$work/next-litecp" .
+update_step='Preparing the panel recovery copy'
 cp --preserve=mode /usr/local/bin/litecp "$work/previous-litecp"
 if [[ -f /usr/local/lib/litecp/system-snapshot.py ]]; then cp -p /usr/local/lib/litecp/system-snapshot.py "$work/previous-system-snapshot.py"; fi
 python3 "$work/source/scripts/write-panel-recovery-manifest.py" "$work"
@@ -132,6 +156,7 @@ fi
 bash "$work/source/scripts/install-privilege-services.sh" --prepare-only
 check_recovery_space "$work"
 completed_stages=2
+update_step='Saving the panel recovery copy'
 status running "Saving the panel recovery copy. Existing websites remain online."
 panel_stop_started=1
 systemctl stop litecp
@@ -139,8 +164,9 @@ systemctl stop litecp
 install -d -m 0700 "$work/panel-data"
 tar --one-file-system --exclude=./website-storage.ext4 -C "$data_dir" -cpf - . | tar -C "$work/panel-data" -xpf -
 completed_stages=3
-status running "Restarting LiteCP and checking the new version."
-LITECP_SERVICE_BACKUP_DIR="$work/service-recovery" bash "$work/source/scripts/install-privilege-services.sh"
+run_update_step "Installing LiteCP service units" env LITECP_SERVICE_BACKUP_DIR="$work/service-recovery" bash "$work/source/scripts/install-privilege-services.sh"
+update_step='Replacing the panel binary and helpers'
+status running "$update_step."
 binary_install_started=1
 install -m 0755 "$work/next-litecp" /usr/local/bin/litecp
 systemctl try-restart litecp-captcha.service
@@ -150,18 +176,20 @@ install -m 0700 "$work/source/scripts/configure-private-updates.sh" /usr/local/l
 install -m 0700 "$work/source/scripts/prepare-low-memory.sh" /usr/local/lib/litecp/prepare-low-memory.sh
 install -m 0644 "$work/source/deploy/memory-profile-threshold-kib" /usr/local/lib/litecp/memory-profile-threshold-kib
 install -m 0700 "$work/source/scripts/panel-rollback.sh" /usr/local/lib/litecp/panel-rollback.sh
-bash "$work/source/scripts/repair-waf-labels.sh"
-python3 "$work/source/scripts/repair-dns-runtime.py"
-bash "$work/source/scripts/repair-php73-selinux.sh"
-bash "$work/source/scripts/repair-migration-runtime-labels.sh"
-systemctl start litecp
-bash "$work/source/scripts/repair-webmail-runtime.sh"
+run_update_step "Checking WAF file labels" bash "$work/source/scripts/repair-waf-labels.sh"
+run_update_step "Checking the DNS runtime" python3 "$work/source/scripts/repair-dns-runtime.py"
+run_update_step "Checking PHP 7.3 SELinux labels" bash "$work/source/scripts/repair-php73-selinux.sh"
+run_update_step "Checking migrated website file labels" bash "$work/source/scripts/repair-migration-runtime-labels.sh"
+run_update_step "Starting the panel" systemctl start litecp
+run_update_step "Checking the webmail runtime" bash "$work/source/scripts/repair-webmail-runtime.sh"
+update_step='Verifying the new LiteCP version and services'
+status running "$update_step."
 for attempt in $(seq 1 45); do
   if bash "$work/source/scripts/check-privilege-services.sh" "${tag#v}"; then
     completed_stages=4
-    status running "Applying restore point retention."
+    status running "Applying restore point retention." || printf 'Could not record restore point retention progress.\n' >&2
     # The update is committed. Cleanup failures must never trigger rollback.
-    trap - ERR
+    trap - ERR HUP INT TERM
     cd /
     if python3 -I "$work/source/scripts/panel-restore-points.py" finish "${work##*/}"; then
       status success "LiteCP was updated successfully. Sign in again if your session ended."

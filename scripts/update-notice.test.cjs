@@ -67,3 +67,63 @@ test('network fetch failures explain connection and certificate checks',async()=
  await new Promise(resolve=>setImmediate(resolve));
  assert.match(message.textContent,/connection and the panel HTTPS certificate/);
 });
+
+function statusPanel(fetch) {
+ const label={textContent:''},notice={querySelector:()=>label,classList:{toggle(){},add(){}}};
+ const install={hidden:true,disabled:true,addEventListener(){}};
+ const checkButton={addEventListener(_type,callback){this.click=callback;}};
+ const message={textContent:''},progress={hidden:true},percent={textContent:''};
+ const bar={removeAttribute(name){delete this[name];}};
+ const timers=new Map(),events=[];
+ const elements={
+  '#updateNotice':notice,'#appView':{classList:{contains:()=>false}},'#installPanelUpdate':install,
+  '#checkUpdatesButton':checkButton,'#panelUpdateMessage':message,'#panelUpdateProgress':progress,
+  '#panelUpdateBar':bar,'#panelUpdatePercent':percent
+ };
+ vm.runInNewContext(code,{
+  document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch,Date,Event,TypeError,
+  window:{dispatchEvent(event){events.push(event.type);}},setInterval(callback,ms){timers.set(ms,callback);}
+ });
+ return {install,checkButton,message,progress,percent,bar,events,poll:()=>timers.get(4000)()};
+}
+const response=(data,status=200)=>({status,ok:status<400,json:async()=>data});
+const afterRequests=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('update status explains a restart outage and sign-in, then reports the failed stage',async()=>{
+ const history=[
+  response({state:'running',completedStages:'3',message:'Restarting LiteCP and checking the new version.'}),
+  response({},503),response({},401),
+  response({state:'failed',completedStages:'3',message:'The update job stopped. Review the journal.'})
+ ];
+ const panel=statusPanel(async path=>path==='/api/updates/status'?history.shift():response({checked:true,available:true,latest:'v8.0.12'}));
+ await afterRequests();
+ assert.equal(panel.bar.value,75);
+ assert.equal(panel.install.disabled,true);
+ panel.poll();await afterRequests();
+ assert.equal(panel.bar.value,undefined);
+ assert.match(panel.message.textContent,/temporarily unavailable/);
+ panel.poll();await afterRequests();
+ assert.match(panel.message.textContent,/sign in to check the result/);
+ panel.poll();await afterRequests();
+ assert.equal(panel.bar.value,75);
+ assert.equal(panel.percent.textContent,'75% · Stopped at stage 4 of 4');
+ assert.equal(panel.message.textContent,'The update job stopped. Review the journal.');
+ assert.equal(panel.install.disabled,false);
+ assert.deepEqual(panel.events,['litecp:update-settled']);
+});
+
+test('initial status outage retries and release checks preserve the terminal failure',async()=>{
+ let statusChecks=0,releaseChecks=0;
+ const panel=statusPanel(async path=>{
+  if(path==='/api/updates/status')return ++statusChecks===1?response({},502):response({state:'failed',completedStages:'3',message:'Update failed. Previous version restored.'});
+  if(++releaseChecks===3)throw new TypeError('Failed to fetch');
+  return response({checked:true,available:true,latest:'v8.0.12'});
+ });
+ await afterRequests();
+ panel.poll();await afterRequests();
+ assert.equal(panel.message.textContent,'Update failed. Previous version restored.');
+ await panel.checkButton.click();
+ assert.equal(panel.message.textContent,'Update failed. Previous version restored.');
+ await panel.checkButton.click();
+ assert.equal(panel.message.textContent,'Update failed. Previous version restored.');
+});

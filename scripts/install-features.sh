@@ -174,7 +174,11 @@ EOF
   install -d -m 0755 /run/litecp-webmail
   printf 'd /run/litecp-webmail 0755 root root -\n' > /etc/tmpfiles.d/litecp-webmail.conf
   if command -v semanage >/dev/null && command -v selinuxenabled >/dev/null && selinuxenabled; then
-    semanage fcontext -a -t httpd_var_run_t '/run/litecp-webmail(/.*)?' 2>/dev/null || semanage fcontext -m -t httpd_var_run_t '/run/litecp-webmail(/.*)?'
+    source "$(dirname -- "${BASH_SOURCE[0]}")/selinux-runtime.sh"
+    local runtime_pattern
+    runtime_pattern=$(litecp_selinux_runtime_spec /run/litecp-webmail)
+    semanage fcontext -a -t httpd_var_run_t "$runtime_pattern" 2>/dev/null ||
+      semanage fcontext -m -t httpd_var_run_t "$runtime_pattern"
     restorecon -R /run/litecp-webmail
   fi
   cat > "$pool" <<EOF

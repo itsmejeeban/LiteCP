@@ -2,10 +2,64 @@ package main
 
 import (
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestPanelUpdateReportsFailingRepairAndRestartsPreviousPanel(t *testing.T) {
+	shell := memoryTestShell(t)
+	script := strings.ReplaceAll(panelUpdateScript, "\r\n", "\n")
+	helpers, _, found := strings.Cut(script, "\nstatus running \"$update_step.\"\n")
+	if !found {
+		t.Fatal("updater entry point not found")
+	}
+	scenario := helpers + `
+status() { printf '%s %s %s\n' "$completed_stages" "$1" "$2"; }
+systemctl() { printf 'systemctl %s\n' "$*"; }
+repair() { return 23; }
+completed_stages=3
+panel_stop_started=1
+run_update_step "Checking PHP 7.3 SELinux labels" repair
+`
+	cmd := exec.Command(shell, "-c", scenario, "updater-test", "v8.0.13", t.TempDir())
+	output, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 23 ||
+		!strings.Contains(string(output), "systemctl start litecp") ||
+		!strings.Contains(string(output), "3 failed Checking PHP 7.3 SELinux labels failed (exit 23). The previous panel was restarted.") {
+		t.Fatalf("unexpected updater result (%v):\n%s", err, output)
+	}
+}
+
+func TestPanelUpdateStatusKeepsTheWorkersFinalResult(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel-update.json")
+	save := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(`{"state":"running","completedStages":"3"}`)
+	status := readPanelUpdateStatus(path, func() string {
+		save(`{"state":"success","completedStages":"4","message":"Verified"}`)
+		return "inactive"
+	})
+	if status["state"] != "success" || status["message"] != "Verified" || status["completedStages"] != "4" {
+		t.Fatalf("completed update was lost: %v", status)
+	}
+	save(`{"state":"running","completedStages":"3"}`)
+	for _, unit := range []string{"active", "deactivating", "systemctl timed out"} {
+		if status := readPanelUpdateStatus(path, func() string { return unit }); status["state"] != "running" {
+			t.Fatalf("unexpected failure for unit state %q: %v", unit, status)
+		}
+	}
+	if status := readPanelUpdateStatus(path, func() string { return "failed" }); status["state"] != "failed" || status["completedStages"] != "3" {
+		t.Fatalf("unexpected status for abandoned update: %v", status)
+	}
+}
 
 func TestPanelUpdateRejectsDemoAndInvalidRequests(t *testing.T) {
 	app := &App{system: &System{demo: true}}

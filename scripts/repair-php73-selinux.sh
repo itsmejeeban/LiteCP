@@ -56,6 +56,8 @@ EOF
 fi
 
 for tool in checkmodule semodule_package semodule semanage restorecon; do command -v "$tool" >/dev/null || { echo "Missing SELinux tool: $tool" >&2; exit 1; }; done
+source "$(dirname -- "${BASH_SOURCE[0]}")/selinux-runtime.sh"
+runtime_pattern=$(litecp_selinux_runtime_spec /run/litecp-php73)
 work=$(mktemp -d /var/tmp/litecp-php73-selinux.XXXXXX)
 cat > "$work/litecp_php73_runtime_nnp.te" <<'POLICY'
 module litecp_php73_runtime_nnp 1.1;
@@ -83,7 +85,6 @@ else
  printf '[Service]\nSELinuxContext=system_u:system_r:container_runtime_t:s0\n' > "$target"
 fi
 
-runtime_pattern='/run/litecp-php73(/.*)?'
 semanage fcontext -a -t httpd_var_run_t "$runtime_pattern" 2>/dev/null ||
   semanage fcontext -m -t httpd_var_run_t "$runtime_pattern"
 # RuntimeDirectory may be recreated at boot. Label it before PHP-FPM binds its

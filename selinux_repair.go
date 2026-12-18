@@ -21,6 +21,9 @@ var selinuxWAFScript string
 //go:embed scripts/repair-php73-selinux.sh
 var selinuxPHP73Script string
 
+//go:embed scripts/selinux-runtime.sh
+var selinuxRuntimeScript string
+
 //go:embed scripts/selinux-repair-job.sh
 var selinuxJobScript string
 
@@ -56,6 +59,7 @@ func stageSELinuxRepairScripts(job string) error {
 		"enable-selinux.sh":       selinuxEnableScript,
 		"repair-waf-labels.sh":    selinuxWAFScript,
 		"repair-php73-selinux.sh": selinuxPHP73Script,
+		"selinux-runtime.sh":      selinuxRuntimeScript,
 		"job.sh":                  selinuxJobScript,
 	}
 	for name, content := range scripts {
