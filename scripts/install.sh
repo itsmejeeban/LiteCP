@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.7"
+LITECP_VERSION="8.0.8"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -116,8 +116,10 @@ if [[ "${OS_ID}" == "ubuntu" ]]; then
 else
   EL_MAJOR="$(rpm -E '%{rhel}')"
   DNF_INSTALL_OPTIONS=()
-  dnf install -y epel-release
-  source "${SCRIPT_DIR}/prepare-mysql-repository.sh"
+  source "${SCRIPT_DIR}/prepare-package-repositories.sh"
+  info "Preparing the EPEL repository for Enterprise Linux ${EL_MAJOR}"
+  litecp_install_repository_package "${EL_MAJOR}" epel-release epel-release --enabled epel
+  info "Preparing Oracle's MySQL 8.4 repository for Enterprise Linux ${EL_MAJOR}"
   litecp_prepare_mysql_repository "${EL_MAJOR}"
   dnf config-manager --disable mysql-9.7-lts-community mysql-tools-9.7-lts-community >/dev/null 2>&1 || true
   dnf config-manager --enable mysql-8.4-lts-community mysql-tools-8.4-lts-community >/dev/null
@@ -125,9 +127,10 @@ else
   # dependencies. Installing those beside Oracle MySQL would cause file conflicts.
   DNF_INSTALL_OPTIONS+=(--setopt=install_weak_deps=False)
   dnf install -y "${DNF_INSTALL_OPTIONS[@]}" ca-certificates curl openssh-clients openssh-server sshpass tar unzip bzip2 glibc-common openssl nginx "${DATABASE_PACKAGE}" certbot python3-certbot-nginx cronie golang policycoreutils-python-utils firewalld nftables fail2ban fail2ban-firewalld postfix dovecot dnf-automatic
-  if ! rpm -q remi-release >/dev/null 2>&1; then
-    dnf install -y "https://rpms.remirepo.net/enterprise/remi-release-${EL_MAJOR}.rpm"
-  fi
+  info "Preparing the Remi PHP repository for Enterprise Linux ${EL_MAJOR}"
+  litecp_install_repository_package "${EL_MAJOR}" remi-release \
+    "https://rpms.remirepo.net/enterprise/remi-release-${EL_MAJOR}.rpm" --enabled remi-safe
+  info "Installing parallel PHP-FPM packages"
   PHP_PACKAGES=()
   for PHP_VERSION in "${REQUESTED_PHP_VERSIONS[@]}"; do
     PHP_COMPACT="${PHP_VERSION/.}"
