@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """LiteCP portable managed-data snapshots. Run only as root via LiteCP."""
-import argparse, contextlib, datetime, hashlib, json, os, pathlib, platform, re, shutil, stat, subprocess, sys, tempfile, zipfile
+import argparse, contextlib, datetime, hashlib, json, os, pathlib, platform, re, shutil, stat, subprocess, sys, tempfile, time, zipfile
 BASE=pathlib.Path('/var/backups/litecp/system-snapshots')
 ROOTS={'panel':'/var/lib/litecp','websites':'/home/litecp','legacy-websites':'/var/www/litecp','mail':'/var/vmail','mail-config':'/etc/litecp/mail','panel-tls':'/etc/litecp/tls','certificates':'/etc/letsencrypt','backups':'/var/backups/litecp','webmail':'/var/lib/litecp-webmail','webmail-config':'/opt/litecp/webmail/config','waf':'/etc/litecp/waf'}
 GENERATED_CONFIGS=['/etc/nginx/conf.d/00-litecp-waf-policy.conf','/etc/nginx/conf.d/00-litecp-traffic.conf','/etc/nginx/conf.d/00-litecp-captcha-zones.conf']
@@ -19,12 +19,6 @@ def remap_dovecot_vmail_uid(config_text, uid):
     if not count:
         updated = config_text + f'\nfirst_valid_uid = {uid}\n'
     return updated
-
-def digest(path):
-    h=hashlib.sha256()
-    with open(path,'rb') as f:
-        for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
-    return h.hexdigest()
 
 def config():
     return json.loads(pathlib.Path('/var/lib/litecp/config.json').read_text())
@@ -53,31 +47,156 @@ def excluded(key,rel):
     if key=='panel' and rel=='website-storage.ext4':return True
     return any(rel==x or rel.startswith(x+'/') for x in EXCLUDE.get(key,set()))
 
-def add_tree(z,key,root,manifest):
-    root=pathlib.Path(root)
-    if not root.exists(): return
-    for directory,dirs,files in os.walk(root,followlinks=False):
-        for name in list(dirs)+files:
-            p=pathlib.Path(directory)/name; rel=p.relative_to(root).as_posix()
-            if excluded(key,rel):
-                if name in dirs: dirs.remove(name)
+def file_metadata(info, size, checksum):
+    return {'mode':stat.S_IMODE(info.st_mode),'uid':info.st_uid,'gid':info.st_gid,
+            'size':size,'sha256':checksum}
+
+def data_entry(archive, entry, info, data):
+    member = zipfile.ZipInfo(entry)
+    member.create_system = 3
+    member.external_attr = info.st_mode << 16
+    archive.writestr(member, data)
+    return file_metadata(info, len(data), hashlib.sha256(data).hexdigest())
+
+def write_file(archive, entry, info, source):
+    stamp = time.localtime(info.st_mtime)[:6]
+    if not 1980 <= stamp[0] <= 2107:
+        stamp = (1980, 1, 1, 0, 0, 0)
+    member = zipfile.ZipInfo(entry, stamp)
+    member.create_system = 3
+    member.external_attr = info.st_mode << 16
+    member.compress_type = archive.compression
+    member.file_size = info.st_size
+    checksum = hashlib.sha256()
+    with archive.open(member, 'w') as output:
+        for block in iter(lambda: source.read(1024*1024), b''):
+            output.write(block)
+            checksum.update(block)
+    return file_metadata(info, info.st_size, checksum.hexdigest())
+
+def capture_file(archive, entry, path, scratch, *, dir_fd=None, data=None, transform=None, appending_log=False):
+    # Pin the file and never follow links from a tree that a live site can edit.
+    # Stage one file at a time so a retry cannot leave a partial ZIP member.
+    for _ in range(3):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        with os.fdopen(fd, 'rb') as source, tempfile.SpooledTemporaryFile(max_size=1024*1024, dir=scratch) as staged:
+            before = os.fstat(source.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError('Not a regular snapshot file: '+entry)
+            if data is not None:
+                return data_entry(archive, entry, before, data)
+            remaining = before.st_size
+            while remaining:
+                block = source.read(min(remaining, 1024*1024))
+                if not block:
+                    break
+                staged.write(block)
+                remaining -= len(block)
+            after = os.fstat(source.fileno())
+            stable = (before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
+                      and before.st_ctime_ns == after.st_ctime_ns)
+            if remaining or not (stable or appending_log and after.st_size > before.st_size):
                 continue
-            s=p.lstat(); entry='data/'+key+'/'+rel
-            if stat.S_ISLNK(s.st_mode):
-                target=os.readlink(p)
-                resolved=os.path.normpath(os.path.join(str(p.parent),target))
-                if os.path.commonpath([str(root),resolved])!=str(root): raise ValueError('External symlink requires removal before snapshot: '+str(p))
-                data=target.encode(); zi=zipfile.ZipInfo(entry);zi.create_system=3;zi.external_attr=(stat.S_IFLNK|0o777)<<16;z.writestr(zi,data)
-                if name in dirs: dirs.remove(name)
-            elif stat.S_ISDIR(s.st_mode):
-                zi=zipfile.ZipInfo(entry+'/');zi.external_attr=(stat.S_IFDIR|stat.S_IMODE(s.st_mode))<<16;z.writestr(zi,b'');data=None
-            elif stat.S_ISREG(s.st_mode):
-                if key=='panel' and rel=='snapshot-settings.json':
-                    settings=json.loads(p.read_text(encoding='utf-8'));settings.pop('pending',None);settings['uploadStatus']='';settings['enabled']=False
-                    data=json.dumps(settings).encode('utf-8');z.writestr(entry,data)
-                else:z.write(p,entry);data=None
-            else: raise ValueError('Unsupported special file: '+str(p))
-            manifest['files'][entry]={'mode':stat.S_IMODE(s.st_mode),'uid':s.st_uid,'gid':s.st_gid,'size':len(data) if data is not None else s.st_size,'sha256':hashlib.sha256(data).hexdigest() if data is not None else (digest(p) if p.is_file() else '')}
+            staged.seek(0)
+            if transform is not None:
+                return data_entry(archive, entry, before, transform(staged.read()))
+            return write_file(archive, entry, before, staged)
+    raise RuntimeError('File kept changing during snapshot: '+entry+'. Retry when the file is stable.')
+
+def snapshot_settings(data):
+    settings = json.loads(data)
+    settings.pop('pending', None)
+    settings['uploadStatus'] = ''
+    settings['enabled'] = False
+    return json.dumps(settings).encode('utf-8')
+
+SQLITE_ONLINE_BACKUP = """
+import contextlib, pathlib, sqlite3, sys
+
+def copy_database(original, snapshot):
+    if hasattr(original, 'backup'):
+        original.backup(snapshot, pages=256, sleep=0.05)
+    else:
+        # Python 3.6 on older hosts lacks the online backup method.
+        original.execute('BEGIN')
+        for statement in original.iterdump():
+            snapshot.execute(statement)
+
+if __name__ == '__main__':
+    source = pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro'
+    with contextlib.closing(sqlite3.connect(source, uri=True)) as original:
+        with contextlib.closing(sqlite3.connect(sys.argv[2])) as snapshot:
+            copy_database(original, snapshot)
+"""
+
+def capture_roundcube(archive, entry, source, info):
+    # Read the live WAL through SQLite as the webmail service account, rather
+    # than opening its writable database path as root or copying journal files.
+    import pwd
+    owner = pwd.getpwnam('litecp-webmail')
+    with tempfile.TemporaryDirectory(prefix='litecp-roundcube-') as directory:
+        os.chown(directory, owner.pw_uid, owner.pw_gid)
+        destination = pathlib.Path(directory)/'roundcube.db'
+        run(['runuser','-u',owner.pw_name,'--',sys.executable,'-I','-c',SQLITE_ONLINE_BACKUP,
+             str(source),str(destination)],timeout=90)
+        fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as captured:
+            captured_info = os.fstat(captured.fileno())
+            if not stat.S_ISREG(captured_info.st_mode):
+                raise ValueError('Invalid Roundcube database backup')
+            metadata = write_file(archive, entry, captured_info, captured)
+    return file_metadata(info, metadata['size'], metadata['sha256'])
+
+def add_tree(archive, key, root, manifest, scratch, panel_config):
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    def walk_error(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+    try:
+        info = os.fstat(fd)
+        manifest['roots'][key] = {'mode':stat.S_IMODE(info.st_mode),'uid':info.st_uid,'gid':info.st_gid}
+        for directory, dirs, files, parent in os.fwalk('.', dir_fd=fd, follow_symlinks=False, onerror=walk_error):
+            for name in list(dirs)+files:
+                rel = (pathlib.Path(directory)/name).as_posix()
+                if excluded(key, rel) or key == 'webmail' and rel in ('roundcube.db-journal','roundcube.db-wal','roundcube.db-shm'):
+                    if name in dirs:
+                        dirs.remove(name)
+                    continue
+                entry = 'data/'+key+'/'+rel
+                safe_name(entry)
+                try:
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISLNK(info.st_mode):
+                        target = os.readlink(name, dir_fd=parent)
+                        resolved = os.path.normpath(os.path.join(root, directory, target))
+                        if os.path.commonpath([root, resolved]) != root:
+                            raise ValueError('External symlink requires removal before snapshot: '+os.path.join(root, rel))
+                        manifest['files'][entry] = data_entry(archive, entry, info, target.encode())
+                        if name in dirs:
+                            dirs.remove(name)
+                    elif stat.S_ISDIR(info.st_mode):
+                        manifest['files'][entry] = data_entry(archive, entry+'/', info, b'')
+                    elif stat.S_ISREG(info.st_mode):
+                        if key == 'webmail' and rel == 'roundcube.db':
+                            manifest['files'][entry] = capture_roundcube(archive, entry, pathlib.Path(root)/rel, info)
+                            continue
+                        data = panel_config if key == 'panel' and rel == 'config.json' else None
+                        transform = snapshot_settings if key == 'panel' and rel == 'snapshot-settings.json' else None
+                        # Managed Nginx logs are appended to. Capture the prefix seen when opened.
+                        appending_log = key == 'websites' and re.fullmatch(r'[^/]+/logs/(?:access|error|traffic-analytics)\.log', rel)
+                        manifest['files'][entry] = capture_file(archive, entry, name, scratch, dir_fd=parent,
+                                                                data=data, transform=transform, appending_log=appending_log)
+                    else:
+                        raise ValueError('Unsupported special file: '+os.path.join(root, rel))
+                except FileNotFoundError:
+                    # Live applications may remove or rename items after enumeration.
+                    if name in dirs:
+                        dirs.remove(name)
+    finally:
+        os.close(fd)
 
 def pause_containers(ids=None):
     # Mutate the caller's recovery list before stopping: Podman may return an
@@ -110,29 +229,42 @@ def php_units():
     result=subprocess.run(['systemctl','list-units','--all','--plain','--no-legend','php*-fpm.service','php*-php-fpm.service','litecp-php73-fpm.service'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     return [line.split()[0] for line in result.stdout.decode().splitlines() if line.split() and line.split()[0].endswith('.service')]
 
-def creation_pause_units():
-    # Nginx also proxies the panel HTTPS listener: stopping it disconnects admins.
-    # Keep the control plane reachable while pausing application/mail writers.
-    return ['crond','cron','postfix','dovecot','litecp-ftps']+php_units()
+def dump_snapshot_databases(dump, databases, version, live):
+    if live:
+        names = ','.join("'"+name+"'" for name in databases)
+        query = ("SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE FROM information_schema.TABLES "
+                 "WHERE TABLE_TYPE='BASE TABLE' AND UPPER(COALESCE(ENGINE,'')) <> 'INNODB' "
+                 "AND TABLE_SCHEMA IN ("+names+") LIMIT 1")
+        unsupported = run(['mysql','--protocol=socket','--user=root','--batch','--skip-column-names','-e',query]).decode().strip()
+        if unsupported:
+            schema, table, engine = unsupported.split('\t', 2)
+            raise ValueError(f'Live snapshot needs InnoDB tables. {schema}.{table} uses {engine}.')
+    mariadb = 'mariadb' in version.lower()
+    client = (shutil.which('mariadb-dump') if mariadb else None) or 'mysqldump'
+    args = [client,'--protocol=socket','--user=root','--single-transaction','--quick',
+            '--add-drop-database','--routines','--events','--triggers','--hex-blob','--skip-lock-tables']
+    if live and not mariadb:
+        args.append('--set-gtid-purged=OFF')
+    with open(dump,'wb') as output:
+        subprocess.run([*args,'--databases',*databases],stdout=output,stderr=subprocess.PIPE,check=True)
 
-def create(destination):
+def create(destination, *, live=True):
     cfg=config(); osid,major=osinfo()
     manifest={'format':'litecp-system-snapshot','schema':1,'createdAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'os':osid,'osMajor':major,'architecture':platform.machine(),'sites':len(cfg.get('sites',[])),'databases':len(cfg.get('databases',[])),'mailboxes':len(cfg.get('mailboxes',[])),'files':{},'configs':[],'roots':{},'hostname':platform.node()}
-    dbs=sorted({d['name'] for d in cfg.get('databases',[])}|{site['database'] for site in cfg.get('sites',[]) if site.get('database')})
-    if dbs:manifest['mysqlMajor']=run(['mysql','--protocol=socket','--user=root','--batch','--skip-column-names','-e','SELECT VERSION()']).decode().strip().split('.')[0]
-    users=sorted({d['username'] for d in cfg.get('databases',[])}|{site['dbUser'] for site in cfg.get('sites',[]) if site.get('dbUser')})
+    dbs,users=mysql_managed_objects(cfg)
+    if dbs:
+        version=run(['mysql','--protocol=socket','--user=root','--batch','--skip-column-names','-e','SELECT VERSION()']).decode().strip()
+        manifest['mysqlMajor']=version.split('.')[0]
     for site in cfg.get('sites',[]):
         root=site.get('root','')
         if not any(root.startswith(x+'/') for x in ['/home/litecp','/var/www/litecp']):raise ValueError('Unsupported website location: '+root)
     with tempfile.TemporaryDirectory(prefix='snapshot-',dir=BASE) as tmp:
         dump=pathlib.Path(tmp)/'databases.sql'
         if dbs:
-            with open(dump,'wb') as f:
-                subprocess.run(['mysqldump','--protocol=socket','--user=root','--single-transaction','--add-drop-database','--routines','--events','--triggers','--hex-blob','--databases',*dbs],stdout=f,stderr=subprocess.PIPE,check=True)
+            dump_snapshot_databases(dump,dbs,version,live)
         else: dump.write_text('-- No managed databases\n')
         auth=[]
         for user in users:
-            if not user.replace('_','').isalnum(): raise ValueError('Invalid database user')
             query="SHOW CREATE USER '%s'@'localhost'; SHOW GRANTS FOR '%s'@'localhost';"%(user,user)
             rows=run(['mysql','--protocol=socket','--user=root','--batch','--raw','--skip-column-names'],input=query.encode()).decode().splitlines()
             for row in rows:
@@ -151,20 +283,27 @@ def create(destination):
         imagefile=pathlib.Path(tmp)/'images.tar'
         if images:run(['podman','save','--multi-image-archive','--output',str(imagefile),*images])
         manifest['images']=images
-        with zipfile.ZipFile(destination,'x',compression=zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+        pending=pathlib.Path(tmp)/'snapshot.zip'
+        panel_config=json.dumps(cfg).encode('utf-8')
+        with zipfile.ZipFile(pending,'x',compression=zipfile.ZIP_DEFLATED,allowZip64=True) as z:
             for key,root in ROOTS.items():
-                if os.path.exists(root):
-                    st=os.stat(root);manifest['roots'][key]={'mode':stat.S_IMODE(st.st_mode),'uid':st.st_uid,'gid':st.st_gid}
-                add_tree(z,key,root,manifest)
+                add_tree(z,key,root,manifest,tmp,panel_config)
+            if 'data/panel/config.json' not in manifest['files']:
+                raise RuntimeError('LiteCP configuration disappeared during snapshot.')
             for p in managed_configs():
-                entry='configuration/'+p.lstrip('/');z.write(p,entry);s=os.stat(p)
-                manifest['files'][entry]={'mode':stat.S_IMODE(s.st_mode),'uid':s.st_uid,'gid':s.st_gid,'size':s.st_size,'sha256':digest(p)};manifest['configs'].append(p)
+                entry='configuration/'+p.lstrip('/')
+                manifest['files'][entry]=capture_file(z,entry,p,tmp)
+                manifest['configs'].append(p)
             for name,p in [('databases.sql',dump),('users.sql',authfile)]:
-                entry='mysql/'+name;z.write(p,entry);manifest['files'][entry]={'mode':0o600,'uid':0,'gid':0,'size':p.stat().st_size,'sha256':digest(p)}
+                entry='mysql/'+name
+                with open(p,'rb') as source:
+                    manifest['files'][entry]=write_file(z,entry,os.fstat(source.fileno()),source)
             if images:
-                z.write(imagefile,'runtime/images.tar');manifest['files']['runtime/images.tar']={'mode':0o600,'uid':0,'gid':0,'size':imagefile.stat().st_size,'sha256':digest(imagefile)}
+                with open(imagefile,'rb') as source:
+                    manifest['files']['runtime/images.tar']=write_file(z,'runtime/images.tar',os.fstat(source.fileno()),source)
             z.writestr('manifest.json',json.dumps(manifest))
-    os.chmod(destination,0o600)
+        os.chmod(pending,0o600)
+        os.link(pending,destination)
     return {'path':str(destination),'size':os.stat(destination).st_size,**{k:manifest[k] for k in ['createdAt','sites','databases','mailboxes']}}
 
 def supported_admin_password_hash(encoded):
@@ -193,14 +332,15 @@ def inspect(source,stage=None):
         if m.get('format')!='litecp-system-snapshot' or m.get('schema')!=1:raise ValueError('Not a LiteCP system snapshot')
         osid,major=osinfo()
         if (m['os'],m['osMajor'],m['architecture'])!=(osid,major,platform.machine()):raise ValueError('Restore requires the same OS major version and architecture')
-        seen=set();total=0;links=set();config_paths=set()
+        if stage and sum(member.file_size for member in z.infolist()) > shutil.disk_usage(BASE).free:
+            raise ValueError('Not enough free disk space to stage snapshot')
+        seen=set();links=set();config_paths=set()
         allowed=set(m['files'])|{'manifest.json'}
         for f in z.infolist():
             name=f.filename.rstrip('/');safe_name(f.filename)
             if name in seen or name not in allowed:raise ValueError('Unexpected or duplicate archive entry')
-            seen.add(name);total+=f.file_size
+            seen.add(name)
             if any(name.startswith(x+'/') for x in links):raise ValueError('Symlink ancestor forbidden')
-            if total>shutil.disk_usage(BASE).free:raise ValueError('Not enough free disk space to inspect and stage snapshot')
             if name=='manifest.json':continue
             parts=pathlib.PurePosixPath(name).parts
             if parts[0]=='data':
@@ -220,16 +360,16 @@ def inspect(source,stage=None):
                 if os.path.commonpath([str(root),resolved])!=str(root):raise ValueError('Escaping symlink')
             elif not (f.is_dir() or stat.S_ISREG(mode) or stat.S_IFMT(mode)==0):raise ValueError('Special files forbidden')
             h=hashlib.sha256()
-            output=None
-            if stage:
-                dest=pathlib.Path(stage)/name;dest.parent.mkdir(parents=True,exist_ok=True)
-                if f.is_dir():dest.mkdir(exist_ok=True)
-                else:output=open(dest,'xb')
-            with z.open(f) as stream:
+            with contextlib.ExitStack() as files:
+                output=None
+                if stage:
+                    dest=pathlib.Path(stage)/name;dest.parent.mkdir(parents=True,exist_ok=True)
+                    if f.is_dir():dest.mkdir(exist_ok=True)
+                    else:output=files.enter_context(open(dest,'xb'))
+                stream=files.enter_context(z.open(f))
                 for block in iter(lambda:stream.read(1024*1024),b''):
                     h.update(block)
                     if output:output.write(block)
-            if output:output.close()
             if not f.is_dir() and h.hexdigest()!=m['files'][name]['sha256']:raise ValueError('Snapshot checksum mismatch')
         if seen!=allowed:raise ValueError('Snapshot is incomplete')
         if set(m['configs'])!=config_paths:raise ValueError('Configuration manifest mismatch')
@@ -294,7 +434,11 @@ def rollback_mysql(source_cfg,destination_cfg,recovery,rollback):
 
 def restore(source,confirmation):
     if confirmation!='RESTORE ENTIRE LITECP':raise ValueError('Explicit restore confirmation required')
-    stage=pathlib.Path(tempfile.mkdtemp(prefix='restore-stage-',dir=BASE));m=inspect(source,stage)
+    with tempfile.TemporaryDirectory(prefix='restore-stage-',dir=BASE) as directory:
+        return restore_from_stage(source, pathlib.Path(directory))
+
+def restore_from_stage(source, stage):
+    m=inspect(source,stage)
     if m.get('testFixture'):raise ValueError('An inspection-only QA fixture cannot be restored')
     validate_restore_accounts(stage)
     destination_cfg=config()
@@ -319,7 +463,7 @@ def restore(source,confirmation):
             if subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0:
                 stopped.append(unit);run(['systemctl','stop',unit])
         pause_containers(containers)
-        create(recovery)
+        create(recovery,live=False)
         mysql_started=True
         # Do not replace MySQL's system schema or the destination root account.
         # Source managed users are replaced with the source grants/password hashes.
@@ -478,19 +622,7 @@ def main():
     memory_lock=acquire_memory_slot(a.low_memory,a.action)
     if a.action!='inspect':status({'state':'running','action':a.action})
     if a.action=='create':
-        # Pause application writers; keep the panel HTTPS proxy available.
-        stopped=[];containers=[]
-        try:
-            for unit in creation_pause_units():
-                if subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0:
-                    stopped.append(unit);run(['systemctl','stop',unit])
-            pause_containers(containers)
-            result=create(path)
-        finally:
-            failed_units=resume_containers(containers)
-            for unit in reversed(stopped):
-                if subprocess.run(['systemctl','start',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:failed_units.append(unit)
-            if failed_units:raise RuntimeError('Snapshot saved but services need attention: '+', '.join(failed_units))
+        result=create(path)
     elif a.action=='inspect':
         m=inspect(path);result={k:m[k] for k in ['createdAt','sites','databases','mailboxes','os','osMajor','architecture']};result['size']=path.stat().st_size
     else:result=restore(path,a.confirm)

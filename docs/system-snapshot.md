@@ -4,7 +4,9 @@ Backups -> System Snapshot creates a single ZIP containing LiteCP settings and a
 
 This is an application-data snapshot, not a disk image. Install the same OS major version/architecture and a compatible LiteCP/MySQL version first. Install the source PHP runtimes and optional mail, FTPS, WAF and container services before restoring. The archive does not install operating-system packages, copy SSH access, or replace the destination MySQL root account. Network addressing and firewall access are retained; point domain DNS at the destination after verification.
 
-Create: click **Create system snapshot**. The operation pauses hosted web, PHP, FTP, mail and cron services while capturing consistent data, then resumes them. The panel reconnects when services return. Download the resulting ZIP and keep it private: it contains private keys, password hashes, database data and encrypted credentials with their recovery key.
+Click **Create system snapshot** to capture a live backup. Nginx, PHP, application containers, mail, FTP, and cron keep running. Managed MySQL databases use a consistent InnoDB transaction, and Roundcube uses SQLite's online backup. Schedule MySQL schema changes separately from the snapshot.
+
+Files and database contents are captured while applications continue to write, so they can represent different moments. LiteCP retries files that change while they are read and fails the capture if they keep changing. Managed web logs can include the prefix present when the file was opened. The final ZIP appears only after capture succeeds. Download it and keep it private because it includes credentials and private keys.
 
 Restore: upload the ZIP or place it in `/var/backups/litecp/system-snapshots/`, click **Refresh files**, then **Inspect & restore**. Validation checks the archive layout, checksums, links, platform and available space. Type `RESTORE ENTIRE LITECP` to authorize replacement. The source administrator password and two-factor configuration replace the destination's settings, so keep source login credentials available.
 
@@ -14,7 +16,7 @@ Dedicated website-storage mounts stay mounted during restoration: their contents
 
 Managed database schemas, rows, local database users and grants are restored together. Mailbox password hashes, quotas and Maildir messages are restored with mail domains and aliases. Optional OpenDKIM and Rspamd services are resumed only when installed; they are not prerequisites for restoring an otherwise supported Postfix/Dovecot mailbox.
 
-For portable backups, external symlinks and special files are rejected instead of silently omitted. Databases not registered in LiteCP and data stored outside LiteCP's managed roots are not included. Quiesce application containers and external writers during capture; third-party external services are outside this backup's scope.
+Portable backups reject external symlinks and special files. They include registered databases and data under LiteCP's managed roots. Data on third-party services needs its own backup.
 
 
 ## Remote storage and automatic snapshots

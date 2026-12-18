@@ -9,6 +9,23 @@ import (
 	"testing"
 )
 
+func TestPendingSnapshotClearsOnlyWhenJobHasStopped(t *testing.T) {
+	status := snapshotJobStatus{State: "running", Action: "create"}
+	if ready, failure := pendingSnapshotUpload(status, "wanted.zip", false, true, nil); ready || failure != "" {
+		t.Fatal("active snapshot was interrupted")
+	}
+	if ready, failure := pendingSnapshotUpload(status, "wanted.zip", false, false, errors.New("systemd unavailable")); ready || failure != "" {
+		t.Fatal("systemd error cleared the pending snapshot")
+	}
+	if ready, failure := pendingSnapshotUpload(status, "wanted.zip", false, false, nil); ready || failure != snapshotInterrupted {
+		t.Fatal("orphaned snapshot was left pending")
+	}
+	status.State, status.Result.Path = "complete", "wanted.zip"
+	if ready, failure := pendingSnapshotUpload(status, "wanted.zip", true, false, nil); !ready || failure != "" {
+		t.Fatal("completed snapshot was not selected for upload")
+	}
+}
+
 func TestSystemSnapshotsRequireAuthentication(t *testing.T) {
 	a := &App{}
 	for _, path := range []string{"/api/system-snapshots/settings", "/api/system-snapshots/remote", "/api/system-snapshots", "/api/system-snapshots/upload", "/api/system-snapshots/inspect", "/api/system-snapshots/restore"} {

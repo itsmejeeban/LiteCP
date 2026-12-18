@@ -1,14 +1,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 function setup(accept=true,terminal='restored',hash='#dashboard',options={}){
  class Element{
-  constructor(){this.nodes=new Map();this.handlers=new Map();this.className='';this.innerHTML='';this.disabled=false;}
-  append(){}addEventListener(type,fn){this.handlers.set(type,fn);}showModal(){this.open=true;}close(){this.open=false;}remove(){}
+  constructor(){this.nodes=new Map();this.handlers=new Map();this.className='';this.innerHTML='';this.disabled=false;this.value='';this.textContent='';}
+  append(){}after(){}addEventListener(type,fn){this.handlers.set(type,fn);}showModal(){this.open=true;}close(){this.open=false;}remove(){}
   querySelector(key){if(!this.nodes.has(key))this.nodes.set(key,new Element());return this.nodes.get(key);}
   querySelectorAll(){return [];}
  }
  const calls=[],toasts=[],errors=[],confirmations=[],elements=[],location={hash};
  let inventory=options.items||[],refreshes=0;
- const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,
+ const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,state:()=>({backups:[]}),
   refresh:async()=>{refreshes++;},showToast:(...args)=>toasts.push(args),handleError:error=>errors.push(error.message),
   api:async(path,request)=>{
    calls.push({path,options:request});
@@ -43,7 +43,7 @@ test('missing website restore is confirmed and submitted',async()=>{const h=setu
 test('health-check review is never presented as successful completion',async()=>{
  const h=setup(true,'restored-review');await h.window.LiteCPBackupRestore({id:'backup',siteId:'site',domain:'example.com'});
  assert.equal(h.toasts[0][0],'Restore needs review');assert.equal(h.toasts[0][2],'error');
- assert.match(h.elements[1].querySelector('[data-result]').textContent,/verification needs review/);
+ assert.match(h.elements.find(element=>element.className==='fm-dialog').querySelector('[data-result]').textContent,/verification needs review/);
 });
 
 test('a second restore click while confirmation is pending cannot submit another job',async()=>{

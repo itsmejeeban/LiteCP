@@ -545,37 +545,19 @@ func (a *App) deleteManagedDatabase(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	linkedSite := a.store.SiteByID(database.SiteID)
-	detachPrimary := linkedSite != nil && linkedSite.Database == database.Name
-	if err := a.store.RemoveDatabase(id); err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not save database removal state.")
+	dropErr := a.system.DropManagedDatabase(r.Context(), *database)
+	var cleanupErr *databaseUserCleanupError
+	if dropErr != nil && !errors.As(dropErr, &cleanupErr) {
+		writeError(w, http.StatusBadGateway, dropErr.Error())
 		return
 	}
-	if detachPrimary {
-		if err := a.store.UpdateSite(database.SiteID, func(site *Site) { site.Database, site.DBUser = "", "" }); err != nil {
-			if rollbackErr := a.store.AddDatabase(*database); rollbackErr != nil {
-				writeError(w, http.StatusInternalServerError, "Website detachment failed, and database-state rollback also failed: "+rollbackErr.Error())
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "Could not detach the database from its website.")
-			return
-		}
+	if err := a.store.RemoveDatabase(id); err != nil {
+		writeError(w, http.StatusInternalServerError, "MySQL deleted the database, but LiteCP could not update its records. Retry removal to reconcile the panel state.")
+		return
 	}
-	if err := a.system.DropManagedDatabase(r.Context(), *database); err != nil {
-		rollbackErrors := []string{}
-		if rollbackErr := a.store.AddDatabase(*database); rollbackErr != nil {
-			rollbackErrors = append(rollbackErrors, "database state: "+rollbackErr.Error())
-		}
-		if detachPrimary {
-			if rollbackErr := a.store.UpdateSite(database.SiteID, func(site *Site) { site.Database, site.DBUser = linkedSite.Database, linkedSite.DBUser }); rollbackErr != nil {
-				rollbackErrors = append(rollbackErrors, "website state: "+rollbackErr.Error())
-			}
-		}
-		if len(rollbackErrors) > 0 {
-			writeError(w, http.StatusBadGateway, fmt.Sprintf("Database removal failed (%v), and state rollback was incomplete: %s", err, strings.Join(rollbackErrors, "; ")))
-			return
-		}
-		writeError(w, http.StatusBadGateway, err.Error())
+	if cleanupErr != nil {
+		a.store.AddActivity("Database user cleanup failed", database.Username+": "+cleanupErr.Error(), "warning")
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": "The database was deleted. Its MySQL user still needs administrator cleanup."})
 		return
 	}
 	a.store.AddActivity("Database deleted", database.Name+" and its local user were removed", "warning")

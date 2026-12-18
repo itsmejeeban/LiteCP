@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -851,7 +852,7 @@ func validateLiveFile(file *liveSourceFile, jobID string) error {
 		return errors.New("source archive is absent, empty, or exceeds the 8 GiB direct-transfer limit")
 	}
 	prefix := "/root/litecp-export-" + jobID + "/"
-	if !strings.HasPrefix(file.Path, prefix) || filepath.Clean(file.Path) != file.Path || strings.ContainsAny(file.Path, "'\"\r\n\x00") {
+	if !strings.HasPrefix(file.Path, prefix) || path.Clean(file.Path) != file.Path || strings.ContainsAny(file.Path, "\\'\"\r\n\x00") {
 		return errors.New("source returned an unexpected archive path")
 	}
 	digest, err := hex.DecodeString(file.SHA256)

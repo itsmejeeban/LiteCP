@@ -137,9 +137,19 @@ func (s *Store) RemoveDatabase(id string) error {
 	for i := range s.cfg.Databases {
 		if s.cfg.Databases[i].ID == id {
 			original := append([]ManagedDatabase{}, s.cfg.Databases...)
+			originalSites := append([]Site(nil), s.cfg.Sites...)
+			database := s.cfg.Databases[i]
 			s.cfg.Databases = append(s.cfg.Databases[:i], s.cfg.Databases[i+1:]...)
+			for j := range s.cfg.Sites {
+				site := &s.cfg.Sites[j]
+				if site.ID == database.SiteID && site.Database == database.Name {
+					site.Database, site.DBUser = "", ""
+					break
+				}
+			}
 			if err := s.saveLocked(); err != nil {
 				s.cfg.Databases = original
+				s.cfg.Sites = originalSites
 				return err
 			}
 			return nil

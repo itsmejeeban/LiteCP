@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -326,6 +327,9 @@ func TestNginxConfigProtectsWHMCSFiles(t *testing.T) {
 }
 
 func TestNginxConfigProtectsWordPressFiles(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Remi socket paths use the Linux filesystem")
+	}
 	system := &System{os: OSInfo{ID: "almalinux"}}
 	config := system.nginxConfig(Site{ID: "blog", Domain: "blog.example.com", Root: "/var/www/litecp/blog.example.com/public", AppType: "wordpress", PHPVersion: "8.4"})
 	for _, required := range []string{"server_name blog.example.com", "location = /wp-config.php", "wp-content/uploads/.*\\.php", "/var/opt/remi/php84/run/php-fpm/litecp-blog.sock"} {

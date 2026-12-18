@@ -128,6 +128,13 @@ func (s *Store) interruptBackupRequests() error {
 	defer s.mu.Unlock()
 	original := append([]Backup{}, s.cfg.Backups...)
 	changed := false
+	schedules := append([]BackupSchedule(nil), s.cfg.BackupSchedules...)
+	for i := range s.cfg.BackupSchedules {
+		if s.cfg.BackupSchedules[i].Status == "Running" {
+			s.cfg.BackupSchedules[i].Status = "Interrupted"
+			changed = true
+		}
+	}
 	for i := range s.cfg.Backups {
 		if backupInProgress(s.cfg.Backups[i].Status) {
 			s.cfg.Backups[i].Status = "interrupted"
@@ -137,6 +144,7 @@ func (s *Store) interruptBackupRequests() error {
 	if changed {
 		if err := s.saveLocked(); err != nil {
 			s.cfg.Backups = original
+			s.cfg.BackupSchedules = schedules
 			return err
 		}
 	}

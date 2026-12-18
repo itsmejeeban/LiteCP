@@ -40,11 +40,12 @@ test('all installation and update entry points install the split and preserve ro
  const check=read('scripts/check-privilege-services.sh');
  for(const signal of ['MainPID','Uid:','CapEff:','NoNewPrivs:','/api/version'])assert.ok(check.includes(signal),signal);
 });
-test('new API routes require an explicit broker policy entry and root terminal is excluded',()=>{
+test('broker routes are explicit and only the authenticated terminal session is included',()=>{
  const policy=JSON.parse(read('deploy/broker-operations.json'));
- const routes=[...read('main.go').matchAll(/mux\.HandleFunc\("([^"]+)"/g)].map(match=>match[1]).filter(path=>!path.startsWith('/api/terminal'));
+ const routes=[...read('main.go').matchAll(/mux\.HandleFunc\("([^"]+)"/g)].map(match=>match[1]).filter(path=>path!=='/api/terminal');
  assert.deepEqual([...policy].sort(),[...new Set(routes)].sort());
- assert.ok(!policy.some(path=>path==='/'||path.startsWith('/api/terminal')));
+ assert.ok(!policy.some(path=>path==='/'||path.startsWith('/api/terminal')&&path!=='/api/terminal/session'));
+ assert.match(read('main.go'),/HandleFunc\("\/api\/terminal\/session", a\.withAuth\(a\.interactiveTerminal\)\)/);
 });
 
 test('broker and PHP compatibility runtime keep their shared socket directory through boot ordering',()=>{

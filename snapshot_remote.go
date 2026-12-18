@@ -272,6 +272,20 @@ func (a *App) startSnapshotAutomation() {
 		}
 	}()
 }
+
+func pendingSnapshotUpload(status snapshotJobStatus, pending string, archiveReady, active bool, activityErr error) (bool, string) {
+	if status.State == "failed" {
+		return false, "Snapshot failed; review snapshot status"
+	}
+	if status.State == "complete" && status.Action == "create" && filepath.Base(status.Result.Path) == pending && archiveReady {
+		return true, ""
+	}
+	if !active && activityErr == nil {
+		return false, snapshotInterrupted
+	}
+	return false, ""
+}
+
 func (a *App) tickSnapshotAutomation() {
 	snapshotSettingsMu.Lock()
 	defer snapshotSettingsMu.Unlock()
@@ -280,32 +294,28 @@ func (a *App) tickSnapshotAutomation() {
 		return
 	}
 	if cfg.Pending != "" {
-		var status struct {
-			State  string `json:"state"`
-			Action string `json:"action"`
-			Result struct {
-				Path string `json:"path"`
-			} `json:"result"`
+		local, _ := snapshotPath(cfg.Pending)
+		decision := func(active bool, activityErr error) (bool, string) {
+			status, _, readErr := readSnapshotJobStatus()
+			if readErr != nil {
+				status = snapshotJobStatus{}
+			}
+			info, statErr := os.Lstat(local)
+			return pendingSnapshotUpload(status, cfg.Pending, statErr == nil && info.Mode().IsRegular(), active, activityErr)
 		}
-		content, e := os.ReadFile(filepath.Join(snapshotRoot, "status.json"))
-		if e != nil || json.Unmarshal(content, &status) != nil {
-			return
+		ready, failure := decision(true, nil)
+		if !ready && failure == "" {
+			active, activityErr := snapshotJobActive(context.Background())
+			ready, failure = decision(active, activityErr)
 		}
-		if status.State == "failed" {
+		if failure != "" {
 			cfg.Pending = ""
 			cfg.PendingRemoteOnly = false
-			cfg.UploadStatus = "Snapshot failed; review snapshot status"
+			cfg.UploadStatus = failure
 			_ = a.writeSnapshotSettings(cfg)
 			return
 		}
-		if status.State != "complete" || status.Action != "create" || filepath.Base(status.Result.Path) != cfg.Pending {
-			return
-		}
-		local, e := snapshotPath(cfg.Pending)
-		if e != nil {
-			return
-		}
-		if _, e = os.Stat(local); e != nil {
+		if !ready {
 			return
 		}
 		cfg.UploadStatus = "Uploading snapshot"
@@ -314,8 +324,7 @@ func (a *App) tickSnapshotAutomation() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 		snapshotSettingsMu.Unlock()
-		remoteURL, uploadErr := a.system.UploadBackup(ctx, cfg.Destination, local)
-		e = uploadErr
+		remoteURL, e := a.system.UploadBackup(ctx, cfg.Destination, local)
 		if e == nil && cfg.PendingRemoteOnly {
 			info, statErr := os.Stat(local)
 			if statErr != nil {

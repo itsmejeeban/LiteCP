@@ -500,7 +500,7 @@
     $("#siteDatabaseLabel").textContent = `Create a ${system.databaseEngine || "database"} database`;
     $("#detailOS").textContent = system.os;
     const profile = system.memoryProfile;
-    $("#detailMemoryProfile").textContent = profile ? `${profile.name} � ${(profile.physicalKiB / 1024).toFixed(0)} MiB physical RAM � ${profile.phpTuning || "Existing tuning preserved"}` : "Not reported";
+    $("#detailMemoryProfile").textContent = profile ? `${profile.name} · ${(profile.physicalKiB / 1024).toFixed(0)} MiB physical RAM · ${profile.phpTuning || "Existing tuning preserved"}` : "Not reported";
     $("#detailMemoryWarning").textContent = profile?.warning || "Swap is excluded from profile selection. Existing service tuning is retained.";
 
     $("#detailIP").textContent = system.ipAddress;
@@ -1610,7 +1610,8 @@
       }
       if (button.dataset.databaseAction === "delete") {
         if (!await window.LiteCPDialogs.confirm(`Permanently delete database ${database.name} and user ${database.username}? This cannot be undone.`)) return;
-        await api(`/api/databases/${encodeURIComponent(database.id)}`, { method: "DELETE" });
+        const result = await api(`/api/databases/${encodeURIComponent(database.id)}`, { method: "DELETE" });
+        if (result.warning) showToast("Database removed", result.warning, "warning");
       } else {
         const password = await window.LiteCPFeatures.askPassword(`New password for ${database.username}`, true); if (password === null) return;
         const result = await api("/api/databases/password", { method: "PUT", body: { id: database.id, password } });

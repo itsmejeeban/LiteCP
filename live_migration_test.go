@@ -38,7 +38,7 @@ func TestLiveSourceValidationAndPinnedIdentity(t *testing.T) {
 		t.Fatal("mismatched host key was accepted")
 	}
 	args := strings.Join(liveSSHArgs(source, "/private/job"), " ")
-	for _, required := range []string{"StrictHostKeyChecking=yes", "BatchMode=yes", "IdentityAgent=none", "ForwardAgent=no", "/private/job/known_hosts", "root@source.example.com"} {
+	for _, required := range []string{"StrictHostKeyChecking=yes", "BatchMode=yes", "IdentityAgent=none", "ForwardAgent=no", filepath.Join("/private/job", "known_hosts"), "root@source.example.com"} {
 		if !strings.Contains(args, required) {
 			t.Errorf("missing SSH protection %s", required)
 		}

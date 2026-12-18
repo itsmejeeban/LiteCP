@@ -119,11 +119,16 @@ func (a *App) terminateWebsite(ctx context.Context, site Site) error {
 		accounts = next
 	}
 	for _, database := range databases {
-		if err := a.system.DropManagedDatabase(ctx, database); err != nil {
-			return fmt.Errorf("hosting stopped; database removal failed: %w", err)
+		dropErr := a.system.DropManagedDatabase(ctx, database)
+		var cleanupErr *databaseUserCleanupError
+		if dropErr != nil && !errors.As(dropErr, &cleanupErr) {
+			return fmt.Errorf("hosting stopped; database removal failed: %w", dropErr)
 		}
 		if err := a.store.RemoveDatabase(database.ID); err != nil {
 			return err
+		}
+		if cleanupErr != nil {
+			return cleanupErr
 		}
 	}
 	if !a.system.demo {

@@ -47,9 +47,9 @@ test('transient updater defines its own private Go cache paths',()=>{
 
 test('panel updater checks backup capacity before downtime and copies recovery data before binary replacement',()=>{
  const worker=fs.readFileSync('scripts/update-panel.sh','utf8');
- assert.match(worker,/data_kib=\$\(du -sk -- "\$data_dir"/);
+ assert.match(worker,/data_kib=\$\(du -skx --exclude=website-storage\.ext4 -- "\$data_dir"/);
  assert.match(worker,/available_kib < data_kib \+ reserve_kib/);
- assert.match(worker,/check_recovery_space "\$work"[\s\S]*?\nsystemctl stop litecp\r?\ncp -a "\$data_dir" "\$work\/panel-data"[\s\S]*?\nbinary_install_started=1\r?\ninstall -m 0755/);
+ assert.match(worker,/check_recovery_space "\$work"[\s\S]*?\nsystemctl stop litecp[\s\S]*?\ntar --one-file-system --exclude=\.\/website-storage\.ext4 -C "\$data_dir" -cpf - \. \| tar -C "\$work\/panel-data" -xpf -[\s\S]*?\nbinary_install_started=1\r?\ninstall -m 0755/);
  assert.match(worker,/if \[\[ "\$binary_install_started" == 1 \]\]; then\r?\n\s+cp --preserve=mode "\$work\/previous-litecp"/);
 });
 

@@ -10,7 +10,7 @@ function harness(route,configured,aliases=[]){
  return {location,get forwardList(){return created[1].innerHTML},get title(){return document.querySelector('[data-page-view="email"]').querySelector('h1').textContent},get prompts(){return prompts},get calls(){return calls},complete(){(listeners.get('litecp:webmail-status')||[]).forEach(fn=>fn({detail:{configured:true}}))}};
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-test('unconfigured Email tool prompts and opens setup; completion resumes requested tab',async()=>{const h=harness('email/create-mailbox',false);await settle();assert.equal(h.prompts,1);assert.equal(h.location.hash,'#email/configure-webmail');h.complete();assert.equal(h.location.hash,'#email/create-mailbox');await settle();assert.equal(h.prompts,1)});
+test('mailbox tools stay accessible while optional webmail is unconfigured',async()=>{const h=harness('email/create-mailbox',false);await settle();assert.equal(h.prompts,0);assert.equal(h.calls,0);assert.equal(h.location.hash,'#email/create-mailbox');h.complete();assert.equal(h.location.hash,'#email/create-mailbox')});
 test('configured server opens Email tool without setup prompt',async()=>{const h=harness('email/domains',true);await settle();assert.equal(h.location.hash,'#email/domains');assert.equal(h.prompts,0)});
 test('Configure Webmail is accessible without prompting itself',async()=>{const h=harness('email/configure-webmail',false);await settle();assert.equal(h.prompts,0);assert.equal(h.calls,0)});
 

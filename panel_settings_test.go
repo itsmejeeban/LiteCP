@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -19,12 +21,17 @@ func TestCurrentResolverParsing(t *testing.T) {
 }
 
 func TestGlobalTimezoneCatalog(t *testing.T) {
-	content, err := webAssets.ReadFile("web/timezones.json")
+	assets, err := fs.Sub(webAssets, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
+	response := httptest.NewRecorder()
+	panelStaticAssets(assets).ServeHTTP(response, httptest.NewRequest("GET", "/timezones.json", nil))
+	if response.Code != 200 {
+		t.Fatalf("timezone catalog returned HTTP %d", response.Code)
+	}
 	var zones []string
-	if err := json.Unmarshal(content, &zones); err != nil {
+	if err := json.Unmarshal(response.Body.Bytes(), &zones); err != nil {
 		t.Fatal(err)
 	}
 	if len(zones) < 400 {

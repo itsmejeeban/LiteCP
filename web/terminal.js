@@ -7,7 +7,7 @@
   const fit=new FitAddon.FitAddon();terminal.loadAddon(fit);terminal.open(host);
   host.addEventListener("pointerdown",event=>{if(event.button===0)terminal.focus();});
   let id=null,cursor=0,timer=null,pending='',sending=false,generation=0,available=false;
-  connect.disabled=true;status.textContent='Checking terminal availabilityâ€¦';
+  connect.disabled=true;status.textContent='Checking terminal availability…';
   function checkCapabilities(){return fetch('/api/shell-capabilities',{credentials:'same-origin'}).then(async response=>{
     const value=await response.json();if(!response.ok){const error=new Error(value.error||'Cannot check terminal availability. Reload the page to retry.');error.status=response.status;if(response.status===401)window.LiteCP.handleError(error);throw error;}
     available=value.available===true;connect.disabled=!available;
@@ -66,7 +66,7 @@
   async function flush(){if(sending||!id||!pending)return;sending=true;const token=generation,session=id,text=pending.slice(0,12000);pending=pending.slice(text.length);try{await api('POST',{data:encode(text)},'?id='+encodeURIComponent(session));}catch(error){if(token===generation){pending='';status.textContent=error.message;}}finally{sending=false;if(pending)flush();}}
   terminal.onData(data=>{if(id){pending+=data;flush();}});
   async function poll(token){if(!id||token!==generation)return;try{const result=await api('GET',null,'?id='+encodeURIComponent(id)+'&cursor='+cursor);if(token!==generation)return;if(result.reset)terminal.write('\r\n[Older output was trimmed]\r\n');if(result.data)terminal.write(Uint8Array.from(atob(result.data),char=>char.charCodeAt(0)));cursor=result.cursor;if(result.closed){id=null;disconnect.disabled=true;connect.disabled=false;status.textContent='Shell exited';return;}timer=setTimeout(()=>poll(token),100);}catch(error){if(token!==generation)return;status.textContent=error.message;id=null;disconnect.disabled=true;connect.disabled=false;}}
-  connect.onclick=async()=>{if(!available||connect.disabled)return;connect.disabled=true;status.textContent='Connectingâ€¦';try{
+  connect.onclick=async()=>{if(!available||connect.disabled)return;connect.disabled=true;status.textContent='Connecting…';try{
     if(location.protocol!=='https:')throw new Error('Open the panel using HTTPS before entering the root password.');
     let password=await window.LiteCPDialogs.prompt('Enter this server’s root password to open a terminal.', '', {title:'Root authentication',label:'Root password',type:'password',required:true,maxLength:4096,confirmText:'Connect',dismissOnNavigation:true});
     if(password===null){status.textContent='Disconnected';connect.disabled=false;return;}

@@ -1,11 +1,15 @@
 package main
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestWebsiteHomeBoundaries(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("managed website roots use Linux filesystem paths")
+	}
 	site := Site{Domain: "renamed.example.com", Root: "/home/litecp/original.example.com/public_html"}
 	if siteHome(site) != "/home/litecp/original.example.com" || managedSiteRoot(site) != siteHome(site) || sitePublicPath(site) != "public_html" {
 		t.Fatal("renames must retain their saved home")
@@ -33,6 +37,9 @@ func TestWebsiteHomeBoundaries(t *testing.T) {
 }
 
 func TestWebsiteHomeNginxPublicBoundary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Nginx and PHP pool paths use the Linux filesystem")
+	}
 	system := NewSystem(t.TempDir())
 	site := Site{ID: "home-test", Domain: "example.com", Root: defaultSiteRoot("example.com"), AppType: "regular", PHPVersion: "8.3", RuntimeUID: 1500, RuntimeGID: 1500}
 	config := system.nginxConfig(site)

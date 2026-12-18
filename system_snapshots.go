@@ -17,6 +17,25 @@ const snapshotRoot = "/var/backups/litecp/system-snapshots"
 
 var errSnapshotNotRegular = errors.New("select a regular snapshot ZIP")
 
+type snapshotJobStatus struct {
+	State  string `json:"state"`
+	Action string `json:"action"`
+	Result struct {
+		Path string `json:"path"`
+	} `json:"result"`
+}
+
+const snapshotInterrupted = "Snapshot job stopped before completion. Any local files were retained."
+
+func readSnapshotJobStatus() (snapshotJobStatus, []byte, error) {
+	var status snapshotJobStatus
+	content, err := os.ReadFile(filepath.Join(snapshotRoot, "status.json"))
+	if err == nil {
+		err = json.Unmarshal(content, &status)
+	}
+	return status, content, err
+}
+
 func snapshotPath(name string) (string, error) {
 	if name == "" || filepath.Base(name) != name || !strings.HasSuffix(name, ".zip") || strings.ContainsAny(name, "\\\x00\r\n") {
 		return "", fmt.Errorf("Select a ZIP filename from the snapshot folder.")
@@ -42,10 +61,22 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		if r.URL.Query().Get("status") == "1" {
-			content, err := os.ReadFile(filepath.Join(snapshotRoot, "status.json"))
+			snapshotSettingsMu.Lock()
+			defer snapshotSettingsMu.Unlock()
+			status, content, err := readSnapshotJobStatus()
 			if err != nil {
 				writeJSON(w, 200, map[string]string{"state": "idle"})
 				return
+			}
+			if status.State == "queued" || status.State == "running" {
+				if active, err := snapshotJobActive(r.Context()); err == nil && !active {
+					latest, latestContent, err := readSnapshotJobStatus()
+					if err != nil || latest.State == "queued" || latest.State == "running" {
+						writeJSON(w, http.StatusOK, map[string]string{"state": "failed", "action": status.Action, "error": snapshotInterrupted})
+						return
+					}
+					content = latestContent
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.Write(content)
@@ -122,7 +153,7 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.store.AddActivity("System snapshot requested", name, "info")
-		writeJSON(w, 202, map[string]string{"name": name, "message": "Snapshot started. Hosted services pause briefly while data is captured."})
+		writeJSON(w, 202, map[string]string{"name": name, "message": "Live snapshot started. Hosted services stay running during capture."})
 	case http.MethodDelete:
 		a.deleteLocalSystemSnapshot(w, r)
 	default:
@@ -339,7 +370,8 @@ func (a *App) startSnapshotJob(ctx context.Context, action, path, confirmation s
 	if confirmation != "" {
 		args = append(args, "--confirm", confirmation)
 	}
-	if err := writeAtomic(filepath.Join(snapshotRoot, "status.json"), []byte(`{"state":"queued"}`), 0600); err != nil {
+	queued, _ := json.Marshal(map[string]string{"state": "queued", "action": action})
+	if err := writeAtomic(filepath.Join(snapshotRoot, "status.json"), queued, 0600); err != nil {
 		return err
 	}
 	_, err = runCommand(ctx, 10*time.Second, "systemd-run", args...)

@@ -8,11 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestNativeBackupCreationIncludesPrivateFilesAndAllDatabaseDumps(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("native backup creation requires Linux directory-descriptor checks")
+	}
 	home := t.TempDir()
 	public := filepath.Join(home, "public_html")
 	privateData := bytes.Repeat([]byte("private application data that must be restored\n"), 180000)

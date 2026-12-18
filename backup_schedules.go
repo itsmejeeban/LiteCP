@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -37,6 +38,7 @@ func (s *Store) saveBackupSchedule(value BackupSchedule, remove bool) error {
 		if item.ID == value.ID {
 			found = true
 			if !remove {
+				value.LastRun, value.Status = item.LastRun, item.Status
 				next = append(next, value)
 			}
 		} else {
@@ -176,11 +178,51 @@ func backupScheduleDue(cron string, now time.Time) bool {
 	}
 	day := cronFieldMatches(f[2], now.Day(), 1, 31)
 	week := cronFieldMatches(f[4], int(now.Weekday()), 0, 7) || (now.Weekday() == 0 && cronFieldMatches(f[4], 7, 0, 7))
-	if f[2] != "*" && f[4] != "*" {
+	if !strings.HasPrefix(f[2], "*") && !strings.HasPrefix(f[4], "*") {
 		return day || week
 	}
 	return day && week
 }
+
+func (s *Store) claimBackupSchedules(now time.Time) ([]BackupSchedule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var due []BackupSchedule
+	original := append([]BackupSchedule(nil), s.cfg.BackupSchedules...)
+	for i := range s.cfg.BackupSchedules {
+		schedule := &s.cfg.BackupSchedules[i]
+		if !schedule.Enabled || schedule.Status == "Running" || schedule.LastRun.Unix()/60 == now.Unix()/60 || !schedule.due(now) {
+			continue
+		}
+		schedule.LastRun, schedule.Status = now, "Running"
+		due = append(due, *schedule)
+	}
+	if len(due) > 0 {
+		if err := s.saveLocked(); err != nil {
+			s.cfg.BackupSchedules = original
+			return nil, err
+		}
+	}
+	return due, nil
+}
+
+func (s *Store) finishBackupSchedule(id string, started time.Time, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.BackupSchedules {
+		item := &s.cfg.BackupSchedules[i]
+		if item.ID == id && item.Status == "Running" && item.LastRun.Equal(started) {
+			item.Status = status
+			if err := s.saveLocked(); err != nil {
+				item.Status = "Running"
+				return err
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func (a *App) startBackupSchedules() {
 	if a.system.demo {
 		return
@@ -189,32 +231,28 @@ func (a *App) startBackupSchedules() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
-			if !a.mutationMu.TryLock() {
-				continue
-			}
 			now := time.Now()
 			if location, err := time.LoadLocation(a.store.Settings().Timezone); err == nil {
 				now = now.In(location)
 			}
-			for _, schedule := range a.store.backupSchedulesList() {
-				if !schedule.Enabled || schedule.LastRun.Unix()/60 == now.Unix()/60 || !schedule.due(now) {
-					continue
-				}
-				schedule.LastRun = now
-				schedule.Status = "Running"
-				if a.store.saveBackupSchedule(schedule, false) != nil {
-					continue
-				}
-				err := a.runBackupSchedule(schedule)
-				if err != nil {
-					schedule.Status = "Failed: " + err.Error()
-				} else {
-					schedule.Status = "Completed"
-				}
-				_ = a.store.saveBackupSchedule(schedule, false)
-				a.store.AddActivity("Scheduled backup", schedule.Name+": "+schedule.Status, "info")
+			due, err := a.store.claimBackupSchedules(now)
+			if err != nil {
+				continue
 			}
-			a.mutationMu.Unlock()
+			for _, schedule := range due {
+				go func(schedule BackupSchedule) {
+					backupRequestWorker.Lock()
+					defer backupRequestWorker.Unlock()
+					status := "Completed"
+					if err := a.runBackupSchedule(schedule); err != nil {
+						status = "Failed: " + err.Error()
+					}
+					if err := a.store.finishBackupSchedule(schedule.ID, schedule.LastRun, status); err != nil {
+						a.store.AddActivity("Backup history error", schedule.Name+": schedule result could not be saved.", "warning")
+					}
+					a.store.AddActivity("Scheduled backup", schedule.Name+": "+status, "info")
+				}(schedule)
+			}
 		}
 	}()
 }
@@ -244,54 +282,96 @@ func (a *App) runBackupSchedule(schedule BackupSchedule) error {
 		grouped := backupRunDestination(*destination, started)
 		destination = &grouped
 	}
+	var failures []error
 	for _, site := range sites {
-		backup, err := a.system.CreateBackup(ctx, site, a.store.websiteBackupDatabases(site.ID))
-		if err != nil {
-			return fmt.Errorf("%s: %w", site.Domain, err)
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
 		}
-		backup.RunFolder = backupRunFolder(started)
-		backup.ScheduleID = schedule.ID
-		var uploadErr error
-		if destination != nil {
-			backup.DestinationID = destination.ID
-			backup.DestinationName = destination.Name
-			backup.RemotePath, uploadErr = a.system.UploadBackup(ctx, *destination, backup.Path)
-			if uploadErr != nil {
-				backup.Status = "remote failed"
-				backup.FailureReason = uploadErr.Error()
-			}
+		if err := a.runScheduledSiteBackup(ctx, schedule, site, destination, started); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", site.Domain, err))
 		}
-		if err = a.store.AddBackup(backup); err != nil {
+	}
+	return errors.Join(failures...)
+}
+
+func (a *App) runScheduledSiteBackup(ctx context.Context, schedule BackupSchedule, site Site, destination *BackupDestination, started time.Time) error {
+	id, err := randomToken(16)
+	if err != nil {
+		return err
+	}
+	job := Backup{ID: id, SiteID: site.ID, Domain: site.Domain, ScheduleID: schedule.ID,
+		RunFolder: backupRunFolder(started), CreatedAt: time.Now().UTC(), Status: "creating"}
+	if destination != nil {
+		job.DestinationID, job.DestinationName = destination.ID, destination.Name
+	}
+	// Reserve the same per-site history slot used by manual backups before releasing the panel lock.
+	a.mutationMu.Lock()
+	current := a.store.SiteByID(site.ID)
+	if current == nil {
+		a.mutationMu.Unlock()
+		return errors.New("website no longer exists")
+	}
+	job.Domain = current.Domain
+	databases := a.store.websiteBackupDatabases(site.ID)
+	err = a.store.saveBackupRequest(job, true)
+	a.mutationMu.Unlock()
+	if err != nil {
+		return err
+	}
+	backup, err := a.system.CreateBackup(ctx, *current, databases)
+	if err != nil {
+		job.Status, job.FailureReason, job.FailedAt = "failed", err.Error(), time.Now().UTC()
+		return errors.Join(err, a.store.saveBackupRequest(job, false))
+	}
+	backup.ID, backup.RunFolder = job.ID, job.RunFolder
+	backup.ScheduleID = schedule.ID
+	var uploadErr error
+	if destination != nil {
+		backup.DestinationID, backup.DestinationName = job.DestinationID, job.DestinationName
+		backup.Status = "uploading"
+		if err = a.store.saveBackupRequest(backup, false); err != nil {
 			return err
 		}
+		backup.RemotePath, uploadErr = a.system.UploadBackup(ctx, *destination, backup.Path)
 		if uploadErr != nil {
-			return uploadErr
+			backup.Status = "remote failed"
+			backup.FailureReason = uploadErr.Error()
+			backup.FailedAt = time.Now().UTC()
+		} else {
+			backup.Status = "complete"
 		}
-		if backup.RemotePath != "" {
-			if err := a.system.RemoveBackupFile(backup.Path); err != nil {
+	}
+	if err = a.store.saveBackupRequest(backup, false); err != nil {
+		return err
+	}
+	if uploadErr != nil {
+		return uploadErr
+	}
+	if backup.RemotePath != "" {
+		if err := a.system.RemoveBackupFile(backup.Path); err != nil {
+			return err
+		}
+	}
+	// Administrator explicitly authorizes pruning through the saved retention count.
+	if schedule.Keep > 0 {
+		a.store.mu.RLock()
+		items := append([]Backup{}, a.store.cfg.Backups...)
+		a.store.mu.RUnlock()
+		count := 0
+		for _, old := range items {
+			if old.ScheduleID != schedule.ID || old.SiteID != site.ID || old.Status != "complete" {
+				continue
+			}
+			count++
+			if count <= schedule.Keep {
+				continue
+			}
+			if err = a.system.RemoveBackupFile(old.Path); err != nil {
 				return err
 			}
-		}
-		// Administrator explicitly authorizes pruning through the saved retention count.
-		if schedule.Keep > 0 {
-			a.store.mu.RLock()
-			items := append([]Backup{}, a.store.cfg.Backups...)
-			a.store.mu.RUnlock()
-			count := 0
-			for _, old := range items {
-				if old.ScheduleID != schedule.ID || old.SiteID != site.ID {
-					continue
-				}
-				count++
-				if count <= schedule.Keep {
-					continue
-				}
-				if err = a.system.RemoveBackupFile(old.Path); err != nil {
-					return err
-				}
-				if err = a.store.RemoveBackups(map[string]bool{old.ID: true}); err != nil {
-					return err
-				}
+			if err = a.store.RemoveBackups(map[string]bool{old.ID: true}); err != nil {
+				return err
 			}
 		}
 	}

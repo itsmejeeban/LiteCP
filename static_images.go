@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -11,6 +12,36 @@ import (
 	"sync"
 	"time"
 )
+
+func panelStaticAssets(assets fs.FS) http.Handler {
+	static := cachedImageAssets(http.FileServer(http.FS(assets)), assets)
+	var once sync.Once
+	var supported []byte
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/timezones.json" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			once.Do(func() {
+				data, err := fs.ReadFile(assets, "timezones.json")
+				var zones []string
+				if err != nil || json.Unmarshal(data, &zones) != nil {
+					return
+				}
+				available := make([]string, 0, len(zones))
+				for _, zone := range zones {
+					if _, err := time.LoadLocation(zone); err == nil {
+						available = append(available, zone)
+					}
+				}
+				supported, _ = json.Marshal(available)
+			})
+			if supported != nil {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				http.ServeContent(w, r, "timezones.json", time.Time{}, bytes.NewReader(supported))
+				return
+			}
+		}
+		static.ServeHTTP(w, r)
+	})
+}
 
 // Cache public embedded image assets only; HTML and authenticated API responses
 // retain their existing cache policy. Versioned URLs can be reused across visits.

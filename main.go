@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "7.0.12"
+var version = "8.0.0"
 var buildRevision = ""
 
 //go:embed web/*
@@ -542,7 +542,7 @@ func (a *App) routeMux() *http.ServeMux {
 	if err != nil {
 		panic(err)
 	}
-	static := cachedImageAssets(http.FileServer(http.FS(webFS)), webFS)
+	static := panelStaticAssets(webFS)
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			http.NotFound(w, r)

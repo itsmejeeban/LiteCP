@@ -1,6 +1,16 @@
 import types, importlib.util, pathlib, tempfile, unittest, zipfile, json, hashlib, os
 spec=importlib.util.spec_from_file_location('snapshot',pathlib.Path(__file__).with_name('system-snapshot.py'));s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
 class SnapshotTests(unittest.TestCase):
+ def test_failed_restore_cleans_staging(self):
+  from unittest.mock import patch
+  def reject(source, stage):
+   (stage/'partially-extracted').write_text('fixture')
+   raise ValueError('checksum mismatch')
+  with patch.object(s,'inspect',side_effect=reject):
+   with self.assertRaisesRegex(ValueError,'checksum mismatch'):
+    s.restore(s.BASE/'invalid.zip','RESTORE ENTIRE LITECP')
+  self.assertEqual(list(s.BASE.glob('restore-stage-*')),[])
+
  def test_memory_admission_does_not_change_normal_or_inspection(self):
   self.assertIsNone(s.acquire_memory_slot(False,'create','unused'))
   self.assertIsNone(s.acquire_memory_slot(True,'inspect','unused'))
@@ -100,16 +110,74 @@ class SnapshotTests(unittest.TestCase):
   with patch.object(s,'SERVICE_CONFIGS',[str(optional)]),patch.object(s,'managed_configs',return_value=[str(optional)]),patch.object(s,'run',return_value=b''),patch.object(s.subprocess,'run',return_value=types.SimpleNamespace(returncode=1,stdout=b'')),patch.object(s,'php_units',return_value=[]),patch.object(s,'pause_containers',return_value=[]):
    self.assertTrue(s.restore(path,'RESTORE ENTIRE LITECP')['restored'])
   self.assertEqual(optional.read_text(),'destination signer config')
- def test_creation_keeps_panel_proxy_running(self):
-  original=s.php_units
-  try:
-   s.php_units=lambda:['php83-php-fpm.service']
-   units=s.creation_pause_units()
-   self.assertNotIn('nginx',units)
-   self.assertNotIn('litecp',units)
-   self.assertIn('php83-php-fpm.service',units)
-   self.assertIn('dovecot',units)
-  finally:s.php_units=original
+ def test_live_creation_does_not_stop_services_or_containers(self):
+  from unittest.mock import patch
+  import sys
+  path=s.BASE/'live.zip'
+  result={'path':str(path),'size':1}
+  lock=types.SimpleNamespace(LOCK_EX=2,LOCK_NB=4,flock=lambda file,flags:None)
+  with patch.dict(sys.modules,{'fcntl':lock}),patch.object(s.os,'geteuid',return_value=0,create=True),\
+       patch.object(sys,'argv',['snapshot.py','create',str(path)]),patch.object(s,'create',return_value=result) as create,\
+       patch.object(s.subprocess,'run') as command,patch.object(s,'pause_containers') as pause,patch.object(s,'resume_containers') as resume:
+   s.main()
+  create.assert_called_once_with(path)
+  command.assert_not_called()
+  pause.assert_not_called()
+  resume.assert_not_called()
+  self.assertEqual(json.loads((s.BASE/'status.json').read_text())['state'],'complete')
+ def test_live_mysql_dump_skips_table_locks_and_gtid_export(self):
+  from unittest.mock import patch
+  for version in ('8.4.13','10.11.14-MariaDB'):
+   with self.subTest(version=version),patch.object(s,'run',return_value=b'') as query,patch.object(s.subprocess,'run') as mysql:
+    s.dump_snapshot_databases(self.root/'db.sql',['site_db'],version,True)
+    self.assertIn('information_schema.TABLES',query.call_args.args[0][-1])
+    args=mysql.call_args.args[0]
+    self.assertIn('--single-transaction',args)
+    self.assertIn('--skip-lock-tables',args)
+    self.assertEqual('--set-gtid-purged=OFF' in args,'MariaDB' not in version)
+ def test_live_mysql_dump_rejects_non_transactional_tables(self):
+  from unittest.mock import patch
+  with patch.object(s,'run',return_value=b'site_db\tlegacy\tMyISAM\n'),patch.object(s.subprocess,'run') as command:
+   with self.assertRaisesRegex(ValueError,'site_db.legacy uses MyISAM'):
+    s.dump_snapshot_databases(self.root/'db.sql',['site_db'],'8.4.13',True)
+  command.assert_not_called()
+ def test_live_file_is_retried_and_manifest_matches_captured_bytes(self):
+  from unittest.mock import patch
+  source=self.root/'active.txt';source.write_bytes(b'old data')
+  archive_path=self.root/'capture.zip'
+  fstat=os.fstat
+  calls=0
+  def changing_source(fd):
+   nonlocal calls
+   calls+=1
+   if calls==2:source.write_bytes(b'new file data')
+   return fstat(fd)
+  with zipfile.ZipFile(archive_path,'w') as archive,patch.object(s.os,'fstat',side_effect=changing_source):
+   metadata=s.capture_file(archive,'active.txt',source,self.root)
+  with zipfile.ZipFile(archive_path) as archive:
+   self.assertEqual(archive.namelist(),['active.txt'])
+   self.assertEqual(archive.read('active.txt'),b'new file data')
+  self.assertEqual(metadata['sha256'],hashlib.sha256(b'new file data').hexdigest())
+  self.assertEqual(metadata['size'],len(b'new file data'))
+ def test_roundcube_backup_captures_committed_wal_while_source_is_open(self):
+  import contextlib, sqlite3, sys
+  source=self.root/'webmail.db'
+  with contextlib.closing(sqlite3.connect(str(source))) as database:
+   database.execute('PRAGMA journal_mode=WAL')
+   database.execute('CREATE TABLE contacts (name TEXT)')
+   database.execute("INSERT INTO contacts VALUES ('Example')")
+   database.commit()
+   self.assertTrue(pathlib.Path(str(source)+'-wal').exists())
+   copy=self.root/'mail-backup.db'
+   s.run([sys.executable,'-I','-c',s.SQLITE_ONLINE_BACKUP,str(source),str(copy)])
+   with contextlib.closing(sqlite3.connect(str(copy))) as backup:
+    self.assertEqual(backup.execute('SELECT name FROM contacts').fetchone(),('Example',))
+   helper={'__name__':'roundcube_snapshot_test'}
+   exec(s.SQLITE_ONLINE_BACKUP,helper)
+   legacy=types.SimpleNamespace(execute=database.execute,iterdump=database.iterdump)
+   with contextlib.closing(sqlite3.connect(':memory:')) as backup:
+    helper['copy_database'](legacy,backup)
+    self.assertEqual(backup.execute('SELECT name FROM contacts').fetchone(),('Example',))
  def test_partial_pause_retains_recovery_list(self):
   original=s.run;original_which=s.shutil.which;ids=[]
   try:
@@ -136,6 +204,10 @@ class SnapshotTests(unittest.TestCase):
   finally:s.run=original;s.shutil.which=original_which
  def test_round_trip_checksums_modes_and_stage(self):
   path=s.BASE/'test.zip';s.create(path);stage=self.root/'stage';stage.mkdir();m=s.inspect(path,stage);self.assertEqual(m['format'],'litecp-system-snapshot');self.assertEqual((stage/'data/websites/index.php').read_text(),'<?php echo "snapshot";')
+ def test_completed_snapshot_cannot_overwrite_an_existing_archive(self):
+  path=s.BASE/'existing.zip';path.write_bytes(b'keep existing backup')
+  with self.assertRaises(FileExistsError):s.create(path)
+  self.assertEqual(path.read_bytes(),b'keep existing backup')
  def test_live_quota_image_is_not_captured(self):
   pathlib.Path(s.ROOTS['panel'],'website-storage.ext4').write_bytes(b'live filesystem image')
   path=s.BASE/'quota.zip';s.create(path);s.inspect(path)
@@ -164,7 +236,9 @@ class SnapshotTests(unittest.TestCase):
   with self.assertRaises(ValueError):s.inspect(path)
  def test_rejects_external_symlink(self):
   pathlib.Path(s.ROOTS['websites'],'escape').symlink_to('/etc/shadow')
-  with self.assertRaises(ValueError):s.create(s.BASE/'test.zip')
+  path=s.BASE/'test.zip'
+  with self.assertRaises(ValueError):s.create(path)
+  self.assertFalse(path.exists())
  def test_rejects_os_mismatch(self):
   path=s.BASE/'test.zip';s.create(path);s.osinfo=lambda:('other','1')
   with self.assertRaises(ValueError):s.inspect(path)

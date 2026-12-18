@@ -250,6 +250,12 @@ func (s *System) createManagedDatabaseWithAuth(ctx context.Context, name, userna
 	return nil
 }
 
+type databaseUserCleanupError struct{ cause error }
+
+func (e *databaseUserCleanupError) Error() string {
+	return "The database was deleted, but removing its MySQL user failed: " + e.cause.Error()
+}
+
 func (s *System) DropManagedDatabase(ctx context.Context, database ManagedDatabase) error {
 	if err := validateDatabaseObjects(database.Name, database.Username); err != nil {
 		return err
@@ -257,10 +263,25 @@ func (s *System) DropManagedDatabase(ctx context.Context, database ManagedDataba
 	if s.demo {
 		return nil
 	}
-	sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'localhost'; FLUSH PRIVILEGES;", database.Name, database.Username)
 	client := firstAvailableCommand("mysql", "mariadb")
-	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch", "--binary-mode"); err != nil {
-		return fmt.Errorf("delete database: %w", err)
+	return dropDatabaseAndUser(ctx, database, func(ctx context.Context, query string) (string, error) {
+		return runCommandInput(ctx, 30*time.Second, query, client, "--protocol=socket", "--user=root", "--batch", "--binary-mode", "--skip-column-names")
+	})
+}
+
+func dropDatabaseAndUser(ctx context.Context, database ManagedDatabase, query func(context.Context, string) (string, error)) error {
+	if _, err := query(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", database.Name)); err != nil {
+		// A cancelled connection may lose the server's reply after MySQL committed the drop.
+		found, checkErr := query(context.WithoutCancel(ctx), fmt.Sprintf("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '%s';", database.Name))
+		if checkErr != nil {
+			return fmt.Errorf("could not verify whether MySQL deleted the database: %w", errors.Join(err, checkErr))
+		}
+		if strings.TrimSpace(found) != "" {
+			return fmt.Errorf("delete database: %w", err)
+		}
+	}
+	if _, err := query(context.WithoutCancel(ctx), fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';", database.Username)); err != nil {
+		return &databaseUserCleanupError{cause: err}
 	}
 	return nil
 }
@@ -275,7 +296,7 @@ func (s *System) ResetDatabasePassword(ctx context.Context, database ManagedData
 	if s.demo {
 		return nil
 	}
-	sql := fmt.Sprintf("ALTER USER '%s'@'localhost' %s; FLUSH PRIVILEGES;", database.Username, s.databaseUserIdentification(password, database.LegacyAuth))
+	sql := fmt.Sprintf("ALTER USER '%s'@'localhost' %s;", database.Username, s.databaseUserIdentification(password, database.LegacyAuth))
 	client := firstAvailableCommand("mysql", "mariadb")
 	if _, err := runCommandInput(ctx, 30*time.Second, sql, client, "--protocol=socket", "--user=root", "--batch", "--binary-mode"); err != nil {
 		return errors.New("could not reset the database password; check the database service and password policy")

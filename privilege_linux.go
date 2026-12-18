@@ -224,7 +224,7 @@ func runUnprivilegedWeb() error {
 	if err != nil {
 		return err
 	}
-	static := cachedImageAssets(http.FileServer(http.FS(webFS)), webFS)
+	static := panelStaticAssets(webFS)
 	mux := (&App{}).routeMux() // Registration only: privileged handlers are never called here.
 	policy := &staticPolicy{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

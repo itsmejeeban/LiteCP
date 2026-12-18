@@ -38,6 +38,8 @@ function panel(script, api, options = {}) {
     prepend() {}
     before() {}
     after() {}
+    reset() {}
+    replaceChildren(...children) { this.children = children; this.innerHTML = ''; }
     remove() {}
     focus() { document.activeElement = this; }
     scrollIntoView() {}
@@ -45,7 +47,15 @@ function panel(script, api, options = {}) {
     addEventListener(name, listener) { this.listeners[name] = listener; }
   }
   function element(selector) {
-    if (!nodes.has(selector)) nodes.set(selector, new Element());
+    if (!nodes.has(selector)) {
+      nodes.set(selector, new Element());
+      if (selector === '#applicationHostingForm') {
+        nodes.get(selector).elements = {
+          siteID: element('#applicationWebsite'), version: element('#applicationVersion'),
+          command: element('#applicationCommand'), setupCommand: element('#applicationSetup')
+        };
+      }
+    }
     return nodes.get(selector);
   }
   const document = {
@@ -57,6 +67,7 @@ function panel(script, api, options = {}) {
   const features = { render() {}, navigate(page) { navigations.push(page); }, activity() {} };
   const cp = {
     api,
+    hostingTools: Object.create(null),
     escapeHTML: value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])),
     activityTimestamp: value => value,
     formatDateTime: value => value,
@@ -136,7 +147,7 @@ test('editing an application preserves an intentionally empty setup command', as
   ui.cp.navigate('applications');
   await tick();
   const page = ui.created.find(node => node.dataset.pageView === 'applications');
-  await page.listeners.click({ target: { closest: selector => selector === '[data-app-edit]' ? { dataset: { appEdit: 'site1' } } : null } });
+  await page.listeners.click({ target: { closest: selector => selector.includes('[data-app-edit]') ? { dataset: { appEdit: 'site1' } } : null } });
   assert.equal(ui.element('#applicationSetup').value, '');
   assert.equal(ui.element('#applicationCommand').value, 'python app.py');
   assert.equal(ui.element('#applicationWebsite').value, 'site1');

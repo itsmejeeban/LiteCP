@@ -1,10 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function setup(action){
  const source=fs.readFileSync('web/app.js','utf8'),start=source.indexOf('  async function handleSiteAction('),end=source.indexOf('  async function handlePHPChange(',start);
- let answer,request;const waiting=new Promise(resolve=>answer=resolve),calls=[],button={dataset:{siteAction:action,id:'site1'},disabled:false};
+ let answer,request;const waiting=new Promise(resolve=>answer=resolve),calls=[],button={dataset:{siteAction:action,id:'site1'},disabled:false,classList:{add(){},remove(){}}};
  const state={sites:[{id:'site1',domain:'fixture.example.test',ssl:false}],settings:{email:''}};
  const dialogs={confirm:(message,options)=>{request={message,options};return waiting;},prompt:(message,value,options)=>{request={message,value,options};return waiting;}};
- const context={currentState:state,window:{LiteCPDialogs:dialogs},api:async(url,options)=>{calls.push({url,options});return state;},showToast(){},handleError(error){throw error;},renderAll(){},encodeURIComponent};
+ const context={currentState:state,window:{LiteCPDialogs:dialogs},api:async(url,options)=>{calls.push({url,options});return state;},showToast(){return {remove(){}}},handleError(error){throw error;},renderAll(){},encodeURIComponent};
  vm.runInNewContext(source.slice(start,end)+'\nthis.run=handleSiteAction;',context);
  return {answer,calls,button,request:()=>request,run:()=>context.run({target:{closest:()=>button}})};
 }
