@@ -32,6 +32,11 @@
 #sitesTable .website-bandwidth-link span{display:block}
 #sitesTable .website-bandwidth-link:hover{text-decoration:underline}
 #sitesTable .website-bandwidth-link:focus-visible{outline:2px solid var(--teal);outline-offset:3px}
+#sitesTable .website-application-convert{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:1px 6px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--ink);cursor:pointer;vertical-align:middle}
+#sitesTable .website-application-convert::after{content:"";width:5px;height:5px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:translateY(-2px) rotate(45deg)}
+#sitesTable .website-application-convert:hover{border-color:var(--muted)}
+#sitesTable .website-application-convert:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+#sitesTable .website-application-convert:disabled{opacity:.55;cursor:wait}
 
 #sitesTable .website-suspended > td { background: #fee2e2; }
 :root[data-theme="dark"] #sitesTable .website-suspended > td { background: #492127; }
@@ -61,6 +66,7 @@
 
 @media (max-width: 1250px) {
   #sitesTable, #databasesTable { overflow: visible; }
+  #sitesTable .website-application-convert { min-height: 44px; }
   #sitesTable .websites-table, #databasesTable .data-table { display: block; min-width: 0; width: 100%; }
   #sitesTable colgroup { display: none; }
   #sitesTable thead, #sitesTable .websites-table thead tr,

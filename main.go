@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.11"
+var version = "8.0.12"
 var buildRevision = ""
 
 //go:embed web/*
@@ -418,6 +418,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/sites/wordpress/setup", only(http.MethodPost, a.withAuth(a.completeWordPressSetup)))
 	mux.HandleFunc("/api/sites/ssl", only(http.MethodPost, a.withAuth(a.enableSSL)))
 	mux.HandleFunc("/api/sites/cron", only(http.MethodPost, a.withAuth(a.toggleCron)))
+	mux.HandleFunc("/api/sites/convert-whmcs", only(http.MethodPost, a.withAuth(a.convertWebsiteWHMCS)))
 	mux.HandleFunc("/api/sites/php", only(http.MethodPost, a.withAuth(a.changeSitePHP)))
 	mux.HandleFunc("/api/sites/php-settings", a.withAuth(a.sitePHPSettings))
 	mux.HandleFunc("/api/sites/redis", a.withAuth(a.websiteRedis))

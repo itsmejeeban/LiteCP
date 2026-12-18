@@ -99,6 +99,7 @@
   "/api/settings",
   "/api/sites",
   "/api/sites/",
+  "/api/sites/convert-whmcs",
   "/api/sites/cron",
   "/api/sites/dns",
   "/api/sites/redis",

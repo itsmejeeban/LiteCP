@@ -99,11 +99,31 @@ func waitApplicationMaintenance(ctx context.Context,endpoint,domain string,timeo
 func(s *System) writeApplicationRouting(ctx context.Context,site Site,next []byte)error{
  path,_:=s.nginxPaths(site.Domain);return writeApplicationRoutingFile(ctx,path,next)
 }
-func writeApplicationRoutingFile(ctx context.Context,path string,next []byte)error{
- original,err:=os.ReadFile(path);if err!=nil{return err}
- if err=writeAtomic(path,next,0644);err!=nil{return err}
- if _,err=runCommand(ctx,15*time.Second,"nginx","-t");err==nil{_,err=runCommand(ctx,15*time.Second,"systemctl","reload","nginx")}
- if err!=nil{if restoreErr:=writeAtomic(path,original,0644);restoreErr!=nil{return fmt.Errorf("%v; routing recovery failed: %w",err,restoreErr)};if _,restoreErr:=runCommand(context.Background(),15*time.Second,"systemctl","reload","nginx");restoreErr!=nil{return fmt.Errorf("%v; previous routing reload failed: %w",err,restoreErr)}};return err
+func writeApplicationRoutingFile(ctx context.Context, path string, next []byte) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode().Perm()
+	original, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err = writeAtomic(path, next, mode); err != nil {
+		return err
+	}
+	if _, err = runCommand(ctx, 15*time.Second, "nginx", "-t"); err == nil {
+		_, err = runCommand(ctx, 15*time.Second, "systemctl", "reload", "nginx")
+	}
+	if err != nil {
+		if restoreErr := writeAtomic(path, original, mode); restoreErr != nil {
+			return fmt.Errorf("%v; routing recovery failed: %w", err, restoreErr)
+		}
+		if _, restoreErr := runCommand(context.Background(), 15*time.Second, "systemctl", "reload", "nginx"); restoreErr != nil {
+			return fmt.Errorf("%v; previous routing reload failed: %w", err, restoreErr)
+		}
+	}
+	return err
 }
 var applicationCertificatePattern=regexp.MustCompile(`(?m)^\s*(ssl_certificate|ssl_certificate_key)\s+([^;\s]+);`)
 func(s *System) preserveApplicationNginx(site Site,app *ApplicationHosting)([]byte,error){

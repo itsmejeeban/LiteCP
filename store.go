@@ -26,6 +26,7 @@ type Site struct {
 	AppType          string                 `json:"appType"`
 	ApacheAuthRoutes []string               `json:"apacheAuthRoutes,omitempty"`
 	AppVersion       string                 `json:"appVersion,omitempty"`
+	AdoptedWHMCS     bool                   `json:"adoptedWhmcs,omitempty"`
 	PHPVersion       string                 `json:"phpVersion"`
 	RuntimeUID       int                    `json:"runtimeUid,omitempty"`
 	RuntimeGID       int                    `json:"runtimeGid,omitempty"`
@@ -243,7 +244,7 @@ func OpenStore(dataDir string) (*Store, error) {
 			store.cfg.Sites[i].PHPVersion = "8.3"
 			changed = true
 		}
-		if store.cfg.Sites[i].AppType == "whmcs" && store.cfg.Sites[i].AppVersion == "" {
+		if store.cfg.Sites[i].AppType == "whmcs" && store.cfg.Sites[i].AppVersion == "" && !store.cfg.Sites[i].AdoptedWHMCS {
 			// Existing installations used the WHMCS 8.13 compatibility matrix.
 			store.cfg.Sites[i].AppVersion = "8.13"
 			changed = true

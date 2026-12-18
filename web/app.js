@@ -1174,7 +1174,16 @@
     if (button.dataset.siteAction === "bandwidth") { window.LiteCP.openWebsiteTraffic?.(site.id); return; }
     button.disabled = true;
     try {
-      if (button.dataset.siteAction === "domain") {
+      if (button.dataset.siteAction === "convert-whmcs") {
+        if (!canConvertWebsiteToWHMCS(site)) return;
+        const accepted = await window.LiteCPDialogs.confirm(
+          `Register the existing WHMCS installation on ${site.domain} and enable its default cron every five minutes?\n\nLiteCP will keep PHP ${site.phpVersion}, the website files and the database. Matching custom WHMCS jobs will be disabled to prevent duplicate runs.`,
+          { title: "Convert website to WHMCS", confirmText: "Convert and enable cron" }
+        );
+        if (!accepted) return;
+        await api("/api/sites/convert-whmcs", { method: "POST", body: { id: site.id, enableCron: true } });
+        showToast("WHMCS enabled", `The default cron for ${site.domain} runs every five minutes.`);
+      } else if (button.dataset.siteAction === "domain") {
         const domain = await window.LiteCPDialogs.prompt(`Enter the new domain for ${site.domain}. Website files, databases and cron jobs will be preserved. SSL must be enabled again for the new domain.`, site.domain, { title: "Edit website domain", label: "Domain name", required: true, confirmText: "Update domain", placeholder: "example.com" });
         if (!domain) return;
         const normalized = String(domain).trim().toLowerCase();
@@ -1909,6 +1918,10 @@
     const labels={node:"Node.js",python:"Python",ruby:"Ruby"},enabled=currentState?.settings?.applicationHosting||{};
     return Object.keys(labels).filter(key=>enabled[key]).map(key=>`<button type="button" data-site-runtime="${key}" data-runtime-site="${escapeHTML(site.id)}" title="Select ${labels[key]} version" aria-label="${labels[key]} version for ${escapeHTML(site.domain)}"><img src="assets/sidebar/runtime-${key}.svg?v=3.7.2" width="28" height="28" alt=""><span class="site-action-label">${labels[key]}</span></button>`).join("");
   }
+  function canConvertWebsiteToWHMCS(site) {
+    return currentState && !currentState.accessRole && site.appType === "regular" && !site.application;
+  }
+
   function renderApplicationLogo(site) {
     const runtimeNames = {node: "Node.js", python: "Python", ruby: "Ruby"};
     const runtime = site.application;
@@ -1921,6 +1934,13 @@
     const name = type === "wordpress" ? "WordPress" : type === "whmcs" ? "WHMCS" : "PHP";
     const detail = site.appVersion ? `${name} ${site.appVersion}` : name;
     const logoSource = type === "wordpress" ? "logo-wordpress.png?v=provided-1" : `logo-${type}.svg${type === "whmcs" ? "?v=dark-panel-1" : ""}`;
+    if (canConvertWebsiteToWHMCS(site)) {
+      const label = escapeHTML(`Convert ${site.domain} to WHMCS`);
+      return `<button type="button" class="website-application-convert" data-site-action="convert-whmcs"
+        data-id="${escapeHTML(site.id)}" title="${label}" aria-label="${label}" aria-haspopup="dialog">
+        <span class="application-logo application-logo-php"><img src="${logoSource}" alt=""></span>
+      </button>`;
+    }
     return `<span class="application-logo application-logo-${type}" title="${escapeHTML(detail)}"><img src="${logoSource}" alt="${escapeHTML(name)} logo"></span>`;
   }
 

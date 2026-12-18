@@ -570,13 +570,20 @@ func (s *System) SetCron(site Site, enabled bool) error {
 		cronScript = filepath.Join(site.Root, "wp-cron.php")
 	}
 	phpBinary := s.phpBinary(site.PHPVersion)
+	if strings.ContainsAny(phpBinary+cronScript, "%\r\n\x00") {
+		return errors.New("cron paths cannot contain percent signs or line breaks")
+	}
 	if !s.demo {
 		if _, err := os.Stat(phpBinary); err != nil {
 			return fmt.Errorf("PHP %s CLI is unavailable: %w", site.PHPVersion, err)
 		}
 	}
 	cronUser := "root"
-	command := fmt.Sprintf("/usr/bin/setpriv --reuid=%d --regid=%d --clear-groups %s -q %s", site.RuntimeUID, site.RuntimeGID, phpBinary, cronScript)
+	setpriv := fmt.Sprintf("/usr/bin/setpriv --reuid=%d --regid=%d --clear-groups", site.RuntimeUID, site.RuntimeGID)
+	if site.AdoptedWHMCS {
+		setpriv += " --no-new-privs"
+	}
+	command := fmt.Sprintf("%s %s -q %s", setpriv, cronShellQuote(phpBinary), cronShellQuote(cronScript))
 	if s.hasHostingBoundary(site) {
 		if !hostingRuntimeEligible(site) || s.usesPHP73Container(site.PHPVersion) {
 			return errors.New("website needs a valid hosting isolation boundary")
@@ -587,7 +594,7 @@ func (s *System) SetCron(site Site, enabled bool) error {
 		command = s.hostingCronCommand(site, phpBinary, "-q", cronScript)
 	}
 	if s.usesPHP73Container(site.PHPVersion) {
-		command = fmt.Sprintf("/usr/bin/podman exec --user %d:%d litecp-php73 php -q %s", site.RuntimeUID, site.RuntimeGID, cronScript)
+		command = fmt.Sprintf("/usr/bin/podman exec --user %d:%d litecp-php73 php -q %s", site.RuntimeUID, site.RuntimeGID, cronShellQuote(cronScript))
 	}
 	if resourceEnabled(site) {
 		path := filepath.Join(resourceDirectory(site.ID), "builtin.sh")
@@ -1040,9 +1047,14 @@ func (s *System) nginxConfig(site Site) (content string) {
 	if site.AppType == "wordpress" {
 		applicationRules = `    location = /wp-config.php { deny all; }
     location ~* ^/wp-content/uploads/.*\.php$ { deny all; }`
-	} else if site.AppType == "regular" {
-		applicationRules = `    location ~* ^/(?:\.env|composer\.(?:json|lock)|package(?:-lock)?\.json|yarn\.lock)$ { deny all; }`
-		applicationRules += migrationAuthRouteBlock(site.ApacheAuthRoutes)
+	} else if site.AppType == "regular" || site.AdoptedWHMCS {
+		regularRules := `    location ~* ^/(?:\.env|composer\.(?:json|lock)|package(?:-lock)?\.json|yarn\.lock)$ { deny all; }`
+		regularRules += migrationAuthRouteBlock(site.ApacheAuthRoutes)
+		if site.AppType == "regular" {
+			applicationRules = regularRules
+		} else {
+			applicationRules += "\n" + regularRules
+		}
 	}
 	return fmt.Sprintf(`# Managed by LiteCP - By Hostingtom
 server {
