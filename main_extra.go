@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -170,6 +171,10 @@ func (a *App) fileContent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) uploadFiles(w http.ResponseWriter, r *http.Request) {
+	if contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); contentType == "application/octet-stream" {
+		a.uploadFileStream(w, r)
+		return
+	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "Upload is too large or malformed.")
 		return
@@ -245,6 +250,32 @@ func (a *App) uploadFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.AddActivity("Files uploaded", fmt.Sprintf("%s: %d file(s)", site.Domain, len(stored)), "success")
 	writeJSON(w, http.StatusCreated, map[string]any{"files": stored})
+}
+
+func (a *App) uploadFileStream(w http.ResponseWriter, r *http.Request) {
+	site := a.hostingFileSite(r, r.Header.Get("X-LiteCP-Site"))
+	if site == nil {
+		writeError(w, http.StatusNotFound, "Website not found.")
+		return
+	}
+	directory, pathErr := url.PathUnescape(r.Header.Get("X-LiteCP-Directory"))
+	name, nameErr := url.PathUnescape(r.Header.Get("X-LiteCP-Filename"))
+	if pathErr != nil || nameErr != nil || validateFileName(name) != nil {
+		writeError(w, http.StatusBadRequest, "Invalid upload destination or filename.")
+		return
+	}
+	// Stage once in the destination directory and publish atomically without replacing existing files.
+	entry, err := a.system.SaveNewUpload(*site, directory, name, archiveContextReader{ctx: r.Context(), source: r.Body})
+	if errors.Is(err, os.ErrExist) {
+		writeError(w, http.StatusConflict, "A file with this name already exists. Rename or remove it before uploading.")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.store.AddActivity("Files uploaded", site.Domain+": 1 file", "success")
+	writeJSON(w, http.StatusCreated, map[string]any{"files": []FileEntry{entry}})
 }
 
 func (a *App) createDirectory(w http.ResponseWriter, r *http.Request) {
@@ -330,13 +361,15 @@ func (a *App) archiveFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	entry, err := a.system.ArchiveManagedPaths(r.Context(), *site, input.Paths, input.Destination)
+	ctx, cancel, finish := fileOperationResponse(w, r)
+	defer cancel()
+	entry, err := a.system.ArchiveManagedPaths(ctx, *site, input.Paths, input.Destination)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		finish(0, nil, err)
 		return
 	}
 	a.store.AddActivity("Archive created", site.Domain+": "+entry.Path, "success")
-	writeJSON(w, http.StatusCreated, entry)
+	finish(http.StatusCreated, entry, nil)
 }
 
 func (a *App) extractArchive(w http.ResponseWriter, r *http.Request) {
@@ -355,12 +388,14 @@ func (a *App) extractArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if err := a.system.ExtractManagedArchive(r.Context(), *site, input.Path, input.Destination, input.OverwriteConfirmed); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	ctx, cancel, finish := fileOperationResponse(w, r)
+	defer cancel()
+	if err := a.system.ExtractManagedArchive(ctx, *site, input.Path, input.Destination, input.OverwriteConfirmed); err != nil {
+		finish(0, nil, err)
 		return
 	}
 	a.store.AddActivity("Archive extracted", site.Domain+": "+input.Path, "success")
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	finish(http.StatusOK, map[string]bool{"ok": true}, nil)
 }
 
 func (a *App) downloadFile(w http.ResponseWriter, r *http.Request) {

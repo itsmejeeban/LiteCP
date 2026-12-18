@@ -110,13 +110,18 @@ func (output *managedArchiveOutput) Close() error {
 type archiveContextReader struct {
 	ctx    context.Context
 	source io.Reader
+	count  func(int)
 }
 
 func (reader archiveContextReader) Read(data []byte) (int, error) {
 	if err := reader.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return reader.source.Read(data)
+	n, err := reader.source.Read(data)
+	if n > 0 && reader.count != nil {
+		reader.count(n)
+	}
+	return n, err
 }
 
 // TAR formats are converted to a bounded private ZIP for the existing
@@ -128,9 +133,10 @@ func openManagedArchiveReader(ctx context.Context, file *os.File, size int64, na
 		reader, err := zip.NewReader(file, size)
 		return reader, noop, err
 	}
-	var source io.Reader = file
+	startFileWork(ctx, "preparing", size)
+	var source io.Reader = fileWorkReader(ctx, file)
 	if format == "tar.gz" {
-		reader, err := gzip.NewReader(file)
+		reader, err := gzip.NewReader(source)
 		if err != nil {
 			return nil, noop, err
 		}
@@ -138,7 +144,7 @@ func openManagedArchiveReader(ctx context.Context, file *os.File, size int64, na
 		source = reader
 	}
 	if format == "tar.bz2" {
-		source = bzip2.NewReader(file)
+		source = bzip2.NewReader(source)
 	}
 	temporary, err := os.CreateTemp(dataDir, ".archive-convert-*.zip")
 	if err != nil {

@@ -424,6 +424,7 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 	}
 	seen := map[string]bool{}
 	members := 0
+	startFileWork(ctx, "compressing", 0)
 	var addPath func(string) error
 	addPath = func(relative string) error {
 		if err := ctx.Err(); err != nil {
@@ -466,7 +467,7 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 				return err
 			}
 			if !info.IsDir() {
-				_, copyErr := io.Copy(destination, file)
+				_, copyErr := io.Copy(destination, fileWorkReader(ctx, file))
 				closeErr := file.Close()
 				if copyErr != nil {
 					return copyErr
@@ -498,6 +499,7 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 			return FileEntry{}, fmt.Errorf("archive files: %w", err)
 		}
 	}
+	startFileWork(ctx, "finalizing", 0)
 	if err := writer.Close(); err != nil {
 		_ = temporary.Close()
 		return FileEntry{}, fmt.Errorf("finish archive: %w", err)
@@ -509,7 +511,8 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 	if err != nil {
 		return FileEntry{}, err
 	}
-	written, storeErr := secureWriteManagedNoReplace(managedSiteRoot(site), cleanDestination, archiveSource, maxCreatedArchiveSize, 0640, ownerID, groupID)
+	startFileWork(ctx, "saving", limitedDestination.written)
+	written, storeErr := secureWriteManagedNoReplace(managedSiteRoot(site), cleanDestination, fileWorkReader(ctx, archiveSource), maxCreatedArchiveSize, 0640, ownerID, groupID)
 	closeErr := archiveSource.Close()
 	if storeErr != nil {
 		return FileEntry{}, fmt.Errorf("store archive: %w", storeErr)
@@ -555,6 +558,7 @@ func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRe
 		return fmt.Errorf("open ZIP archive: %w", err)
 	}
 	defer cleanup()
+	startFileWork(ctx, "checking", 0)
 	if len(reader.File) > maxArchiveMembers {
 		return errors.New("archive contains too many entries")
 	}
@@ -732,7 +736,11 @@ func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRe
 		}
 		return cause
 	}
+	startFileWork(ctx, "preserving", 0)
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return rollback(err)
+		}
 		if !item.existed {
 			continue
 		}
@@ -752,6 +760,9 @@ func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRe
 		backups = append(backups, movedBackup{target: item.target, backup: backupTarget})
 	}
 	for _, directory := range directories {
+		if err := ctx.Err(); err != nil {
+			return rollback(err)
+		}
 		if directoryExisted[directory] {
 			continue
 		}
@@ -759,12 +770,13 @@ func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRe
 			return rollback(err)
 		}
 	}
+	startFileWork(ctx, "extracting", total)
 	for _, item := range items {
 		source, openErr := item.member.Open()
 		if openErr != nil {
 			return rollback(openErr)
 		}
-		written, copyErr := secureWriteManagedNoReplace(managedSiteRoot(site), item.target, source, int64(item.member.UncompressedSize64), item.mode, ownerID, groupID)
+		written, copyErr := secureWriteManagedNoReplace(managedSiteRoot(site), item.target, fileWorkReader(ctx, source), int64(item.member.UncompressedSize64), item.mode, ownerID, groupID)
 		sourceErr := source.Close()
 		if copyErr != nil {
 			return rollback(copyErr)
@@ -777,6 +789,10 @@ func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRe
 			return rollback(sourceErr)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return rollback(err)
+	}
+	startFileWork(ctx, "finalizing", 0)
 	if backupCreated {
 		if err := secureRemoveManaged(managedSiteRoot(site), backupRoot); err != nil {
 			return fmt.Errorf("archive extracted, but old-file cleanup failed: %w", err)

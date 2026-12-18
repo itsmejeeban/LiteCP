@@ -30,7 +30,20 @@
       return (order || a.name.localeCompare(b.name)) * (descending ? -1 : 1);
     });
   }
-  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile};
+  function uploadBatches(files) {
+    const limit = 8 * 1024 * 1024, batches = [];
+    let batch = [], bytes = 0;
+    for (const file of files) {
+      if (batch.length && (bytes + file.size > limit || batch.length >= 20)) {
+        batches.push(batch); batch = []; bytes = 0;
+      }
+      if (file.size > limit) { batches.push([file]); continue; }
+      batch.push(file); bytes += file.size;
+    }
+    if (batch.length) batches.push(batch);
+    return batches;
+  }
+  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches};
   if (typeof document === "undefined") return;
   const cp = window.LiteCP, $ = s => document.querySelector(s), esc = cp.escapeHTML;
   const page = $('[data-page-view="files"]'), panel = $(".file-manager-panel");
@@ -298,6 +311,54 @@
   const pathList=(label,items)=>`<div class="fm-path-list"><strong>${esc(label)}</strong>${items.map(item=>`<div>${esc(displayPath(item.path))}</div>`).join("")}</div>`;
   function filename(value) { const name=String(value).trim(); if (!name || name==="." || name===".." || /[/\\\x00-\x1f]/.test(name)) throw new Error("Enter a file name without slashes or control characters."); return name; }
   async function refresh() { closeMenu(); await cp.loadFiles(); }
+  function archiveProgress() {
+    let controller;
+    const phases={checking:'Checking files and destinations',preparing:'Preparing the archive',compressing:'Compressing files',preserving:'Preparing the destination',extracting:'Extracting files',saving:'Saving the archive',finalizing:'Finishing up'};
+    return {
+      fields:'<div class="fm-work-progress" data-archive-progress hidden><progress aria-label="Archive operation progress" max="100"></progress><p role="status"></p></div>',
+      cancel(){controller?.abort();},
+      async run(url, body) {
+        if(cp.demo)return cp.api(url,{method:'POST',body});
+        const form=dialog.querySelector('form'), panel=form.querySelector('[data-archive-progress]');
+        const bar=panel.querySelector('progress'), status=panel.querySelector('[role="status"]');
+        const request=new AbortController();
+        controller=request;
+        const cancelEscape=()=>{if(dialog.contains(form))request.abort();};
+        const cancelClose=()=>{if(!dialog.open)request.abort();};
+        dialog.addEventListener('cancel',cancelEscape);dialog.addEventListener('close',cancelClose);
+        panel.hidden=false;bar.removeAttribute('value');status.textContent='Starting…';
+        let completed=false;
+        try {
+          const response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},body:JSON.stringify(body),signal:request.signal});
+          if(!response.ok){const result=await response.json().catch(()=>({}));throw new Error(result.error||`Archive operation failed (${response.status}).`);}
+          if(!response.headers.get('Content-Type')?.includes('application/x-ndjson'))return;
+          const reader=response.body.getReader(),decoder=new TextDecoder();let pending='';
+          const update=line=>{
+            if(!line.trim())return;
+            const work=JSON.parse(line);
+            if(work.status==='error')throw new Error(work.error);
+            if(work.status==='complete'){completed=true;bar.value=100;status.textContent='Complete.';return;}
+            if(work.total>0)bar.value=Math.min(99,work.bytes/work.total*100);else bar.removeAttribute('value');
+            const bytes=work.total>0?` · ${cp.formatBytes(work.bytes)} of ${cp.formatBytes(work.total)}`:work.bytes>0?` · ${cp.formatBytes(work.bytes)} processed`:'';
+            status.textContent=(phases[work.phase]||'Working')+bytes;
+          };
+          while(true){
+            const {value,done}=await reader.read();pending+=decoder.decode(value,{stream:!done});
+            let end;while((end=pending.indexOf('\n'))>=0){update(pending.slice(0,end));pending=pending.slice(end+1);}
+            if(done){update(pending);break;}
+          }
+          if(!completed)throw new Error('The connection closed before completion. Refresh the folder before retrying.');
+        } catch(error) {
+          request.abort();panel.hidden=true;
+          if(error.name==='AbortError')throw new Error('Operation cancelled. Refresh the folder to check the result.');
+          throw error;
+        } finally {
+          dialog.removeEventListener('cancel',cancelEscape);dialog.removeEventListener('close',cancelClose);
+          if(controller===request)controller=null;
+        }
+      }
+    };
+  }
   async function action(name) {
     if (name === "upload-url" && cp.state()?.accessRole === "hosting") return;
     closeMenu(); const items=picked(), item=items[0], activeSite=siteID(), currentPath=cp.path();
@@ -387,8 +448,8 @@
       dialog.querySelectorAll("[data-mode-digit]").forEach(input=>input.oninput=()=>{const digits=[...dialog.querySelectorAll("[data-mode-digit]")].map(input=>input.value).join("");if(/^[0-7]{3}$/.test(digits)){modeInput.value="0"+digits;boxes.forEach(box=>box.checked=Boolean(parseInt(modeInput.value,8)&Number(box.dataset.modeBit)));}});
       boxes.forEach(box=>box.onchange=()=>{modeInput.value="0"+boxes.reduce((mode,b)=>mode+(b.checked ? Number(b.dataset.modeBit) : 0),0).toString(8).padStart(3,"0");update();}); return;
     }
-    if (name==="archive") { const extensions={zip:".zip",tar:".tar","tar.gz":".tar.gz","tar.bz2":".tar.bz2"};openDialog({title:"Compress",description:"",fields:`<div class="fm-path-list"><strong>Compression Type:</strong>${[["zip","Zip Archive"],["tar","Tar Archive"],["tar.gz","GZiped Tar Archive"],["tar.bz2","Bzip2ed Tar Archive"]].map(([value,label])=>`<label><input type="radio" name="compression" value="${value}" ${value==="zip" ? "checked" : ""}> ${label}</label>`).join("")}</div>`+pathList("Files to compress:",items)+field("Archive name:","name","archive.zip"),submit:"Compress Files",perform:async form=>{let target=filename(form.get("name")),suffix=extensions[form.get("compression")];if(!suffix)throw new Error("Choose an archive format.");target=target.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+suffix;await api("/api/files/archive","POST",{paths:items.map(x=>x.path),destination:join(currentPath,target)});await refresh();}});dialog.querySelectorAll('[name="compression"]').forEach(input=>input.onchange=()=>{const name=dialog.querySelector('[name="name"]');name.value=name.value.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+extensions[input.value];});return; }
-    if (name==="extract") { openDialog({title:"Extract",description:"Existing files are replaced only after your confirmation.",fields:pathList("File to extract:",[item])+pathField("Enter the path you wish to extract the files to:","destination",displayPath(currentPath)),submit:"Extract Files",perform:async form=>{const destination=inputPath(form.get("destination"));try{await api("/api/files/extract","POST",{path:item.path,destination,overwriteConfirmed:form.get("confirmReplacement")===destination});}catch(error){if(error.message.startsWith("Replacement confirmation required.")){const body=dialog.querySelector(".fm-dialog-body");body.querySelector("[data-extract-confirm]")?.remove();const label=document.createElement("label");label.dataset.extractConfirm="";label.className="fm-field";const checkbox=document.createElement("input");checkbox.type="checkbox";checkbox.name="confirmReplacement";checkbox.value=destination;label.append(checkbox,document.createTextNode(" I confirm replacement of the existing files listed below. Click Extract Files again to continue."));body.insertBefore(label,body.querySelector(".fm-error"));}throw error;}folders.clear();await refresh();}}); return; }
+    if (name==="archive") { const work=archiveProgress(),extensions={zip:".zip",tar:".tar","tar.gz":".tar.gz","tar.bz2":".tar.bz2"};openDialog({title:"Compress",description:"",fields:`<div class="fm-path-list"><strong>Compression Type:</strong>${[["zip","Zip Archive"],["tar","Tar Archive"],["tar.gz","GZiped Tar Archive"],["tar.bz2","Bzip2ed Tar Archive"]].map(([value,label])=>`<label><input type="radio" name="compression" value="${value}" ${value==="zip" ? "checked" : ""}> ${label}</label>`).join("")}</div>`+pathList("Files to compress:",items)+field("Archive name:","name","archive.zip")+work.fields,onCancel:()=>work.cancel(),submit:"Compress Files",perform:async form=>{let target=filename(form.get("name")),suffix=extensions[form.get("compression")];if(!suffix)throw new Error("Choose an archive format.");target=target.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+suffix;await work.run("/api/files/archive",{siteId:activeSite,paths:items.map(x=>x.path),destination:join(currentPath,target)});await refresh();}});dialog.querySelectorAll('[name="compression"]').forEach(input=>input.onchange=()=>{const name=dialog.querySelector('[name="name"]');name.value=name.value.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+extensions[input.value];});return; }
+    if (name==="extract") { const work=archiveProgress();openDialog({title:"Extract",description:"Existing files are replaced only after your confirmation.",fields:pathList("File to extract:",[item])+pathField("Enter the path you wish to extract the files to:","destination",displayPath(currentPath))+work.fields,onCancel:()=>work.cancel(),submit:"Extract Files",perform:async form=>{const destination=inputPath(form.get("destination"));try{await work.run("/api/files/extract",{siteId:activeSite,path:item.path,destination,overwriteConfirmed:form.get("confirmReplacement")===destination});}catch(error){if(error.message.startsWith("Replacement confirmation required.")){const body=dialog.querySelector(".fm-dialog-body");body.querySelector("[data-extract-confirm]")?.remove();const label=document.createElement("label");label.dataset.extractConfirm="";label.className="fm-field";const checkbox=document.createElement("input");checkbox.type="checkbox";checkbox.name="confirmReplacement";checkbox.value=destination;label.append(checkbox,document.createTextNode(" I confirm replacement of the existing files listed below. Click Extract Files again to continue."));body.insertBefore(label,body.querySelector(".fm-error"));}throw error;}folders.clear();await refresh();}}); return; }
     if (name==="delete") { openDialog({title:"Trash",description:"Are you sure you want to move the following files to the trash?",fields:pathList("",items),submit:"Confirm",danger:true,perform:async()=>{try {for(const entry of items)await api("/api/files","DELETE",{path:entry.path});} finally {folders.clear();await refresh();}}}); return; }
     if (name==="empty-trash") openDialog({title:"Permanently empty Trash?",description:"Every item in this website’s Trash will be permanently removed. This cannot be undone.",fields:field("Type EMPTY to confirm","confirmation"),submit:"Delete permanently",danger:true,perform:async form=>{if(form.get("confirmation")!=="EMPTY")throw new Error("Type EMPTY exactly to confirm.");await api("/api/files/trash","DELETE",{id:""});await showTrash();}});
   }
@@ -414,23 +475,52 @@
     };
     const conflicts=files.filter(file=>listing?.entries.some(x=>x.name===file.name));
     if(conflicts.length){cp.showToast("Existing filenames","Rename existing or selected files before uploading: "+conflicts.map(file=>file.name).join(', '),"error");return;}
-    openDialog({title:"Upload files",description:`Destination: ${displayPath(current)}.${conflicts.length ? " Existing names detected: a single-file upload may replace its existing file; multi-file uploads reject conflicts." : " Upload starts automatically."}`,fields:`<ul class="fm-upload-list">${files.map(file=>`<li>${icon("file")}<span>${esc(file.name)}</span><small>${cp.formatBytes(file.size)}</small></li>`).join("")}</ul><progress id="fmUploadProgress" value="0" max="100"></progress><p id="fmUploadStatus" role="status">Ready to upload ${files.length} file(s).</p>`,submit:"Upload files",onCancel:()=>{cancelUpload();return true;},perform:async()=>{
-      running=true;try{
-      if(cp.demo)throw new Error("Uploads are unavailable in demo mode.");
-      if(files.length>1&&conflicts.length)throw new Error("Rename existing files before uploading multiple files with the same names.");
-      for(let index=0;index<files.length;index++){
-        if(cancelled)throw new Error("Upload cancelled. Completed files were retained.");
-        const file=files[index];await new Promise((resolve,reject)=>{
-          const data=new FormData();data.append("siteId",activeSite);data.append("path",current);data.append("noReplace","1");data.append("files",file,file.name);
-          const xhr=new XMLHttpRequest();activeXHR=xhr;xhr.onabort=()=>reject(new Error("Upload cancelled. Earlier files were retained; refresh to check the current file."));xhr.open("POST","/api/files/upload");xhr.responseType="json";
-          xhr.upload.onprogress=event=>{if(event.lengthComputable){if(cancelled)return;const percent=Math.round(event.loaded/event.total*100);uploadProgress.value=(index+event.loaded/event.total)/files.length*100;uploadStatus.textContent=`File ${index+1} of ${files.length}: ${file.name} — ${percent}%`;}};
-          xhr.onerror=()=>reject(new Error(`Connection interrupted at ${file.name}. ${index} earlier file(s) uploaded; refresh before retrying.`));
-          xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve():reject(new Error(xhr.response?.error||`Upload failed at ${file.name}; ${index} earlier file(s) uploaded.`));xhr.send(data);
-        });
-      }
-      if(cancelled)throw new Error('Upload cancelled.');
-      if(siteID()===activeSite&&cp.path()===current)await refresh();
-      if(!cancelled)cp.showToast("Upload complete",`${files.length} file(s) uploaded.`);
+    openDialog({title:"Upload files",description:`Destination: ${displayPath(current)}. Upload starts automatically.`,fields:`<ul class="fm-upload-list">${files.map(file=>`<li>${icon("file")}<span>${esc(file.name)}</span><small>${cp.formatBytes(file.size)}</small></li>`).join("")}</ul><div class="fm-work-progress"><progress id="fmUploadProgress" aria-label="Upload progress" value="0" max="100"></progress><p id="fmUploadStatus" role="status">Preparing upload…</p></div>`,submit:"Upload files",onCancel:()=>{cancelUpload();return true;},perform:async()=>{
+      running=true;
+      let bytesDone=0, filesDone=0;
+      const totalBytes=files.reduce((sum,file)=>sum+file.size,0);
+      try {
+        if(cp.demo)throw new Error("Uploads are unavailable in demo mode.");
+        for(const batch of uploadBatches(files)){
+          if(cancelled)throw new Error("Upload cancelled. Completed files were retained.");
+          const batchBytes=batch.reduce((sum,file)=>sum+file.size,0);
+          const label=batch.length===1?batch[0].name:`${batch.length} files`;
+          uploadStatus.textContent=`Sending ${label}…`;
+          await new Promise((resolve,reject)=>{
+            const xhr=new XMLHttpRequest();activeXHR=xhr;
+            xhr.open("POST","/api/files/upload");
+            xhr.responseType="json";
+            xhr.onabort=()=>reject(new Error("Upload cancelled. Refresh to check which files were saved."));
+            xhr.onerror=()=>reject(new Error(`Connection interrupted. ${filesDone} file(s) confirmed. Refresh before retrying.`));
+            xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve():reject(new Error(xhr.response?.error||`Upload failed. ${filesDone} file(s) confirmed.`));
+            xhr.upload.onprogress=event=>{
+              if(cancelled||!event.lengthComputable||!event.total)return;
+              const part=Math.min(1,event.loaded/event.total);
+              const percent=totalBytes?(bytesDone+batchBytes*part)/totalBytes:(filesDone+batch.length*part)/files.length;
+              uploadProgress.value=Math.min(99,percent*100);
+              uploadStatus.textContent=`Sending ${label} · ${Math.floor(percent*100)}%`;
+            };
+            xhr.upload.onload=()=>{if(!cancelled)uploadStatus.textContent=`Saving ${label} on the server…`;};
+            if(batch.length===1){
+              const [file]=batch;
+              xhr.setRequestHeader("Content-Type","application/octet-stream");
+              xhr.setRequestHeader("X-LiteCP-Site",activeSite);
+              xhr.setRequestHeader("X-LiteCP-Directory",encodeURIComponent(current));
+              xhr.setRequestHeader("X-LiteCP-Filename",encodeURIComponent(file.name));
+              xhr.send(file);
+            }else{
+              const data=new FormData();
+              data.append("siteId",activeSite);data.append("path",current);data.append("noReplace","1");
+              for(const file of batch)data.append("files",file,file.name);
+              xhr.send(data);
+            }
+          });
+          bytesDone+=batchBytes;filesDone+=batch.length;
+        }
+        if(cancelled)throw new Error('Upload cancelled.');
+        uploadProgress.value=100;uploadStatus.textContent='Upload complete.';
+        if(siteID()===activeSite&&cp.path()===current)await refresh();
+        if(!cancelled)cp.showToast("Upload complete",`${files.length} file(s) uploaded.`);
       }finally{running=false;activeXHR=null;}
     }});
     const uploadForm=dialog.querySelector('form');
