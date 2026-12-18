@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.8"
+LITECP_VERSION="8.0.9"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -421,7 +421,8 @@ if [[ "${LITECP_KEEP_SYSTEM_RESOLVERS:-0}" == 1 ]]; then
   success "Keeping the server's existing DNS resolvers."
 else
   info "Enforcing default resolvers: 8.8.8.8 and 8.8.4.4"
-  /usr/local/bin/litecp ensure-default-resolvers
+  /usr/local/bin/litecp ensure-default-resolvers ||
+    fail "Could not enforce Google DNS. If the server's existing DNS works, rerun the installer with LITECP_KEEP_SYSTEM_RESOLVERS=1."
   cp "${SOURCE_DIR}/deploy/litecp-resolvers.service" /etc/systemd/system/litecp-resolvers.service
   cp "${SOURCE_DIR}/deploy/litecp-resolvers.timer" /etc/systemd/system/litecp-resolvers.timer
   systemctl daemon-reload

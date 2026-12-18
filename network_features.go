@@ -196,19 +196,48 @@ func (s *System) applyHostResolvers(ctx context.Context, values []string) error 
 	if device == "" {
 		return errors.New("default network interface not found; no changes made")
 	}
-	connection, err := runCommand(ctx, 10*time.Second, "nmcli", "-g", "GENERAL.CON-UUID", "device", "show", device)
-	uuid := strings.TrimSpace(connection)
-	if err != nil || uuid == "" || uuid == "--" {
+	read := func(args ...string) (string, error) {
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		command := exec.CommandContext(readCtx, "nmcli", args...)
+		command.Env = append(os.Environ(), "LC_ALL=C")
+		return readNetworkManagerResolverValue(command)
+	}
+	return applyNetworkManagerResolvers(ctx, device, resolvers, read, runCommand)
+}
+
+// nmcli can print a daemon version warning to stderr while returning a valid
+// field on stdout. Only stdout belongs in connection IDs and rollback values.
+func readNetworkManagerResolverValue(command *exec.Cmd) (string, error) {
+	output, err := command.Output()
+	if err != nil {
+		var failure *exec.ExitError
+		if errors.As(err, &failure) && len(failure.Stderr) > 0 {
+			return "", fmt.Errorf("nmcli failed: %w: %s", err, strings.TrimSpace(string(failure.Stderr)))
+		}
+		return "", fmt.Errorf("nmcli failed: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+var networkManagerConnectionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func applyNetworkManagerResolvers(ctx context.Context, device string, resolvers []string, read func(...string) (string, error), run func(context.Context, time.Duration, string, ...string) (string, error)) error {
+	uuid, err := read("-g", "GENERAL.CON-UUID", "device", "show", device)
+	if err != nil {
+		return fmt.Errorf("cannot read the active NetworkManager connection for %s: %w", device, err)
+	}
+	if !networkManagerConnectionUUID.MatchString(uuid) {
 		return errors.New("active NetworkManager connection not found; no changes made")
 	}
 	properties := []string{"ipv4.ignore-auto-dns", "ipv4.dns", "ipv6.ignore-auto-dns", "ipv6.dns"}
 	rollbackArgs := []string{"connection", "modify", "uuid", uuid}
 	for _, property := range properties {
-		value, err := runCommand(ctx, 10*time.Second, "nmcli", "--escape", "no", "-g", property, "connection", "show", "uuid", uuid)
+		value, err := read("--escape", "no", "-g", property, "connection", "show", "uuid", uuid)
 		if err != nil {
-			return err
+			return fmt.Errorf("cannot read %s from NetworkManager connection %s: %w", property, uuid, err)
 		}
-		rollbackArgs = append(rollbackArgs, property, strings.TrimSpace(value))
+		rollbackArgs = append(rollbackArgs, property, value)
 	}
 	v4, v6 := []string{}, []string{}
 	for _, value := range resolvers {
@@ -219,13 +248,13 @@ func (s *System) applyHostResolvers(ctx context.Context, values []string) error 
 		}
 	}
 	args := []string{"connection", "modify", "uuid", uuid, "ipv4.ignore-auto-dns", "yes", "ipv4.dns", strings.Join(v4, ","), "ipv6.ignore-auto-dns", "yes", "ipv6.dns", strings.Join(v6, ",")}
-	if _, err := runCommand(ctx, 20*time.Second, "nmcli", args...); err != nil {
-		_, restoreErr := runCommand(context.Background(), 20*time.Second, "nmcli", rollbackArgs...)
+	if _, err := run(ctx, 20*time.Second, "nmcli", args...); err != nil {
+		_, restoreErr := run(context.Background(), 20*time.Second, "nmcli", rollbackArgs...)
 		return fmt.Errorf("resolver profile update failed: %v (restore: %v)", err, restoreErr)
 	}
-	if _, err := runCommand(ctx, 20*time.Second, "nmcli", "device", "reapply", device); err != nil {
-		_, restoreErr := runCommand(context.Background(), 20*time.Second, "nmcli", rollbackArgs...)
-		_, reapplyErr := runCommand(context.Background(), 20*time.Second, "nmcli", "device", "reapply", device)
+	if _, err := run(ctx, 20*time.Second, "nmcli", "device", "reapply", device); err != nil {
+		_, restoreErr := run(context.Background(), 20*time.Second, "nmcli", rollbackArgs...)
+		_, reapplyErr := run(context.Background(), 20*time.Second, "nmcli", "device", "reapply", device)
 		return fmt.Errorf("resolver apply failed: %v (restore: %v; reapply: %v)", err, restoreErr, reapplyErr)
 	}
 	return nil
