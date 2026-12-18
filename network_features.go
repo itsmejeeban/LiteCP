@@ -144,7 +144,7 @@ func checkResolvedRootConflicts(ctx context.Context, wanted []string) error {
 	return nil
 }
 
-// Called only by the root-only host-resolvers CLI in a transient systemd unit.
+// Runs from the root-only resolver commands.
 // Never replace resolv.conf or bounce the network connection (and SSH).
 func (s *System) applyHostResolvers(ctx context.Context, values []string) error {
 	resolvers, err := validateResolvers(values)
@@ -221,8 +221,45 @@ func readNetworkManagerResolverValue(command *exec.Cmd) (string, error) {
 }
 
 var networkManagerConnectionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var networkManagerVersion = regexp.MustCompile(`^([0-9]+\.[0-9]+\.[0-9]+)(?:[-+._~][0-9A-Za-z.+_~-]+)?$`)
+
+var errNetworkManagerVersionMismatch = errors.New("nmcli and running NetworkManager versions differ")
+
+// The installer can keep the existing DNS only when the write was blocked
+// before it began. Other resolver errors use the normal failure status.
+const resolverVersionMismatchExit = 3
+
+func checkNetworkManagerResolverVersions(read func(...string) (string, error)) error {
+	client, err := read("--version")
+	if err != nil {
+		return fmt.Errorf("cannot read the nmcli version: %w", err)
+	}
+	client, ok := strings.CutPrefix(client, "nmcli tool, version ")
+	if !ok {
+		return errors.New("unrecognized nmcli version output")
+	}
+	clientVersion := networkManagerVersion.FindStringSubmatch(client)
+	if clientVersion == nil {
+		return errors.New("unrecognized nmcli version")
+	}
+	daemon, err := read("-g", "VERSION", "general", "status")
+	if err != nil {
+		return fmt.Errorf("cannot read the running NetworkManager version: %w", err)
+	}
+	daemonVersion := networkManagerVersion.FindStringSubmatch(daemon)
+	if daemonVersion == nil {
+		return errors.New("running NetworkManager version could not be verified")
+	}
+	if clientVersion[1] != daemonVersion[1] {
+		return fmt.Errorf("%w (nmcli %s, daemon %s); no DNS changes made", errNetworkManagerVersionMismatch, client, daemon)
+	}
+	return nil
+}
 
 func applyNetworkManagerResolvers(ctx context.Context, device string, resolvers []string, read func(...string) (string, error), run func(context.Context, time.Duration, string, ...string) (string, error)) error {
+	if err := checkNetworkManagerResolverVersions(read); err != nil {
+		return err
+	}
 	uuid, err := read("-g", "GENERAL.CON-UUID", "device", "show", device)
 	if err != nil {
 		return fmt.Errorf("cannot read the active NetworkManager connection for %s: %w", device, err)

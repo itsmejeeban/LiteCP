@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.9"
+LITECP_VERSION="8.0.10"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -408,25 +408,34 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${LITECP_VERSIO
 chmod 0755 /usr/local/bin/litecp
 command -v restorecon >/dev/null 2>&1 && restorecon /usr/local/bin/litecp || true
 install -m 0644 "${SOURCE_DIR}/deploy/litecp-website-logs" /etc/logrotate.d/litecp-websites
-if [[ "${LITECP_KEEP_SYSTEM_RESOLVERS:-0}" == 1 ]]; then
+keep_system_resolvers() {
   info "Checking the server's existing DNS resolvers"
   timeout 15 getent ahosts github.com >/dev/null ||
     fail "The existing system resolvers could not resolve github.com. Restore DNS before continuing installation."
   if systemctl cat litecp-resolvers.timer >/dev/null 2>&1; then
     systemctl disable --now litecp-resolvers.timer
-    if systemctl is-active --quiet litecp-resolvers.service; then
+    if systemctl cat litecp-resolvers.service >/dev/null 2>&1; then
       systemctl stop litecp-resolvers.service
     fi
   fi
   success "Keeping the server's existing DNS resolvers."
+}
+if [[ "${LITECP_KEEP_SYSTEM_RESOLVERS:-0}" == 1 ]]; then
+  keep_system_resolvers
 else
   info "Enforcing default resolvers: 8.8.8.8 and 8.8.4.4"
-  /usr/local/bin/litecp ensure-default-resolvers ||
-    fail "Could not enforce Google DNS. If the server's existing DNS works, rerun the installer with LITECP_KEEP_SYSTEM_RESOLVERS=1."
-  cp "${SOURCE_DIR}/deploy/litecp-resolvers.service" /etc/systemd/system/litecp-resolvers.service
-  cp "${SOURCE_DIR}/deploy/litecp-resolvers.timer" /etc/systemd/system/litecp-resolvers.timer
-  systemctl daemon-reload
-  systemctl enable --now litecp-resolvers.timer
+  if /usr/local/bin/litecp ensure-default-resolvers; then
+    cp "${SOURCE_DIR}/deploy/litecp-resolvers.service" /etc/systemd/system/litecp-resolvers.service
+    cp "${SOURCE_DIR}/deploy/litecp-resolvers.timer" /etc/systemd/system/litecp-resolvers.timer
+    systemctl daemon-reload
+    systemctl enable --now litecp-resolvers.timer
+  else
+    case "$?" in
+      3) warn "DNS enforcement skipped because nmcli and the running NetworkManager have different versions."
+         keep_system_resolvers ;;
+      *) fail "Could not enforce Google DNS. If the server's existing DNS works, rerun the installer with LITECP_KEEP_SYSTEM_RESOLVERS=1." ;;
+    esac
+  fi
 fi
 
 

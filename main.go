@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.9"
+var version = "8.0.10"
 var buildRevision = ""
 
 //go:embed web/*
@@ -146,6 +146,10 @@ func main() {
 		wanted := []string{"8.8.8.8", "8.8.4.4"}
 		if !defaultResolversMatch(currentSystemResolvers()) {
 			if err := NewSystem(dataDir).applyHostResolvers(ctx, wanted); err != nil {
+				if errors.Is(err, errNetworkManagerVersionMismatch) {
+					log.Print(err)
+					os.Exit(resolverVersionMismatchExit)
+				}
 				log.Fatal(err)
 			}
 			if err := waitForDefaultResolvers(ctx, currentSystemResolvers); err != nil {

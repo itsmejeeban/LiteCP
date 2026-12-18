@@ -43,7 +43,12 @@ func TestNetworkManagerResolverProfileWarningsDoNotCorruptValues(t *testing.T) {
 		"ipv6.dns":             "",
 	}
 	read := func(args ...string) (string, error) {
-		if slices.Equal(args, []string{"-g", "GENERAL.CON-UUID", "device", "show", "eth0"}) {
+		switch {
+		case slices.Equal(args, []string{"--version"}):
+			return "nmcli tool, version 1.54.4-1.el9", nil
+		case slices.Equal(args, []string{"-g", "VERSION", "general", "status"}):
+			return fakeNetworkManagerResolverRead("1.54.4", false)
+		case slices.Equal(args, []string{"-g", "GENERAL.CON-UUID", "device", "show", "eth0"}):
 			return fakeNetworkManagerResolverRead(uuid, false)
 		}
 		if len(args) != 8 || !slices.Equal(args[4:], []string{"connection", "show", "uuid", uuid}) {
@@ -87,16 +92,58 @@ func TestNetworkManagerResolverReadKeepsFailureDiagnostics(t *testing.T) {
 
 func TestNetworkManagerResolverRejectsInvalidConnectionID(t *testing.T) {
 	calls := 0
-	read := func(...string) (string, error) {
+	read := func(args ...string) (string, error) {
 		calls++
-		return "warning\ninvalid", nil
+		switch {
+		case slices.Equal(args, []string{"--version"}):
+			return "nmcli tool, version 1.40.0", nil
+		case slices.Equal(args, []string{"-g", "VERSION", "general", "status"}):
+			return "1.40.0", nil
+		default:
+			return "warning\ninvalid", nil
+		}
 	}
 	run := func(context.Context, time.Duration, string, ...string) (string, error) {
 		t.Fatal("resolver settings changed without a valid UUID")
 		return "", nil
 	}
 	err := applyNetworkManagerResolvers(context.Background(), "eth0", []string{"8.8.8.8"}, read, run)
-	if calls != 1 || err == nil || !strings.Contains(err.Error(), "no changes made") {
+	if calls != 3 || err == nil || !strings.Contains(err.Error(), "no changes made") {
 		t.Fatalf("invalid UUID was not rejected before profile reads: %d, %v", calls, err)
+	}
+}
+
+func TestNetworkManagerResolverVersionCheckBlocksProfileWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, daemon string
+		mismatch     bool
+	}{
+		{"older running daemon", "1.40.0", true},
+		{"unknown running daemon", "--", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(args ...string) (string, error) {
+				switch {
+				case slices.Equal(args, []string{"--version"}):
+					return "nmcli tool, version 1.54.4", nil
+				case slices.Equal(args, []string{"-g", "VERSION", "general", "status"}):
+					return tc.daemon, nil
+				default:
+					t.Fatalf("unexpected profile query %q", args)
+					return "", nil
+				}
+			}
+			run := func(context.Context, time.Duration, string, ...string) (string, error) {
+				t.Fatal("resolver settings changed without a compatible daemon")
+				return "", nil
+			}
+			err := applyNetworkManagerResolvers(context.Background(), "eth0", []string{"8.8.8.8"}, read, run)
+			if err == nil || errors.Is(err, errNetworkManagerVersionMismatch) != tc.mismatch {
+				t.Fatalf("unexpected resolver error: %v", err)
+			}
+			if tc.mismatch && !strings.Contains(err.Error(), "no DNS changes made") {
+				t.Fatalf("missing pre-write compatibility details: %v", err)
+			}
+		})
 	}
 }
