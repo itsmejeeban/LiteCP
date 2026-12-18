@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.5"
+LITECP_VERSION="8.0.6"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -117,10 +117,8 @@ else
   EL_MAJOR="$(rpm -E '%{rhel}')"
   DNF_INSTALL_OPTIONS=()
   dnf install -y epel-release
-  if ! rpm -q mysql84-community-release >/dev/null 2>&1; then
-    info "Enabling Oracle's official MySQL 8.4 repository for Enterprise Linux ${EL_MAJOR}"
-    dnf install -y "https://dev.mysql.com/get/mysql84-community-release-el${EL_MAJOR}-3.noarch.rpm"
-  fi
+  source "${SCRIPT_DIR}/prepare-mysql-repository.sh"
+  litecp_prepare_mysql_repository "${EL_MAJOR}"
   dnf config-manager --disable mysql-9.7-lts-community mysql-tools-9.7-lts-community >/dev/null 2>&1 || true
   dnf config-manager --enable mysql-8.4-lts-community mysql-tools-8.4-lts-community >/dev/null
   # AlmaLinux 10 advertises MariaDB 11.8 server packages as optional weak
