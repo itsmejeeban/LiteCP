@@ -4,3 +4,12 @@
 [data-page-view="migrations"] [data-litecp-workspace] [data-backup-create] {display:none;}
 [data-page-view="migrations"] .panel>.settings-body {padding:18px;}
 [data-page-view="migrations"] ol {padding-left:20px;font-size:13px;line-height:1.8;}
+
+@media (max-width: 900px) {
+  [data-page-view="migrations"] .panel-head { min-width: 0; flex-wrap: wrap; gap: 10px; }
+  [data-page-view="migrations"] .panel-head > * { min-width: 0; max-width: 100%; }
+  [data-page-view="migrations"] .panel-head .feature-actions { min-width: 0; flex-wrap: wrap; justify-content: flex-start; }
+  [data-page-view="migrations"] .panel-head .feature-actions > .button {
+    max-width: 100%; min-height: 36px; height: auto; padding: 8px 12px; white-space: normal; overflow-wrap: anywhere;
+  }
+}

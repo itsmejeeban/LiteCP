@@ -19,3 +19,17 @@
 .dashboard-total-metrics {grid-template-columns:repeat(5,minmax(0,1fr));}
 @media(max-width:1100px){.dashboard-total-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:540px){.dashboard-total-metrics{grid-template-columns:1fr;}}
+:root[data-theme] .backup-note { color: var(--ink); background: var(--paper); border: 1px solid var(--line); }
+:root[data-theme] .backup-note p { color: var(--muted); font-size: 12px; line-height: 1.5; }
+:root[data-theme] .backup-note code { color: var(--ink); overflow-wrap: anywhere; }
+:root[data-theme] .backup-note strong { font-size: 13px; }
+:root[data-theme] .backup-note-icon, :root[data-theme] .retention-chip {
+  color: var(--ink); background: var(--surface-soft); border-color: var(--line);
+}
+:root[data-theme] .backup-note-icon { flex: 0 0 40px; }
+:root[data-theme] .retention-chip { font-size: 11px; }
+@media (max-width: 720px) {
+  :root[data-theme] .backup-note { flex-wrap: wrap; }
+  :root[data-theme] .backup-note > div { flex: 1 1 190px; min-width: 0; }
+  :root[data-theme] .retention-chip { display: inline-flex; margin-left: 0; }
+}
