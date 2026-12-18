@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.6"
+LITECP_VERSION="8.0.7"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -405,12 +405,25 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${LITECP_VERSIO
 chmod 0755 /usr/local/bin/litecp
 command -v restorecon >/dev/null 2>&1 && restorecon /usr/local/bin/litecp || true
 install -m 0644 "${SOURCE_DIR}/deploy/litecp-website-logs" /etc/logrotate.d/litecp-websites
-info "Enforcing default resolvers: 8.8.8.8 and 8.8.4.4"
-/usr/local/bin/litecp ensure-default-resolvers
-cp "${SOURCE_DIR}/deploy/litecp-resolvers.service" /etc/systemd/system/litecp-resolvers.service
-cp "${SOURCE_DIR}/deploy/litecp-resolvers.timer" /etc/systemd/system/litecp-resolvers.timer
-systemctl daemon-reload
-systemctl enable --now litecp-resolvers.timer
+if [[ "${LITECP_KEEP_SYSTEM_RESOLVERS:-0}" == 1 ]]; then
+  info "Checking the server's existing DNS resolvers"
+  timeout 15 getent ahosts github.com >/dev/null ||
+    fail "The existing system resolvers could not resolve github.com. Restore DNS before continuing installation."
+  if systemctl cat litecp-resolvers.timer >/dev/null 2>&1; then
+    systemctl disable --now litecp-resolvers.timer
+    if systemctl is-active --quiet litecp-resolvers.service; then
+      systemctl stop litecp-resolvers.service
+    fi
+  fi
+  success "Keeping the server's existing DNS resolvers."
+else
+  info "Enforcing default resolvers: 8.8.8.8 and 8.8.4.4"
+  /usr/local/bin/litecp ensure-default-resolvers
+  cp "${SOURCE_DIR}/deploy/litecp-resolvers.service" /etc/systemd/system/litecp-resolvers.service
+  cp "${SOURCE_DIR}/deploy/litecp-resolvers.timer" /etc/systemd/system/litecp-resolvers.timer
+  systemctl daemon-reload
+  systemctl enable --now litecp-resolvers.timer
+fi
 
 
 ADMIN_USERNAME="${LITECP_ADMIN_USERNAME:-admin}"

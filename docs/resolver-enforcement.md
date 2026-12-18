@@ -1,6 +1,6 @@
 # Default DNS resolver enforcement
 
-Installation and upgrades set the system resolvers to exactly `8.8.8.8` and `8.8.4.4`. The previous fresh-install-only opt-out is no longer applied.
+Installation and upgrades default to the system resolvers `8.8.8.8` and `8.8.4.4`. To keep a server's existing resolvers, run `sudo LITECP_KEEP_SYSTEM_RESOLVERS=1 bash scripts/install.sh` from the LiteCP checkout. The installer checks that the server can resolve `github.com` and disables the LiteCP resolver timer if it already exists. Pass the option on future installer runs that should keep the existing resolvers.
 
 `litecp-resolvers.timer` runs its root-only oneshot checker 45 seconds after boot and every five minutes thereafter. The checker compares active resolver addresses and their order. If they differ, it reapplies the Google pair through NetworkManager on AlmaLinux or systemd-resolved on Ubuntu, then verifies the result. It does not bounce the network interface. Failures are recorded by systemd and retried at the next timer interval.
 
