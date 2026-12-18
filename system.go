@@ -552,8 +552,9 @@ func (s *System) SetCron(site Site, enabled bool) error {
 	if !domainPattern.MatchString(site.Domain) {
 		return errors.New("website domain is invalid")
 	}
-	if site.AppType == "regular" && enabled {
-		return errors.New("regular websites do not have an application-specific cron target")
+	cronScript := applicationCronTarget(site)
+	if cronScript == "" && enabled {
+		return errors.New("this website does not have an application-specific cron target")
 	}
 	if s.demo {
 		return nil
@@ -564,10 +565,6 @@ func (s *System) SetCron(site Site, enabled bool) error {
 			return fmt.Errorf("disable application cron: %w", err)
 		}
 		return nil
-	}
-	cronScript := filepath.Join(site.Root, "crons", "cron.php")
-	if site.AppType == "wordpress" {
-		cronScript = filepath.Join(site.Root, "wp-cron.php")
 	}
 	phpBinary := s.phpBinary(site.PHPVersion)
 	if strings.ContainsAny(phpBinary+cronScript, "%\r\n\x00") {

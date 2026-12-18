@@ -5,10 +5,10 @@ const vm = require('node:vm');
 
 const code = fs.readFileSync('web/update-restore-points.js', 'utf8');
 const apiPath = '/api/updates/restore-points';
-const points = [{id: 'update-abcd1234', version: '6.0.14', savedAt: '2026-11-10T12:00:00Z', sizeBytes: 3000, state: 'verified'}];
+const points = [{id: 'update-abcd1234', version: '6.0.14', savedAt: '2026-11-10T12:00:00Z', sizeBytes: 3000, state: 'verified', restorable: true}];
 
-function fixture({accepted = true, warning = ''} = {}) {
-  const calls = [], prompts = [];
+function fixture({accepted = true, warning = '', savedPoints = points, restoreResponse, restoreError} = {}) {
+  const calls = [], prompts = [], events = [], listeners = new Map();
   const save = {}, limit = {}, refresh = {}, status = {};
   const list = {querySelectorAll: () => [], addEventListener(_event, listener) { this.click = listener; }};
   const form = {
@@ -26,16 +26,24 @@ function fixture({accepted = true, warning = ''} = {}) {
   refresh.addEventListener = () => {};
   const cp = {
     api: async (url, options) => {
-      calls.push([url, options?.method, options?.body?.limit]);
+      calls.push([url, options?.method, options?.body?.limit ?? options?.body?.confirm]);
       if (options?.method === 'PUT') return {limit: options.body.limit, points: [], warning};
       if (options?.method === 'DELETE') return {limit: 3, points: []};
-      return {limit: 3, points};
+      if (options?.method === 'POST') {
+        if (restoreError) throw restoreError;
+        return restoreResponse;
+      }
+      return {limit: 3, points:savedPoints};
     },
     escapeHTML: String, formatBytes: () => '3 KB', formatDateTime: () => 'Nov 10'
   };
+  function emit(event) {
+    events.push(event);
+    listeners.get(event.type)?.(event);
+  }
   vm.runInNewContext(code, {
     window: {
-      LiteCP: cp, LiteCPFeatures: {}, addEventListener() {},
+      LiteCP: cp, LiteCPFeatures: {}, addEventListener(type, callback) { listeners.set(type, callback); }, dispatchEvent: emit,
       LiteCPDialogs: {confirm: async (message, options) => {
         prompts.push([message, options.danger]);
         return accepted;
@@ -43,9 +51,9 @@ function fixture({accepted = true, warning = ''} = {}) {
     },
     document: {querySelector: selector => selector === '#appView' ? app : card},
     location: {hash: '#settings/update'},
-    MutationObserver: class {observe() {}}
+    MutationObserver: class {observe() {}}, Event, CustomEvent
   });
-  return {calls, prompts, list, status, form, limit};
+  return {calls, prompts, list, status, form, limit, events, emit};
 }
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
@@ -80,4 +88,52 @@ test('lowering the limit requires confirmation and displays retention warnings',
       assert.equal(ui.limit.value, 3);
     }
   }
+});
+
+test('asks before restoring the saved binary and tracks the accepted worker', async () => {
+  let resolveRestore;
+  const restoreResponse = new Promise(resolve => { resolveRestore = resolve; });
+  const ui = fixture({restoreResponse});
+  await settled();
+  assert.match(ui.list.innerHTML, /data-restore-point="update-abcd1234"[^>]*>Restore<\/button>[\s\S]+data-delete-point="update-abcd1234"/);
+  ui.list.click({target: {closest: () => ({dataset: {restorePoint: points[0].id}})}});
+  await settled();
+  assert.match(ui.prompts[0][0], /restart using the saved panel binary/);
+  assert.equal(ui.prompts[0][1], true);
+  assert.deepEqual(ui.calls.at(-1), [apiPath + '/update-abcd1234/restore', 'POST', true]);
+  assert.equal(ui.status.textContent, 'Requesting the LiteCP restore…');
+  assert.equal(ui.events.length, 0);
+  resolveRestore({state:'running',operation:'restore',version:'6.0.14'});
+  await settled();
+  assert.equal(ui.status.textContent, 'Restore requested. Follow the progress above.');
+  assert.equal(ui.events[0].type, 'litecp:update-started');
+  assert.equal(ui.events[0].detail.operation, 'restore');
+  assert.equal(ui.limit.disabled, true);
+  ui.emit(new Event('litecp:update-settled'));
+  await settled();
+  assert.equal(ui.limit.disabled, false);
+  assert.deepEqual(ui.calls.at(-1), [apiPath, undefined, undefined]);
+});
+
+test('unavailable points cannot restore, and cancelling a valid point leaves it alone', async () => {
+  const unavailable = {...points[0], id: 'update-missing1', restorable: false, state: 'earlier'};
+  const ui = fixture({accepted: false, savedPoints: [points[0], unavailable]});
+  await settled();
+  assert.match(ui.list.innerHTML, /data-restore-point="update-missing1"[^>]*disabled[^>]*title="Recovery data is unavailable/);
+  ui.list.click({target: {closest: () => ({dataset: {restorePoint: unavailable.id}})}});
+  await settled();
+  assert.equal(ui.prompts.length, 0);
+  ui.list.click({target: {closest: () => ({dataset: {restorePoint: points[0].id}})}});
+  await settled();
+  assert.equal(ui.prompts.length, 1);
+  assert.equal(ui.calls.length, 1);
+});
+
+test('a rejected restore requests a status recheck without reporting that it started', async () => {
+  const ui = fixture({restoreError: new Error('Recovery data failed verification.')});
+  await settled();
+  ui.list.click({target: {closest: () => ({dataset: {restorePoint: points[0].id}})}});
+  await settled();
+  assert.equal(ui.status.textContent, 'Recovery data failed verification.');
+  assert.deepEqual(ui.events.map(event => event.type), ['litecp:update-status-check']);
 });

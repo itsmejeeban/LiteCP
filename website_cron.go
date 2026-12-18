@@ -144,10 +144,25 @@ func (s *System) websiteCronScript(site Site, job WebsiteCronJob) (string, []byt
 	if err := validateWebsiteCronJob(job); err != nil {
 		return "", nil, err
 	}
-	script := []byte("export HOME=" + cronShellQuote(managedSiteRoot(site)) + "\ncd " + cronShellQuote(site.Root) + " || exit 1\n" + job.Command + "\n")
+	script := websiteCronShellScript(site, job.Command)
 	digest := sha256.Sum256(script)
 	path := filepath.Join(s.dataDir, "website-cron", "scripts", site.ID, fmt.Sprintf("%s-%x.sh", job.ID, digest))
 	return path, script, nil
+}
+
+func websiteCronShellScript(site Site, command string) []byte {
+	return []byte("export HOME=" + cronShellQuote(managedSiteRoot(site)) + "\ncd " + cronShellQuote(site.Root) + " || exit 1\n" + command + "\n")
+}
+
+func applicationCronTarget(site Site) string {
+	switch site.AppType {
+	case "whmcs":
+		return filepath.Join(site.Root, "crons", "cron.php")
+	case "wordpress":
+		return filepath.Join(site.Root, "wp-cron.php")
+	default:
+		return ""
+	}
 }
 
 func (s *System) prepareWebsiteCronScripts(site Site, jobs []WebsiteCronJob) error {
@@ -382,11 +397,12 @@ func (a *App) websiteCron(w http.ResponseWriter, r *http.Request) {
 		if a.system.usesPHP73Container(site.PHPVersion) {
 			php = ""
 		} // The legacy CLI wrapper needs root container access.
-		appTarget := filepath.Join(site.Root, "crons", "cron.php")
-		if site.AppType == "wordpress" {
-			appTarget = filepath.Join(site.Root, "wp-cron.php")
+		appTarget := applicationCronTarget(*site)
+		appCron := map[string]any{"available": appTarget != "", "name": applicationName(site.AppType), "enabled": site.Cron, "schedule": "*/5 * * * *", "command": appTarget, "runnable": appTarget != "" && !site.Suspended && !a.system.demo}
+		if site.Suspended {
+			appCron["runUnavailableReason"] = "Cron is unavailable while this website is suspended."
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "domain": site.Domain, "directory": site.Root, "timezone": serverCronTimezone(), "phpCommand": php, "appCron": map[string]any{"available": site.AppType != "regular", "name": applicationName(site.AppType), "enabled": site.Cron, "schedule": "*/5 * * * *", "command": appTarget}})
+		writeJSON(w, 200, map[string]any{"items": items, "domain": site.Domain, "directory": site.Root, "timezone": serverCronTimezone(), "phpCommand": php, "appCron": appCron})
 		return
 	}
 	if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodDelete {

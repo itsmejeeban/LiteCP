@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -107,5 +108,45 @@ func TestPanelRestorePointsRejectInvalidMutation(t *testing.T) {
 		if response.Code != 400 {
 			t.Fatalf("invalid restore point %q returned %d", id, response.Code)
 		}
+	}
+}
+
+func TestPanelRestorePointRestoreRequiresOwnerConfirmationAndInstalledPanel(t *testing.T) {
+	app := &App{system: &System{demo: true}}
+	const prefix = "/api/updates/restore-points/"
+	for _, test := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		owner  string
+		status int
+	}{
+		{"missing action", "POST", "update-abcd1234", `{"confirm":true}`, "", 400},
+		{"invalid ID", "POST", "update-abcd1234/other/restore", `{"confirm":true}`, "", 400},
+		{"missing confirmation", "POST", "update-abcd1234/restore", `{}`, "", 400},
+		{"negative confirmation", "POST", "update-abcd1234/restore", `{"confirm":false}`, "", 400},
+		{"external API", "POST", "update-abcd1234/restore", `{"confirm":true}`, "api", 403},
+		{"hosting account", "POST", "update-abcd1234/restore", `{"confirm":true}`, "hosting", 403},
+		{"limited operator", "POST", "update-abcd1234/restore", `{"confirm":true}`, "operator", 403},
+		{"demo server", "POST", "update-abcd1234/restore", `{"confirm":true}`, "", 409},
+		{"invalid method", "GET", "update-abcd1234/restore", "", "", 405},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, prefix+test.path, strings.NewReader(test.body))
+			switch test.owner {
+			case "api":
+				request = request.WithContext(context.WithValue(request.Context(), externalAPIGrantKey{}, externalAPIGrant{Path: request.URL.Path, Method: request.Method}))
+			case "hosting":
+				request = request.WithContext(context.WithValue(request.Context(), hostingAccountContextKey{}, &HostingAccount{}))
+			case "operator":
+				request = request.WithContext(context.WithValue(request.Context(), operatorContextKey{}, &PanelOperator{Role: "websites"}))
+			}
+			response := httptest.NewRecorder()
+			app.panelRestorePointAction(response, request)
+			if response.Code != test.status {
+				t.Fatalf("expected %d, got %d: %s", test.status, response.Code, response.Body.String())
+			}
+		})
 	}
 }

@@ -162,6 +162,61 @@ test('default application cron is managed inside the cron popup', async () => {
   assert.equal(ui.dialog.querySelector('[data-cron-app-toggle]').textContent, 'Disable');
 });
 
+test('Run executes the WHMCS default cron once and displays command output as plain text', async () => {
+  const pending = deferred(), writes = [], prompts = [];
+  const ui = panel(async (url, options) => {
+    if (!options) return {...list('A'), appCron: {available: true, runnable: true, name: 'WHMCS', enabled: false, schedule: '*/5 * * * *', command: '/public/A/crons/cron.php'}};
+    writes.push({url, ...options});
+    return pending.promise;
+  }, async (message, options) => { prompts.push({message, ...options}); return true; });
+
+  await ui.open('A');
+  const button = ui.dialog.querySelector('[data-cron-app-run]');
+  assert.match(ui.dialog.innerHTML, /data-cron-app-toggle[^]*?data-cron-app-run[^>]*>Run<\/button>/);
+  assert.equal(button.disabled, false);
+  const run = ui.click('[data-cron-app-run]');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(prompts[0].message, /WHMCS default cron.*change website data or send messages/);
+  assert.equal(prompts[0].confirmText, 'Run');
+  assert.equal(button.disabled, true);
+  assert.equal(ui.dialog.querySelector('[data-cron-status]').textContent, 'Running cron (up to 30 seconds)…');
+  await ui.click('[data-cron-app-run]');
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [{url:'/api/website-cron/run?siteId=A', method:'POST', body:{application:true}}]);
+
+  pending.resolve({success:true, message:'Completed successfully', output:'<b>WHMCS cron output</b>', durationMs:800});
+  await run;
+  assert.equal(ui.dialog.querySelector('[data-cron-result]').hidden, false);
+  assert.equal(ui.dialog.querySelector('[data-cron-result-title]').textContent, 'Run result');
+  assert.equal(ui.dialog.querySelector('[data-cron-output]').textContent, '<b>WHMCS cron output</b>');
+  assert.equal(ui.dialog.querySelector('[data-cron-app-toggle]').textContent, 'Enable');
+  assert.equal(button.disabled, false);
+});
+
+test('manual default cron is disabled when the site runtime cannot run it', async () => {
+  const ui = panel(async (url, options) => {
+    assert.equal(options, undefined);
+    return {...list('A'), appCron: {available:true, runnable:false, name:'WHMCS', enabled:true, runUnavailableReason:'Manual cron is unavailable on this PHP runtime.'}};
+  }, async () => { assert.fail('Unsupported default cron should not ask to run'); });
+  await ui.open('A');
+  const button = ui.dialog.querySelector('[data-cron-app-run]');
+  assert.equal(button.disabled, true);
+  assert.match(button.title, /PHP runtime/);
+  await ui.click('[data-cron-app-run]');
+});
+
+test('a late Run confirmation cannot execute the default cron for another website', async () => {
+  const answer = deferred(), writes = [];
+  const ui = panel(async (url, options) => {
+    if (options) writes.push(url);
+    return {...list(url.endsWith('A') ? 'A' : 'B'), appCron:{available:true, name:'WordPress', enabled:true}};
+  }, () => answer.promise);
+  await ui.open('A');
+  const run = ui.click('[data-cron-app-run]');
+  await ui.close(); await ui.open('B');
+  answer.resolve(true); await run;
+  assert.equal(writes.length, 0);
+});
+
 test('Run test executes the saved job and displays output as plain text',async()=>{
  const writes=[];const ui=panel(async(url,options)=>{if(!options)return list('A',[job('saved')]);writes.push({url,...options});return {success:true,message:'Completed successfully',output:'<script>example</script>',durationMs:120};});
  await ui.open('A');await ui.click('[data-cron-run]',{cronRun:'saved'});

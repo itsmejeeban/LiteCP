@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const cronTestSeconds = 30
+
 type cronTestOutput struct {
 	sync.Mutex
 	data      []byte
@@ -41,58 +43,106 @@ func (a *App) runWebsiteCron(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		Application bool   `json:"application"`
 	}
-	if decodeJSONWithLimit(r, &body, 1024) != nil {
+	if decodeJSONWithLimit(r, &body, 1024) != nil || body.Application && body.ID != "" {
 		writeError(w, 400, "Invalid cron job request")
 		return
 	}
-	jobs, err := a.system.websiteCronJobs(site.ID)
-	if err != nil {
-		writeError(w, 500, "Cannot read cron jobs")
-		return
-	}
-	var selected *WebsiteCronJob
-	for i := range jobs {
-		if jobs[i].ID == body.ID {
-			selected = &jobs[i]
-			break
+	s := a.system
+	var selected []WebsiteCronJob
+	var target string
+	jobID := body.ID
+	if body.Application {
+		target = applicationCronTarget(*site)
+		if target == "" {
+			writeError(w, 404, "This website has no default cron job")
+			return
+		}
+		jobID = "application"
+	} else {
+		jobs, err := s.websiteCronJobs(site.ID)
+		if err != nil {
+			writeError(w, 500, "Cannot read cron jobs")
+			return
+		}
+		for i := range jobs {
+			if jobs[i].ID == body.ID {
+				selected = jobs[i : i+1]
+				break
+			}
+		}
+		if len(selected) == 0 {
+			writeError(w, 404, "Cron job not found for this website")
+			return
 		}
 	}
-	if selected == nil {
-		writeError(w, 404, "Cron job not found for this website")
-		return
-	}
-	if a.system.demo {
+	if s.demo {
 		writeError(w, 400, "Cron testing requires the installed Linux server")
 		return
 	}
-	if _, err = a.system.renderWebsiteCron(*site, []WebsiteCronJob{*selected}); err != nil {
+	if _, err := s.renderWebsiteCron(*site, selected); err != nil {
 		writeError(w, 400, "This website does not have a valid isolated runtime")
 		return
 	}
-	_, script, err := a.system.websiteCronScript(*site, *selected)
-	if err != nil {
-		writeError(w, 400, err.Error())
+	hosted := s.hasHostingBoundary(*site)
+	resourceLimited := resourceEnabled(*site)
+	if site.Suspended && (body.Application || hosted || resourceLimited) {
+		writeError(w, 409, "Cron runs are unavailable while this website is suspended")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-	defer cancel()
-	if resourceEnabled(*site) {
-		st := resourceRuntimeRead(site.ID)
-		if st.State != "Active" || !st.Enforced || site.Suspended {
-			writeError(w, 409, "Website workloads are blocked by resource limits or manual suspension")
+	if resourceLimited {
+		var st resourceRuntimeStatus
+		if body.Application {
+			st = resourceStatusForSite(*site)
+		} else {
+			st = resourceRuntimeRead(site.ID)
+		}
+		if st.State != "Active" || !st.Enforced {
+			writeError(w, 409, "Website workloads are blocked by resource limits")
 			return
 		}
 	}
 	args := cronTestArguments(*site)
-	if a.system.hasHostingBoundary(*site) {
-		if site.Suspended {
-			writeError(w, 409, "Cron tests are unavailable while this website is suspended")
+	if hosted {
+		args = hostingCronArguments(*site, cronTestSeconds, "/bin/sh")
+	}
+	var script []byte
+	if body.Application {
+		legacyContainer := s.usesPHP73Container(site.PHPVersion)
+		if hosted && (!hostingRuntimeEligible(*site) || legacyContainer) || resourceLimited && legacyContainer {
+			writeError(w, 409, "The website's PHP runtime is incompatible with its current isolation settings")
 			return
 		}
-		args = hostingCronArguments(*site, 30, "/bin/sh")
+		if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
+			writeError(w, 409, "The default cron script is missing from the website document root")
+			return
+		}
+		if err := validatePHPVersionSwitch(site.PHPVersion); err != nil {
+			writeError(w, 409, "The default cron requires a supported PHP version")
+			return
+		}
+		if legacyContainer {
+			args = php73ApplicationCronRunArguments(*site, target)
+		} else {
+			php := s.phpBinary(site.PHPVersion)
+			if info, err := os.Stat(php); err != nil || !info.Mode().IsRegular() {
+				writeError(w, 409, "The website's PHP CLI is unavailable")
+				return
+			}
+			script = nativeApplicationCronRunScript(*site, php, target)
+		}
+	} else {
+		var err error
+		_, script, err = s.websiteCronScript(*site, selected[0])
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
 	started := time.Now()
 	output, err := captureCronTestOutput(ctx, "/run/litecp", script, func(stdio []string, capture io.Writer) error {
 		command := exec.CommandContext(ctx, "systemd-run", append(stdio, args...)...)
@@ -100,17 +150,36 @@ func (a *App) runWebsiteCron(w http.ResponseWriter, r *http.Request) {
 		return command.Run()
 	})
 	message := "Completed successfully"
+	activity := "Cron job tested"
+	runLabel := "cron test"
+	if body.Application {
+		activity = applicationName(site.AppType) + " default cron run"
+		runLabel = "cron run"
+	}
 	if err != nil {
-		message = "Command failed or reached the 30-second limit"
+		message = fmt.Sprintf("Command failed or reached the %d-second limit", cronTestSeconds)
 		if output == "" {
 			output = err.Error()
 		}
-		key := site.ID + ":" + selected.ID + ":" + started.UTC().Format("2006-01-02T15")
-		a.recordOperationsEvent("cron", key, "Website cron test failed",
-			site.Domain+": review the cron test result in Website Tools.", "warning", "website-cron")
+		key := site.ID + ":" + jobID + ":" + started.UTC().Format("2006-01-02T15")
+		a.recordOperationsEvent("cron", key, "Website "+runLabel+" failed",
+			site.Domain+": review the "+runLabel+" result in Website Tools.", "warning", "website-cron")
 	}
-	a.store.AddActivity("Cron job tested", site.Domain+": "+message, "info")
+	a.store.AddActivity(activity, site.Domain+": "+message, "info")
 	writeJSON(w, 200, map[string]any{"success": err == nil, "message": message, "output": output, "durationMs": time.Since(started).Milliseconds()})
+}
+
+func nativeApplicationCronRunScript(site Site, php, target string) []byte {
+	return websiteCronShellScript(site, "exec "+cronShellQuote(php)+" -q "+cronShellQuote(target))
+}
+
+func php73ApplicationCronRunArguments(site Site, target string) []string {
+	// The wrapper uses the shared web user. Podman must instead run the fixed
+	// application command as this website's identity, with a timeout inside the container.
+	return append(cronTestServiceArguments(cronTestSeconds), "--", "/usr/bin/podman", "exec",
+		"--user", fmt.Sprintf("%d:%d", site.RuntimeUID, site.RuntimeGID),
+		"--workdir", strings.ReplaceAll(site.Root, "$", "$$"), "litecp-php73", "/usr/bin/timeout", "-k", "2s",
+		fmt.Sprintf("%ds", cronTestSeconds-3), "/usr/local/bin/php", "-q", strings.ReplaceAll(target, "$", "$$"))
 }
 
 func captureCronTestOutput(ctx context.Context, runtimeDir string, script []byte, launch func([]string, io.Writer) error) (string, error) {
@@ -174,29 +243,31 @@ func captureCronTestOutput(ctx context.Context, runtimeDir string, script []byte
 func cronTestArguments(site Site) []string {
 	// Website IDs deliberately have no system login account. Drop credentials
 	// before the shell starts, as scheduled cron does, without NSS user lookup.
-	args := []string{"--quiet", "--wait", "--collect", "--service-type=exec", "--property=RuntimeMaxSec=30", "--property=TimeoutStopSec=2", "--property=KillMode=control-group", "--property=NoNewPrivileges=yes", "--property=MemoryMax=256M", "--property=TasksMax=32", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin", "--", "/usr/bin/setpriv", fmt.Sprintf("--reuid=%d", site.RuntimeUID), fmt.Sprintf("--regid=%d", site.RuntimeGID), "--clear-groups", "--no-new-privs", "/bin/sh"}
+	args := append(cronTestServiceArguments(cronTestSeconds), "--setenv=PATH=/usr/local/bin:/usr/bin:/bin", "--", "/usr/bin/setpriv", fmt.Sprintf("--reuid=%d", site.RuntimeUID), fmt.Sprintf("--regid=%d", site.RuntimeGID), "--clear-groups", "--no-new-privs", "/bin/sh")
 	if resourceEnabled(site) {
 		args = append([]string{"--slice=" + resourceSliceName(site.ID), "--property=PrivateTmp=yes", "--property=BindPaths=" + resourceProtectedStorage(site) + "/tmp:/tmp " + resourceProtectedStorage(site) + "/tmp:/var/tmp"}, args...)
 	}
 	return args
 }
 
+func cronTestServiceArguments(seconds int) []string {
+	return []string{"--quiet", "--wait", "--collect", "--service-type=exec", fmt.Sprintf("--property=RuntimeMaxSec=%d", seconds),
+		"--property=TimeoutStopSec=2", "--property=KillMode=control-group", "--property=NoNewPrivileges=yes", "--property=MemoryMax=256M", "--property=TasksMax=32"}
+}
+
 func hostingCronArguments(site Site, seconds int, command ...string) []string {
 	writable := site.Root + " " + filepath.Join(siteHome(site), "tmp")
-	args := []string{
-		"--quiet", "--wait", "--collect", "--service-type=exec",
-		fmt.Sprintf("--property=RuntimeMaxSec=%d", seconds), "--property=TimeoutStopSec=2",
-		"--property=KillMode=control-group", "--property=MemoryMax=256M", "--property=TasksMax=32",
-		"--property=NoNewPrivileges=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs",
+	args := append(cronTestServiceArguments(seconds),
+		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs",
 		"--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectProc=invisible",
 		"--property=IPAddressDeny=localhost", "--property=IPAddressAllow=127.0.0.53/32",
 		"--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-		"--property=InaccessiblePaths=-/var/www/litecp", "--property=BindPaths=" + writable,
-		"--property=ReadWritePaths=" + writable,
+		"--property=InaccessiblePaths=-/var/www/litecp", "--property=BindPaths="+writable,
+		"--property=ReadWritePaths="+writable,
 		"--setenv=PATH=/usr/local/bin:/usr/bin:/bin", "--", "/usr/bin/setpriv",
 		fmt.Sprintf("--reuid=%d", site.RuntimeUID), fmt.Sprintf("--regid=%d", site.RuntimeGID),
 		"--clear-groups", "--no-new-privs",
-	}
+	)
 	return append(args, command...)
 }
 

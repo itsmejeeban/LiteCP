@@ -3,11 +3,12 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const code=fs.readFileSync('web/update-notice.js','utf8');
+const windowStub={addEventListener(){}};
 async function render(result,ok=true){
  const label={textContent:''},notice={hidden:true,querySelector:()=>label,classList:{toggle(_name,hidden){notice.hidden=hidden;}}};
  const install={hidden:true,disabled:true,addEventListener(){}};
  const elements={'#updateNotice':notice,'#appView':{classList:{contains:()=>false}},'#installPanelUpdate':install};
- vm.runInNewContext(code,{document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch:async()=>({ok,json:async()=>result}),Date,setInterval(){}});
+ vm.runInNewContext(code,{window:windowStub,document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch:async()=>({ok,json:async()=>result}),Date,setInterval(){}});
  await new Promise(resolve=>setImmediate(resolve));return {notice,label,install};
 }
 test('new stable release displays a warning with the exact version and Settings Update link',async()=>{
@@ -26,7 +27,7 @@ test('update page displays the installed build revision',async()=>{
  const notice={hidden:true,querySelector:()=>({textContent:''}),classList:{toggle(){}}};
  const app={classList:{contains:()=>false}};
  const elements={'#updateNotice':notice,'#appView':app,'#panelUpdateVersions':versions};
- vm.runInNewContext(code,{document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch:async()=>({ok:true,json:async()=>({current:'0.5.1',build:'c432478abcdef123',checked:true,available:false})}),Date,setInterval(){}});
+ vm.runInNewContext(code,{window:windowStub,document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch:async()=>({ok:true,json:async()=>({current:'0.5.1',build:'c432478abcdef123',checked:true,available:false})}),Date,setInterval(){}});
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(versions.textContent,'Installed: 0.5.1 (build c432478abcde)');
 });
@@ -34,7 +35,7 @@ test('update page displays the installed build revision',async()=>{
 test('inaccessible release reason is displayed on the update page',async()=>{
  const message={textContent:''},notice={querySelector:()=>({}),classList:{toggle(){}}};
  const elements={'#updateNotice':notice,'#appView':{classList:{contains:()=>false}},'#panelUpdateMessage':message};
- vm.runInNewContext(code,{document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch:async()=>({ok:true,json:async()=>({checked:false,message:'No public stable release is accessible.'})}),Date,setInterval(){}});
+ vm.runInNewContext(code,{window:windowStub,document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch:async()=>({ok:true,json:async()=>({checked:false,message:'No public stable release is accessible.'})}),Date,setInterval(){}});
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(message.textContent,'No public stable release is accessible.');
 });
@@ -63,7 +64,7 @@ test('panel updater applies restore point retention only after recording verifie
 test('network fetch failures explain connection and certificate checks',async()=>{
  const message={textContent:''},notice={querySelector:()=>({}),classList:{toggle(){}}};
  const elements={'#updateNotice':notice,'#appView':{classList:{contains:()=>false}},'#panelUpdateMessage':message};
- vm.runInNewContext(code,{document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},TypeError,fetch:async()=>{throw new TypeError('Failed to fetch');},Date,setInterval(){}});
+ vm.runInNewContext(code,{window:windowStub,document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},TypeError,fetch:async()=>{throw new TypeError('Failed to fetch');},Date,setInterval(){}});
  await new Promise(resolve=>setImmediate(resolve));
  assert.match(message.textContent,/connection and the panel HTTPS certificate/);
 });
@@ -72,19 +73,21 @@ function statusPanel(fetch) {
  const label={textContent:''},notice={querySelector:()=>label,classList:{toggle(){},add(){}}};
  const install={hidden:true,disabled:true,addEventListener(){}};
  const checkButton={addEventListener(_type,callback){this.click=callback;}};
- const message={textContent:''},progress={hidden:true},percent={textContent:''};
+ const message={textContent:''},progress={hidden:true},percent={textContent:''},versions={textContent:''},progressLabel={textContent:''};
  const bar={removeAttribute(name){delete this[name];}};
- const timers=new Map(),events=[];
+ const timers=new Map(),listeners=new Map(),events=[];
  const elements={
   '#updateNotice':notice,'#appView':{classList:{contains:()=>false}},'#installPanelUpdate':install,
   '#checkUpdatesButton':checkButton,'#panelUpdateMessage':message,'#panelUpdateProgress':progress,
-  '#panelUpdateBar':bar,'#panelUpdatePercent':percent
+  '#panelUpdateBar':bar,'#panelUpdatePercent':percent,'#panelUpdateVersions':versions,'#panelUpdateProgressLabel':progressLabel
  };
+ const window={addEventListener(type,callback){listeners.set(type,callback);},dispatchEvent(event){events.push(event.type);listeners.get(event.type)?.(event);}};
  vm.runInNewContext(code,{
   document:{querySelector:s=>elements[s]},MutationObserver:class{observe(){}},fetch,Date,Event,TypeError,
-  window:{dispatchEvent(event){events.push(event.type);}},setInterval(callback,ms){timers.set(ms,callback);}
+  window,setInterval(callback,ms){timers.set(ms,callback);},setTimeout(callback,ms){timers.set(ms,callback);}
  });
- return {install,checkButton,message,progress,percent,bar,events,poll:()=>timers.get(4000)()};
+ return {install,checkButton,message,progress,percent,bar,versions,progressLabel,events,poll:()=>timers.get(4000)(),
+  restore:()=>window.dispatchEvent(new CustomEvent('litecp:update-started',{detail:{operation:'restore'}}))};
 }
 const response=(data,status=200)=>({status,ok:status<400,json:async()=>data});
 const afterRequests=()=>new Promise(resolve=>setImmediate(resolve));
@@ -109,7 +112,7 @@ test('update status explains a restart outage and sign-in, then reports the fail
  assert.equal(panel.percent.textContent,'75% · Stopped at stage 4 of 4');
  assert.equal(panel.message.textContent,'The update job stopped. Review the journal.');
  assert.equal(panel.install.disabled,false);
- assert.deepEqual(panel.events,['litecp:update-settled']);
+ assert.deepEqual(panel.events,['litecp:update-started','litecp:update-settled']);
 });
 
 test('initial status outage retries and release checks preserve the terminal failure',async()=>{
@@ -126,4 +129,30 @@ test('initial status outage retries and release checks preserve the terminal fai
  assert.equal(panel.message.textContent,'Update failed. Previous version restored.');
  await panel.checkButton.click();
  assert.equal(panel.message.textContent,'Update failed. Previous version restored.');
+});
+
+test('an accepted restore monitors the worker and refreshes the downgraded panel version',async()=>{
+ const history=[
+  response({state:'idle'}),response({state:'running',operation:'restore',completedStages:'2'}),
+  response({},401),response({state:'success',operation:'restore',completedStages:'4'})
+ ];
+ const panel=statusPanel(async path=>{
+  if(path==='/api/updates/status')return history.shift();
+  if(path.endsWith('?refresh=1'))return response({checked:true,available:true,latest:'v8.0.13',current:'8.0.12'});
+  return response({checked:true,available:false,latest:'v8.0.13',current:'8.0.13'});
+ });
+ await afterRequests();
+ panel.restore();
+ assert.equal(panel.message.textContent,'Starting the LiteCP restore…');
+ assert.equal(panel.progressLabel.textContent,'Restore stages completed');
+ panel.poll();await afterRequests();
+ assert.equal(panel.message.textContent,'LiteCP restore is running…');
+ assert.equal(panel.bar.value,50);
+ panel.poll();await afterRequests();
+ assert.match(panel.message.textContent,/session ended during the restore/);
+ panel.poll();await afterRequests();
+ assert.equal(panel.message.textContent,'LiteCP was restored successfully.');
+ assert.match(panel.versions.textContent,/Installed: 8\.0\.12/);
+ assert.equal(panel.install.disabled,false);
+ assert.deepEqual(panel.events,['litecp:update-started','litecp:update-settled']);
 });

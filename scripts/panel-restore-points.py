@@ -160,6 +160,23 @@ def point_sizes(points):
         return {}
 
 
+def has_recovery_material(path, manifest):
+    if not isinstance(manifest, dict):
+        return False
+    version = manifest.get("version")
+    checksum = manifest.get("sha256")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        return False
+    if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        return False
+    try:
+        binary = (path / "previous-litecp").lstat()
+    except OSError:
+        return False
+    # Verify the checksum only for the selected point, under the updater lock.
+    return trusted(binary, stat.S_ISREG) and binary.st_size > 0
+
+
 def inventory(warning=None):
     try:
         verify_directory(ROOT)
@@ -177,6 +194,7 @@ def inventory(warning=None):
     if warning:
         result["warning"] = warning
     for timestamp, path, verified in points:
+        manifest = None
         try:
             manifest = json.loads(read_small_file(path / "recovery-manifest.json", 4096))
             version = manifest.get("version", "") if isinstance(manifest, dict) else ""
@@ -190,6 +208,7 @@ def inventory(warning=None):
             "savedAt": datetime.fromtimestamp(timestamp // 1_000_000_000, timezone.utc).isoformat(),
             "sizeBytes": sizes.get(str(path)),
             "state": "verified" if verified else "legacy",
+            "restorable": has_recovery_material(path, manifest),
         })
     print(json.dumps(result))
 

@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.13"
+var version = "8.0.14"
 var buildRevision = ""
 
 //go:embed web/*
@@ -528,7 +528,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/password", only(http.MethodPut, a.withAuth(a.changePassword)))
 	mux.HandleFunc("/api/updates/install", only(http.MethodPost, a.withAuth(a.startPanelUpdate)))
 	mux.HandleFunc("/api/updates/restore-points", a.withAuth(a.panelRestorePoints))
-	mux.HandleFunc("/api/updates/restore-points/", only(http.MethodDelete, a.withAuth(a.deletePanelRestorePoint)))
+	mux.HandleFunc("/api/updates/restore-points/", a.withAuth(a.panelRestorePointAction))
 	mux.HandleFunc("/api/developer-mode", a.withAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodPut {
 			writeError(w, 405, "Use GET or PUT")

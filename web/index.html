@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="features.css?v=firewall-profiles-1">
   <link rel="stylesheet" href="dialogs.css?v=login-otp-2">
   <link rel="stylesheet" href="backup-schedules.css?v=1">
-  <link rel="stylesheet" href="website-cron.css?v=merged-app-cron-1">
+  <link rel="stylesheet" href="website-cron.css?v=default-cron-run-1">
   <link rel="stylesheet" href="panel-settings.css?v=1">
   <link rel="stylesheet" href="documentation.css?v=2">
   <link rel="stylesheet" href="application-hosting.css?v=1">
@@ -327,7 +327,7 @@
             <form class="panel settings-card" id="timezoneForm" data-settings-part="timezone"><div class="panel-head"><div><h2>Time zone</h2><p>Choose the time zone used for panel dates.</p></div></div><div class="settings-body"><label class="field"><span>Display timezone</span><select id="settingsTimezone" name="timezone"><option value="UTC">UTC</option><option value="Asia/Kolkata">Asia/Kolkata</option><option value="Europe/London">Europe/London</option><option value="America/New_York">America/New_York</option><option value="America/Los_Angeles">America/Los_Angeles</option></select></label><button class="button button-primary" type="submit">Save time zone</button></div></form>
             <form class="panel settings-card hidden" id="backupSettingsForm" data-settings-part="backups"><div class="panel-head"><div><h2>Backup settings</h2><p>Manage local archive verification and retention in Operations.</p></div></div><div class="settings-body"><input type="hidden" id="settingsRetention" name="backupRetention" value="14"><a class="button button-secondary" href="#operations">Open Operations</a></div></form>
             <form class="panel settings-card" id="passwordForm"><div class="panel-head"><div><h2>Administrator password</h2><p>Use at least 12 characters and a unique passphrase.</p></div></div><div class="settings-body"><label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label><label class="field"><span>New password</span><input name="next" type="password" autocomplete="new-password" minlength="12" required></label><label class="field"><span>Confirm new password</span><input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label><label class="field hidden" id="passwordSecondFactor"><span>Authenticator or recovery code</span><input name="code" disabled autocomplete="one-time-code" maxlength="32"></label><button class="button button-secondary" type="submit">Update password</button></div></form>
-            <form class="panel settings-card" id="developerModePanel"><div class="panel-head"><h2>Developer mode</h2></div><div class="settings-body"><label class="field"><span><input type="checkbox" id="developerEnabled"> Enable developer mode</span></label><label class="field"><span><input type="checkbox" id="developerRequirePassword" checked> Require password for next login</span></label><p>Turn password requirement off to trust this browser for 30 days across updates and reboots. New browsers still need a password. Signing out, changing the administrator password, or disabling this option revokes access.</p><button class="button button-primary" type="submit">Save developer settings</button><p id="developerStatus" role="status"></p></div></form><article class="panel settings-card" id="updateSettingsPanel"><div class="panel-head"><div><h2>LiteCP update</h2><p>Check for and install official stable LiteCP releases.</p></div></div><div class="settings-body"><p id="panelUpdateVersions">Checking the installed version...</p><p id="panelUpdateMessage" role="status" aria-live="polite"></p><div id="panelUpdateProgress" hidden><label for="panelUpdateBar">Update stages completed <span id="panelUpdatePercent"></span></label><progress id="panelUpdateBar" max="100" style="display:block;width:100%"></progress></div><div class="button-row"><button type="button" class="button button-secondary" id="checkUpdatesButton">Check for updates</button><button type="button" class="button button-primary" id="installPanelUpdate" hidden disabled>Update LiteCP</button></div><p class="muted">The panel restarts during installation. Hosted websites stay online. Recovery copies from verified updates follow the retention limit in Restore Points.</p></div></article>
+            <form class="panel settings-card" id="developerModePanel"><div class="panel-head"><h2>Developer mode</h2></div><div class="settings-body"><label class="field"><span><input type="checkbox" id="developerEnabled"> Enable developer mode</span></label><label class="field"><span><input type="checkbox" id="developerRequirePassword" checked> Require password for next login</span></label><p>Turn password requirement off to trust this browser for 30 days across updates and reboots. New browsers still need a password. Signing out, changing the administrator password, or disabling this option revokes access.</p><button class="button button-primary" type="submit">Save developer settings</button><p id="developerStatus" role="status"></p></div></form><article class="panel settings-card" id="updateSettingsPanel"><div class="panel-head"><div><h2>LiteCP update</h2><p>Check for and install official stable LiteCP releases.</p></div></div><div class="settings-body"><p id="panelUpdateVersions">Checking the installed version...</p><p id="panelUpdateMessage" role="status" aria-live="polite"></p><div id="panelUpdateProgress" hidden><label for="panelUpdateBar"><span id="panelUpdateProgressLabel">Stages completed</span> <span id="panelUpdatePercent"></span></label><progress id="panelUpdateBar" max="100" style="display:block;width:100%"></progress></div><div class="button-row"><button type="button" class="button button-secondary" id="checkUpdatesButton">Check for updates</button><button type="button" class="button button-primary" id="installPanelUpdate" hidden disabled>Update LiteCP</button></div><p class="muted">The panel restarts during installation. Hosted websites stay online. Recovery copies from verified updates follow the retention limit in Restore Points.</p></div></article>
             <article class="panel settings-card" id="updateRestorePointsPanel" aria-labelledby="updateRestorePointsTitle">
               <div class="panel-head"><div><h2 id="updateRestorePointsTitle">Restore Points</h2><p>Manage recovery copies created by LiteCP updates.</p></div></div>
               <div class="settings-body">
@@ -417,7 +417,7 @@
   <script src="api-access.js?v=whmcs-sso-1" defer></script>
   <link rel="stylesheet" href="api-access.css?v=4.0.142">
   <script src="website-ftp.js?v=ftp-create-and-copy-2" defer></script>
-  <script src="website-cron.js?v=4.0.78" defer></script>
+  <script src="website-cron.js?v=default-cron-run-1" defer></script>
   <script src="documentation.js?v=4.0.108" defer></script>
   <script src="application-hosting.js?v=hosting-tools-1" defer></script>
   <script src="database-popup.js?v=database-create-and-copy-1" defer></script>
@@ -463,8 +463,8 @@
 <script src="backup-tabs.js?v=schedule-label-1" defer></script>
   <script src="backup-schedules.js?v=action-spacing-1" defer></script>
   <script src="site-suspension.js?v=2" defer></script>
-  <script src="update-notice.js?v=update-status-1" defer></script>
-  <script src="update-restore-points.js?v=1" defer></script>
+  <script src="update-notice.js?v=restore-points-2" defer></script>
+  <script src="update-restore-points.js?v=2" defer></script>
   <script src="developer-mode.js?v=hosting-accounts-1" defer></script>
   <script src="overview-environment.js?v=inventory-2.0.79" defer></script>
   <script src="analytics.js?v=4.0.125" defer></script>
@@ -483,7 +483,7 @@
 <script src="remote-storage.js?v=visible-polling-1" defer></script>
 <script src="overview-refresh.js?v=metrics-polling-1" defer></script>
 <link rel="stylesheet" href="operations.css?v=responsive-contrast-1">
-<script src="operations.js?v=settings-alerts-1" defer></script>
+<script src="operations.js?v=panel-restore-1" defer></script>
 <script src="website-picker-search.js?v=2" defer></script>
 </body>
 </html>

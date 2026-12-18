@@ -13,11 +13,13 @@ import (
 //go:embed scripts/update-panel.sh
 var panelUpdateScript string
 
+const panelUpdateUnit = "litecp-panel-update"
+
 func (a *App) panelUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	var unitState func() string
 	if !a.system.demo {
 		unitState = func() string {
-			output, _ := runCommand(r.Context(), 3*time.Second, "systemctl", "is-active", "litecp-panel-update.service")
+			output, _ := runCommand(r.Context(), 3*time.Second, "systemctl", "is-active", panelUpdateUnit+".service")
 			return strings.TrimSpace(output)
 		}
 	}
@@ -42,7 +44,11 @@ func readPanelUpdateStatus(path string, unitState func() string) map[string]stri
 		status = read()
 		if status["state"] == "running" {
 			status["state"] = "failed"
-			status["message"] = "The update job stopped before reporting a result. Review journalctl -u litecp-panel-update before retrying."
+			if status["operation"] == "restore" {
+				status["message"] = "The restore job stopped before reporting a result. Review journalctl -u litecp-panel-update before retrying."
+			} else {
+				status["message"] = "The update job stopped before reporting a result. Review journalctl -u litecp-panel-update before retrying."
+			}
 		}
 	}
 	return status
@@ -70,7 +76,7 @@ func (a *App) startPanelUpdate(w http.ResponseWriter, r *http.Request) {
 	// Escape them so Bash receives the script and arguments verbatim.
 	script := strings.ReplaceAll(panelUpdateScript, "$", "$$")
 	dataDir := strings.ReplaceAll(a.system.dataDir, "$", "$$")
-	_, err := runCommand(r.Context(), 10*time.Second, "systemd-run", "--quiet", "--unit=litecp-panel-update", "--collect", "--property=RuntimeMaxSec=1800", "--property=TimeoutStopSec=120", "--property=UMask=0077", "--setenv=GOMAXPROCS=1", "--", "/bin/bash", "-c", script, "litecp-update", release.Latest, dataDir)
+	_, err := runCommand(r.Context(), 10*time.Second, "systemd-run", "--quiet", "--unit="+panelUpdateUnit, "--collect", "--property=RuntimeMaxSec=1800", "--property=TimeoutStopSec=120", "--property=UMask=0077", "--setenv=GOMAXPROCS=1", "--", "/bin/bash", "-c", script, "litecp-update", release.Latest, dataDir)
 	if err != nil {
 		writeError(w, http.StatusConflict, "Could not start the update. Another update may already be running; check its status.")
 		return

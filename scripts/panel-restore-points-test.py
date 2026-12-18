@@ -1,6 +1,10 @@
+from contextlib import redirect_stdout
 import importlib.util
+from io import StringIO
+import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
@@ -71,6 +75,39 @@ class RestorePointsTest(unittest.TestCase):
             with self.assertRaises(restore_points.Conflict):
                 restore_points.remove_workspace(path, 9)
         remove.assert_not_called()
+
+    def test_inventory_marks_points_with_recovery_material_independent_of_verification(self):
+        earlier = self.create_workspace("update-AAAAAAAA")
+        missing_binary = self.create_workspace("update-BBBBBBBB", 1_000_000_000)
+        invalid_manifest = self.create_workspace("update-CCCCCCCC", 2_000_000_000)
+        manifest = {"version": "8.0.12", "sha256": "a" * 64}
+        for point, metadata in (
+            (earlier, manifest),
+            (missing_binary, manifest),
+            (invalid_manifest, {**manifest, "sha256": "bad"}),
+        ):
+            (point / "recovery-manifest.json").write_text(json.dumps(metadata))
+        (earlier / "previous-litecp").write_bytes(b"synthetic binary; checked for readability later")
+        (invalid_manifest / "previous-litecp").write_bytes(b"synthetic binary")
+
+        output = StringIO()
+        with patch.object(restore_points, "point_sizes", return_value={}), redirect_stdout(output):
+            restore_points.inventory()
+        rows = {row["id"]: row for row in json.loads(output.getvalue())["points"]}
+        self.assertEqual(rows[earlier.name]["state"], "legacy")
+        self.assertTrue(rows[earlier.name]["restorable"])
+        self.assertEqual(rows[missing_binary.name]["state"], "verified")
+        self.assertFalse(rows[missing_binary.name]["restorable"])
+        self.assertFalse(rows[invalid_manifest.name]["restorable"])
+
+    def test_restore_inventory_rejects_empty_or_symlinked_binary(self):
+        point = self.create_workspace("update-AAAAAAAA")
+        manifest = {"version": "8.0.12", "sha256": "a" * 64}
+        (point / "previous-litecp").touch()
+        self.assertFalse(restore_points.has_recovery_material(point, manifest))
+        link = Mock(st_mode=stat.S_IFLNK | 0o700, st_size=100)
+        with patch.object(Path, "lstat", return_value=link):
+            self.assertFalse(restore_points.has_recovery_material(point, manifest))
 
 
 if __name__ == "__main__":

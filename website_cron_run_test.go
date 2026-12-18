@@ -5,12 +5,71 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDefaultCronRunUsesTheWebsitePHPAndApplicationScript(t *testing.T) {
+	system := &System{}
+	site := Site{AppType: "whmcs", Root: filepath.Join(t.TempDir(), "site root"), PHPVersion: "7.4", RuntimeUID: 15001, RuntimeGID: 15002}
+	whmcs := filepath.Join(site.Root, "crons", "cron.php")
+	if target := applicationCronTarget(site); target != whmcs {
+		t.Fatalf("unexpected WHMCS cron script %q", target)
+	}
+	script := string(nativeApplicationCronRunScript(site, system.phpBinary(site.PHPVersion), whmcs))
+	if !strings.Contains(script, "cd "+cronShellQuote(site.Root)+" || exit 1\n") ||
+		!strings.HasSuffix(script, "exec '/opt/remi/php74/root/usr/bin/php' -q "+cronShellQuote(whmcs)+"\n") {
+		t.Fatalf("unexpected WHMCS PHP 7.4 invocation %q", script)
+	}
+	site.AppType = "wordpress"
+	if target := applicationCronTarget(site); target != filepath.Join(site.Root, "wp-cron.php") {
+		t.Fatalf("unexpected WordPress cron script %q", target)
+	}
+	container := strings.Join(php73ApplicationCronRunArguments(site, whmcs), " ")
+	if strings.Contains(container, "--pipe") || !strings.Contains(container, "-- /usr/bin/podman exec --user 15001:15002 --workdir "+site.Root) ||
+		!strings.Contains(container, "litecp-php73 /usr/bin/timeout -k 2s 27s /usr/local/bin/php -q "+whmcs) {
+		t.Fatalf("unexpected PHP 7.3 container invocation %q", container)
+	}
+	site.Root = "/home/litecp/example%$site"
+	target := applicationCronTarget(site)
+	container = strings.Join(php73ApplicationCronRunArguments(site, target), " ")
+	if !strings.Contains(container, "--workdir /home/litecp/example%$$site ") ||
+		!strings.HasSuffix(container, strings.ReplaceAll(target, "$", "$$")) {
+		t.Fatalf("unexpected PHP 7.3 container path escaping %q", container)
+	}
+}
+
+func TestDefaultCronRunRejectsAmbiguousOrUnavailableRequests(t *testing.T) {
+	app, wordpress, regular := cronFixture(t)
+	for _, request := range []struct {
+		id, body string
+		code     int
+	}{
+		{wordpress.ID, `{"application":true,"id":"some-custom-job"}`, 400},
+		{regular.ID, `{"application":true}`, 404},
+		{"missing-site", `{"application":true}`, 404},
+		{wordpress.ID, `{"application":true}`, 400}, // Demo refuses execution, even with a valid target.
+	} {
+		response := httptest.NewRecorder()
+		app.runWebsiteCron(response, httptest.NewRequest("POST", "/api/website-cron/run?siteId="+request.id, strings.NewReader(request.body)))
+		if response.Code != request.code {
+			t.Fatalf("request %s for %s returned %d, expected %d: %s", request.body, request.id, response.Code, request.code, response.Body.String())
+		}
+	}
+	app.system.demo = false
+	if err := app.store.UpdateSite(wordpress.ID, func(site *Site) { site.Suspended = true }); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	app.runWebsiteCron(response, httptest.NewRequest("POST", "/api/website-cron/run?siteId="+wordpress.ID, strings.NewReader(`{"application":true}`)))
+	if response.Code != 409 {
+		t.Fatalf("suspended website returned %d: %s", response.Code, response.Body.String())
+	}
+}
 
 func TestCronTestOutputIsBounded(t *testing.T) {
 	output := &cronTestOutput{}
