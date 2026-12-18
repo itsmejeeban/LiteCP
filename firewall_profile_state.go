@@ -127,6 +127,8 @@ func inspectFirewallProfile(backend string, run securityProbe) (profileState, er
 }
 
 func (a *App) litecpFirewallControl(w http.ResponseWriter, r *http.Request) {
+	a.firewallMu.Lock()
+	defer a.firewallMu.Unlock()
 	if r.Method == http.MethodPut {
 		a.editFirewallProfile(w, r)
 		return

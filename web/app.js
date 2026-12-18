@@ -65,6 +65,7 @@
       { id: "db_demo_2", name: "cp_blog", username: "cp_blog", siteId: "site_demo_2", domain: "blog.northstar.test", createdAt: new Date(Date.now() - 3 * 86400000).toISOString() }
     ],
     firewallRules: [{ id: "fw_demo", port: 10050, protocol: "tcp", source: "203.0.113.0/24", label: "Monitoring", createdAt: new Date().toISOString() }],
+    firewallProfiles: [],
     mailDomains: [{ id: "md_demo", domain: "hostingtom.com", createdAt: new Date().toISOString() }],
     mailboxes: [{ id: "mb_demo", domain: "hostingtom.com", address: "billing@hostingtom.com", quotaMb: 2048, createdAt: new Date().toISOString() }],
     mailAliases: [{ id: "ma_demo", source: "sales@hostingtom.com", destination: "billing@hostingtom.com", createdAt: new Date().toISOString() }],
@@ -203,6 +204,30 @@
     if (path.startsWith("/api/databases/") && options.method === "DELETE") { demoState.databases = demoState.databases.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
     if (path === "/api/backup-destinations" && options.method === "POST") { const item = { id: `remote_${Date.now()}`, ...options.body, hasPassword: true, createdAt: new Date().toISOString() }; delete item.password; demoState.backupDestinations.push(item); return item; }
     if (path.startsWith("/api/backup-destinations/") && options.method === "DELETE") { demoState.backupDestinations = demoState.backupDestinations.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
+    if (path === "/api/firewall/profiles") {
+      const profiles = demoState.firewallProfiles;
+      if (!options.method || options.method === "GET") {
+        const current = demoState.firewallRules.filter(rule => !rule.profileKey).map(({id, createdAt, profileKey, ...rule}) => rule);
+        return structuredClone({profiles, current});
+      }
+      const {action, id, profile} = options.body;
+      const index = profiles.findIndex(item => item.id === id);
+      if ((id || action !== "save") && index < 0) throw new Error("Firewall profile not found.");
+      if (action === "save") {
+        const name = profile.name.trim();
+        if (!name) throw new Error("Enter a firewall profile name.");
+        if (profiles.some((item, i) => i !== index && item.name.toLowerCase() === name.toLowerCase())) throw new Error("A firewall profile with this name already exists.");
+        const saved = {...profile, name, id: id || `profile_${Date.now()}`};
+        if (index < 0) profiles.push(saved); else profiles[index] = saved;
+        return structuredClone(saved);
+      }
+      if (action === "delete") profiles.splice(index, 1);
+      if (action === "apply") {
+        demoState.firewallRules = demoState.firewallRules.filter(rule => rule.profileKey);
+        profiles[index].rules.forEach((rule, i) => demoState.firewallRules.push({...rule, id: `fw_${Date.now()}_${i}`, createdAt: new Date().toISOString()}));
+      }
+      return {ok: true};
+    }
     if (path === "/api/firewall" && options.method === "POST") { const item = { id: `fw_${Date.now()}`, ...options.body, createdAt: new Date().toISOString() }; demoState.firewallRules.push(item); return item; }
     if (path.startsWith("/api/firewall/") && options.method === "PUT") { const id = path.split("/").pop(); const index = demoState.firewallRules.findIndex(item => item.id === id); if (index >= 0) demoState.firewallRules[index] = { ...demoState.firewallRules[index], ...options.body, id }; return demoState.firewallRules[index]; }
     if (path.startsWith("/api/firewall/") && options.method === "DELETE") { demoState.firewallRules = demoState.firewallRules.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }

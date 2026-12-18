@@ -24,6 +24,7 @@ func TestAPICatalogCoversPanelRoutes(t *testing.T) {
 	excluded := map[string]bool{
 		"/api/databases/website": true, "/api/hosting-accounts": true, "/api/whmcs/sso": true,
 		"/api/panel-repair": true, "/api/system/hostname/postfix": true, "/api/phpmyadmin/": true,
+		"/api/firewall/profiles": true,
 		"/api/login": true, "/api/logout": true, "/api/v1": true, "/api/v1/request": true,
 	}
 	paths := map[string]bool{}

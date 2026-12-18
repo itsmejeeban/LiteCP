@@ -7,6 +7,7 @@
   let directionFilter = 'all';
   function show(state, focusFilter = false){
     enabled=state.enabled;verified=true;button.textContent=enabled?'Disable LiteCP Firewall':'Apply LiteCP Firewall';button.disabled=false;
+    button.className=enabled?'button button-danger':'button button-primary';
     panel.replaceChildren();const body=document.createElement('div');body.className='settings-body';const title=document.createElement('h2');title.textContent='LiteCP required-port rules';body.append(title);
     const toolbar = document.createElement('div');
     toolbar.className = 'feature-actions';
@@ -147,6 +148,7 @@
       verified=false;
       button.disabled=false;
       button.textContent='Retry firewall check';
+      button.className='button button-primary';
       panel.textContent='Cannot verify firewall state: '+error.message;
       return false;
     }).finally(()=>{

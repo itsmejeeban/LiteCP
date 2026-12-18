@@ -164,6 +164,7 @@ type Config struct {
 	BackupDestinations []BackupDestination `json:"backupDestinations,omitempty"`
 	Databases          []ManagedDatabase   `json:"databases,omitempty"`
 	FirewallRules      []FirewallRule      `json:"firewallRules,omitempty"`
+	FirewallProfiles   []firewallProfile   `json:"firewallProfiles,omitempty"`
 	MailDomains        []MailDomain        `json:"mailDomains,omitempty"`
 	Mailboxes          []Mailbox           `json:"mailboxes,omitempty"`
 	MailAliases        []MailAlias         `json:"mailAliases,omitempty"`

@@ -256,9 +256,10 @@ func (a *App) startCloudflareFirewallUpdates() {
 			}
 			if found {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				cloudflareFirewallMu.Lock()
 				networks, err := fetchCloudflareNetworks(ctx)
 				if err == nil {
+					a.firewallMu.Lock()
+					cloudflareFirewallMu.Lock()
 					for _, rule := range a.store.PublicState().FirewallRules {
 						if rule.Source == "cloudflare" {
 							name := fmt.Sprintf("litecp_cf_%d_%s.service", rule.Port, rule.Protocol)
@@ -270,8 +271,9 @@ func (a *App) startCloudflareFirewallUpdates() {
 							}
 						}
 					}
+					cloudflareFirewallMu.Unlock()
+					a.firewallMu.Unlock()
 				}
-				cloudflareFirewallMu.Unlock()
 				cancel()
 				if err != nil {
 					a.store.AddActivity("Cloudflare firewall refresh failed", "Existing restrictions retained: "+err.Error(), "warning")

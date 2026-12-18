@@ -60,6 +60,8 @@ func normalizeFirewallRule(rule FirewallRule) FirewallRule {
 }
 
 func (a *App) firewallRuleAction(w http.ResponseWriter, r *http.Request) {
+	a.firewallMu.Lock()
+	defer a.firewallMu.Unlock()
 	if r.Method == http.MethodDelete {
 		a.deleteFirewallRule(w, r)
 		return

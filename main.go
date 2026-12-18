@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.4"
+var version = "8.0.5"
 var buildRevision = ""
 
 //go:embed web/*
@@ -58,6 +58,7 @@ type App struct {
 	attempts     map[string]loginAttempt
 	mu           sync.Mutex
 	mutationMu   sync.Mutex
+	firewallMu   sync.Mutex
 	loginMu      sync.Mutex
 	traffic      *trafficService
 
@@ -492,6 +493,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/databases/website", only(http.MethodPut, a.withAuth(a.assignManagedDatabaseWebsite)))
 	mux.HandleFunc("/api/databases/", only(http.MethodDelete, a.withAuth(a.deleteManagedDatabase)))
 	mux.HandleFunc("/api/firewall/apply-litecp", a.withAuth(a.litecpFirewallControl))
+	mux.HandleFunc("/api/firewall/profiles", a.withAuth(a.firewallProfiles))
 	mux.HandleFunc("/api/backup-destinations/host-key", only(http.MethodPost, a.withAuth(a.backupHostKey)))
 	mux.HandleFunc("/api/firewall", only(http.MethodPost, a.withAuth(a.createFirewallRule)))
 	mux.HandleFunc("/api/firewall/", a.withAuth(a.firewallRuleAction))

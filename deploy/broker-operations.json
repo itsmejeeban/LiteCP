@@ -50,6 +50,7 @@
   "/api/firewall",
   "/api/firewall/",
   "/api/firewall/apply-litecp",
+  "/api/firewall/profiles",
   "/api/hosting-accounts",
   "/api/live-migrations",
   "/api/live-migrations/auto-restore",

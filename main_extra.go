@@ -772,6 +772,8 @@ func (a *App) deleteBackupDestination(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) createFirewallRule(w http.ResponseWriter, r *http.Request) {
+	a.firewallMu.Lock()
+	defer a.firewallMu.Unlock()
 	var input FirewallRule
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

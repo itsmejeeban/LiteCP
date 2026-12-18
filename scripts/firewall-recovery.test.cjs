@@ -52,6 +52,7 @@ test('firewall status loads only on authenticated navigation and coalesces open 
  reply({enabled:true,rules:[{direction:'inbound',port:'22/tcp'},{direction:'outbound',port:'443/tcp'}]});
  await new Promise(setImmediate);
  assert.equal(button.textContent, 'Disable LiteCP Firewall');
+ assert.equal(button.className, 'button button-danger');
  assert.equal(button.disabled, false);
  const filters = () => panel.children[0].children[1].children[1].children;
  const displayedPorts = () => panel.children[0].children[2].children[1].children.map(row=>row.children[2].textContent);
@@ -69,6 +70,7 @@ test('firewall status loads only on authenticated navigation and coalesces open 
  reply({enabled:false,rules:[]});
  await new Promise(setImmediate);
  assert.equal(button.textContent, 'Apply LiteCP Firewall');
+ assert.equal(button.className, 'button button-primary');
 });
 
 test('required rule editor saves the selected rule and keeps the dialog open on error', async () => {
