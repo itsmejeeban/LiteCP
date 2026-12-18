@@ -197,31 +197,15 @@ func (a *App) applyLiteCPFirewall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) configureLiteCPFirewall(ctx context.Context, run func(context.Context, time.Duration, string, ...string) (string, error)) (litecpFirewallProfile, error) {
-	// Inspect sshd on the host, outside ProtectHome/PrivateDevices and with an
-	// absolute path (service PATH may not contain /usr/sbin).
-	ssh, err := run(ctx, 20*time.Second, "/usr/sbin/sshd", "-T")
+	ssh, err := firewallSSHPorts(a.system.dataDir, func(command string, args ...string) (string, error) {
+		return run(ctx, 20*time.Second, command, args...)
+	})
 	if err != nil {
 		return litecpFirewallProfile{}, fmt.Errorf("cannot verify SSH ports: %w", err)
 	}
-	ports := []string{}
-	if data, readErr := os.ReadFile(filepath.Join(a.system.dataDir, "ssh-port")); readErr == nil {
-		value := strings.TrimSpace(string(data))
-		if port, parseErr := strconv.Atoi(value); parseErr == nil && port > 0 && port <= 65535 {
-			ports = append(ports, value)
-		}
-	}
-	for _, line := range strings.Split(ssh, "\n") {
-		parts := strings.Fields(line)
-		if len(parts) == 2 && parts[0] == "port" {
-			n, e := strconv.Atoi(parts[1])
-			if e != nil || n < 1 || n > 65535 {
-				return litecpFirewallProfile{}, fmt.Errorf("invalid SSH configuration")
-			}
-			ports = append(ports, parts[1])
-		}
-	}
-	if len(ports) == 0 {
-		return litecpFirewallProfile{}, fmt.Errorf("no SSH port detected")
+	ports := make([]string, 0, len(ssh))
+	for _, port := range ssh {
+		ports = append(ports, strings.TrimSuffix(port, "/tcp"))
 	}
 	_, ftpErr := os.Stat(filepath.Join(a.system.ftpRoot(), "installed"))
 	webmailPort := ""

@@ -19,6 +19,9 @@ func runHostCommand(ctx context.Context, timeout time.Duration, command string, 
 // inside the broker sandbox. Passing broker-owned pipes through systemd-run can
 // fail under SELinux. The exact read-only sshd probe also needs no host writer.
 func firewallDirectCommand(command string, args []string) bool {
+	if command == "ss" {
+		return len(args) == 2 && args[0] == "-H" && args[1] == "-ltnp"
+	}
 	return command == "firewall-cmd" || (command == "/usr/sbin/sshd" && len(args) == 1 && args[0] == "-T")
 }
 func runFirewallCommand(ctx context.Context, timeout time.Duration, command string, args ...string) (string, error) {

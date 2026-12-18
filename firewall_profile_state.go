@@ -175,20 +175,14 @@ func (a *App) litecpFirewallControl(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if direction == "inbound" {
-			ssh, e := run("/usr/sbin/sshd", "-T")
+			ssh, e := firewallSSHPorts(a.system.dataDir, run)
 			if e != nil {
 				writeError(w, 502, "Cannot verify SSH access; no rule changed.")
 				return
 			}
 			protected := profileRuleHasPort(port, fmt.Sprintf("%d/tcp", currentPanelPort()))
-			for _, saved := range savedFirewallSSHPorts(a.system.dataDir) {
-				protected = protected || profileRuleHasPort(port, saved)
-			}
-			for _, line := range strings.Split(ssh, "\n") {
-				f := strings.Fields(line)
-				if len(f) == 2 && f[0] == "port" && profileRuleHasPort(port, f[1]+"/tcp") {
-					protected = true
-				}
+			for _, sshPort := range ssh {
+				protected = protected || profileRuleHasPort(port, sshPort)
 			}
 			if protected {
 				writeError(w, 409, "This port provides current SSH or panel access. Change the service port first.")
@@ -220,19 +214,13 @@ func (a *App) litecpFirewallControl(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep access ports open before removing only this profile's rules.
 	previousRules := append([]profileRule(nil), state.Rules...)
-	ssh, err := run("/usr/sbin/sshd", "-T")
+	ssh, err := firewallSSHPorts(a.system.dataDir, run)
 	if err != nil {
 		writeError(w, 502, "Cannot verify SSH access; no rules changed.")
 		return
 	}
 	protected := []string{"80/tcp", "443/tcp", fmt.Sprintf("%d/tcp", currentPanelPort())}
-	protected = append(protected, savedFirewallSSHPorts(a.system.dataDir)...)
-	for _, line := range strings.Split(ssh, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 && f[0] == "port" {
-			protected = append(protected, f[1]+"/tcp")
-		}
-	}
+	protected = append(protected, ssh...)
 	if state.Backend == "firewalld" {
 		if _, err = run("firewall-cmd", "--runtime-to-permanent"); err != nil {
 			writeError(w, 502, "Cannot preserve current firewall rules; profile was not changed.")

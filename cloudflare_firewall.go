@@ -103,43 +103,20 @@ echo 'Cloudflare-only restriction removed; other firewall rules remain unchanged
 `
 		return runCloudflareFirewallUnit(ctx, s.dataDir, 45*time.Second, runCommand, script, "", name, fmt.Sprint(rule.Port), rule.Protocol, s.firewallBackend(), cloudflareProfileOnly(rule))
 	}
-	output, probeErr := runFirewallCommand(ctx, 10*time.Second, "/usr/sbin/sshd", "-T")
+	ssh, probeErr := firewallSSHPorts(s.dataDir, func(command string, args ...string) (string, error) {
+		return runFirewallCommand(ctx, 10*time.Second, command, args...)
+	})
 	if probeErr != nil {
 		return fmt.Errorf("cannot verify SSH ports before applying restriction: %w", probeErr)
 	}
-	if err := verifyCloudflareSSHPort(output, savedFirewallSSHPorts(s.dataDir), rule.Port); err != nil {
-		return err
+	if containsString(ssh, strconv.Itoa(rule.Port)+"/tcp") {
+		return fmt.Errorf("Cloudflare-only access cannot restrict the SSH port")
 	}
 	networks, err := fetchCloudflareNetworks(ctx)
 	if err != nil {
 		return fmt.Errorf("Cloudflare rules unchanged: %w", err)
 	}
 	return s.installCloudflareGuard(ctx, rule, networks)
-}
-
-func verifyCloudflareSSHPort(output string, saved []string, port int) error {
-	if containsString(saved, strconv.Itoa(port)+"/tcp") {
-		return fmt.Errorf("Cloudflare-only access cannot restrict the SSH port")
-	}
-	verified := false
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 || fields[0] != "port" {
-			continue
-		}
-		sshPort, err := strconv.Atoi(fields[1])
-		if err != nil || sshPort < 1 || sshPort > 65535 {
-			continue
-		}
-		verified = true
-		if sshPort == port {
-			return fmt.Errorf("Cloudflare-only access cannot restrict the SSH port")
-		}
-	}
-	if !verified {
-		return fmt.Errorf("cannot verify SSH ports before applying restriction: sshd reported no valid ports")
-	}
-	return nil
 }
 
 // Let systemd open private files for the script, nft input, and diagnostics so

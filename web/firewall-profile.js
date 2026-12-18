@@ -4,16 +4,48 @@
   heading.insertBefore(button,document.getElementById('firewallBackend'));
   const panel=document.createElement('article');panel.className='panel';heading.after(panel);
   let enabled=false,busy=false,verified=false,inspection;
-  function show(state){
+  let directionFilter = 'all';
+  function show(state, focusFilter = false){
     enabled=state.enabled;verified=true;button.textContent=enabled?'Disable LiteCP Firewall':'Apply LiteCP Firewall';button.disabled=false;
     panel.replaceChildren();const body=document.createElement('div');body.className='settings-body';const title=document.createElement('h2');title.textContent='LiteCP required-port rules';body.append(title);
-    const note=document.createElement('p');note.textContent=enabled?'Active rules verified on the server. Custom rules are listed separately below.':'LiteCP profile is disabled. Installer access and custom rules remain in place.';body.append(note);
-    if(state.rules.length){const table=document.createElement('table');table.className='data-table';const head=document.createElement('thead');head.innerHTML='<tr><th>Direction</th><th>Action</th><th>Port</th><th>Port type</th><th>Zone</th><th>Address</th><th>Remarks</th><th>Actions</th></tr>';table.append(head);const tbody=document.createElement('tbody');for(const rule of state.rules){const row=document.createElement('tr');const match=String(rule.port||'').match(/^(.*)\/(tcp|udp)$/i);const port=match?match[1]:rule.port;const portType=match?match[2].toUpperCase():'Unspecified';for(const [index,text] of [rule.direction,'Allow',port,portType,rule.zone||'Host',rule.sourceMode==='cloudflare'?'Cloudflare only':rule.address||'Any',rule.remarks||''].entries()){const cell=document.createElement('td');if(index===0){const badge=document.createElement('span');const direction=rule.direction==='outbound'?'outbound':'inbound';badge.className='firewall-direction firewall-direction-'+direction;badge.textContent=direction==='inbound'?'Inbound':'Outbound';cell.append(badge);}else{cell.textContent=text;if(index===6)cell.className='firewall-remarks';}row.append(cell);}const actions=document.createElement('td'),remove=document.createElement('button');remove.type='button';remove.className='button button-danger';remove.textContent='Remove';remove.onclick=async()=>{
+    const toolbar = document.createElement('div');
+    toolbar.className = 'feature-actions';
+    toolbar.style.justifyContent = 'space-between';
+    const note=document.createElement('p');note.textContent=enabled?'Active rules verified on the server. Custom rules are listed separately below.':'LiteCP profile is disabled. Installer access and custom rules remain in place.';
+    const filters = document.createElement('div');
+    filters.className = 'feature-actions';
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Filter required-port rules by direction');
+    for (const [direction, label] of [['all', 'All'], ['inbound', 'Inbound'], ['outbound', 'Outbound']]) {
+      const filter = document.createElement('button');
+      filter.type = 'button';
+      filter.className = 'button ' + (direction === directionFilter ? 'button-primary' : 'button-secondary');
+      filter.setAttribute('aria-pressed', String(direction === directionFilter));
+      filter.textContent = label;
+      filter.onclick = () => {
+        if (direction === directionFilter) return;
+        directionFilter = direction;
+        show(state, true);
+      };
+      filters.append(filter);
+    }
+    toolbar.append(note, filters);
+    body.append(toolbar);
+    const rules = state.rules.filter(rule => directionFilter === 'all' || rule.direction === directionFilter);
+    if(rules.length){const table=document.createElement('table');table.className='data-table';const head=document.createElement('thead');head.innerHTML='<tr><th>Direction</th><th>Action</th><th>Port</th><th>Port type</th><th>Zone</th><th>Address</th><th>Remarks</th><th>Actions</th></tr>';table.append(head);const tbody=document.createElement('tbody');for(const rule of rules){const row=document.createElement('tr');const match=String(rule.port||'').match(/^(.*)\/(tcp|udp)$/i);const port=match?match[1]:rule.port;const portType=match?match[2].toUpperCase():'Unspecified';for(const [index,text] of [rule.direction,'Allow',port,portType,rule.zone||'Host',rule.sourceMode==='cloudflare'?'Cloudflare only':rule.address||'Any',rule.remarks||''].entries()){const cell=document.createElement('td');if(index===0){const badge=document.createElement('span');const direction=rule.direction==='outbound'?'outbound':'inbound';badge.className='firewall-direction firewall-direction-'+direction;badge.textContent=direction==='inbound'?'Inbound':'Outbound';cell.append(badge);}else{cell.textContent=text;if(index===6)cell.className='firewall-remarks';}row.append(cell);}const actions=document.createElement('td'),remove=document.createElement('button');remove.type='button';remove.className='button button-danger';remove.textContent='Remove';remove.onclick=async()=>{
  if(busy)return;
  if(!await window.LiteCPDialogs.confirm(`Remove the ${rule.direction} allow rule for ${rule.port}? Connections using this port may stop working. Other rules may still allow access. Current SSH and panel ports cannot be removed here.`,{title:'Remove firewall rule',confirmText:'Remove',danger:true}))return;
  busy=true;remove.disabled=true;
  try{const params=new URLSearchParams({port:rule.port,direction:rule.direction,zone:rule.zone||'',address:rule.address||''});show(await cp.api('/api/firewall/apply-litecp?'+params,{method:'DELETE',body:{}}));cp.showToast('Firewall rule removed',rule.port);}catch(error){cp.handleError(error);}finally{busy=false;await refresh();}
- };const edit=document.createElement('button');edit.type='button';edit.className='button button-secondary';edit.textContent='Edit';edit.onclick=()=>editRule(rule);const group=document.createElement('div');group.className='feature-actions';group.append(edit,remove);actions.append(group);row.append(actions);tbody.append(row);}table.append(tbody);body.append(table);}panel.append(body);
+ };const edit=document.createElement('button');edit.type='button';edit.className='button button-secondary';edit.textContent='Edit';edit.onclick=()=>editRule(rule);const group=document.createElement('div');group.className='feature-actions';group.append(edit,remove);actions.append(group);row.append(actions);tbody.append(row);}table.append(tbody);body.append(table);}
+    if (!rules.length && directionFilter !== 'all') {
+      const empty = document.createElement('p');
+      empty.setAttribute('role', 'status');
+      empty.textContent = 'No ' + directionFilter + ' required-port rules.';
+      body.append(empty);
+    }
+    panel.append(body);
+    if (focusFilter) filters.querySelector('[aria-pressed="true"]')?.focus();
   }
   function editRule(rule){
     if(busy)return;

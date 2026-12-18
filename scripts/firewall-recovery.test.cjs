@@ -11,15 +11,24 @@ test('failed firewall inspection offers read-only retry instead of applying an u
 test('firewall status loads only on authenticated navigation and coalesces open requests', async () => {
  const source = fs.readFileSync('web/firewall-profile.js', 'utf8');
  const element = () => ({
-  append(){},after(){},insertBefore(){},replaceChildren(){},
+  children:[], style:{}, attributes:{},
+  append(...children){this.children.push(...children);},
+  after(){},insertBefore(){},replaceChildren(){this.children=[];},
+  setAttribute(name,value){this.attributes[name]=value;},
+  querySelector(){return this.children.find(child=>child.attributes['aria-pressed']==='true');},
+  focus(){},
   closest:() => ({classList:{contains:() => false}})
  });
  const button = element(), panel = element();
+ let headerButtonCreated = false;
  const routes = [], calls = [];
  let authenticated, reply;
  const features = {navigate:page => routes.push(page)};
  vm.runInNewContext(source, {
-  document:{querySelector:element,getElementById:element,createElement:tag => tag==='button'?button:tag==='article'?panel:element()},
+  document:{querySelector:element,getElementById:element,createElement:tag => {
+   if(tag==='button' && !headerButtonCreated){headerButtonCreated=true;return button;}
+   return tag==='article'?panel:element();
+  }},
   location:{hash:'#firewall'},
   window:{LiteCPFeatures:features,LiteCP:{
    state:()=>authenticated,
@@ -40,10 +49,20 @@ test('firewall status loads only on authenticated navigation and coalesces open 
  assert.deepEqual(routes, ['firewall','dashboard','firewall','firewall']);
  assert.deepEqual(calls, ['/api/firewall/apply-litecp']);
  assert.equal(button.disabled, true);
- reply({enabled:true,rules:[]});
+ reply({enabled:true,rules:[{direction:'inbound',port:'22/tcp'},{direction:'outbound',port:'443/tcp'}]});
  await new Promise(setImmediate);
  assert.equal(button.textContent, 'Disable LiteCP Firewall');
  assert.equal(button.disabled, false);
+ const filters = () => panel.children[0].children[1].children[1].children;
+ const displayedPorts = () => panel.children[0].children[2].children[1].children.map(row=>row.children[2].textContent);
+ assert.deepEqual(displayedPorts(), ['22','443']);
+ assert.equal(filters()[0].attributes['aria-pressed'], 'true');
+ filters()[1].onclick();
+ assert.deepEqual(displayedPorts(), ['22']);
+ filters()[2].onclick();
+ assert.deepEqual(displayedPorts(), ['443']);
+ assert.equal(filters()[2].attributes['aria-pressed'], 'true');
+ assert.equal(calls.length, 1);
  features.navigate('dashboard');
  features.navigate('firewall');
  assert.equal(calls.length, 2);

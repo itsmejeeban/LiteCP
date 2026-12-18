@@ -328,20 +328,9 @@ func (a *App) editFirewallProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	mutatesFirewall := removeOld || len(added) > 0
 	if old.Direction == "inbound" && (mutatesFirewall || wantCloudflare) {
-		ssh, err := run("/usr/sbin/sshd", "-T")
+		protected, err := firewallSSHPorts(a.system.dataDir, run)
 		if err != nil {
 			writeError(w, 502, "Cannot verify current SSH access")
-			return
-		}
-		protected := savedFirewallSSHPorts(a.system.dataDir)
-		for _, line := range strings.Split(ssh, "\n") {
-			f := strings.Fields(line)
-			if len(f) == 2 && f[0] == "port" && validateProfilePort(f[1]+"/tcp") == nil {
-				protected = append(protected, f[1]+"/tcp")
-			}
-		}
-		if len(protected) == 0 {
-			writeError(w, 502, "Cannot verify current SSH access.")
 			return
 		}
 		protected = append(protected, fmt.Sprintf("%d/tcp", currentPanelPort()))

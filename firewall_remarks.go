@@ -12,7 +12,7 @@ func requiredFirewallRemark(rule profileRule, panelPort int, sshPorts []string, 
 		if port == strconv.Itoa(panelPort)+"/tcp" {
 			return "LiteCP administrator panel: encrypted access to server management."
 		}
-		if containsString(sshPorts, port) || port == "22/tcp" {
+		if containsString(sshPorts, port) || (len(sshPorts) == 0 && port == "22/tcp") {
 			return "SSH: remote server administration and secure file transfers."
 		}
 		if webmailPort != "" && port == webmailPort+"/tcp" {
