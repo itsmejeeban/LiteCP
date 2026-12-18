@@ -940,6 +940,7 @@
       siteBandwidthTimer = setInterval(loadWebsiteBandwidth, 30000);
     }
     if (page === "databases") loadDatabaseSizes();
+    if (route === "settings" || route === "settings/password") loadPasswordSecondFactor();
     if (hosting) {
       window.LiteCP.syncWebsiteTraffic?.();
       window.LiteCP.hostingTools?.[page]?.(currentState);
@@ -1723,6 +1724,23 @@
       showToast("Preferences saved", "Your LiteCP defaults were updated.");
     } catch (error) { handleError(error); }
     finally { submit.disabled = false; }
+  }
+
+  async function loadPasswordSecondFactor() {
+    const field = $("#passwordSecondFactor");
+    const input = $("input", field);
+    field.classList.add("hidden");
+    input.disabled = true;
+    input.required = false;
+    input.value = "";
+    try {
+      const { enabled } = await api("/api/security/two-factor");
+      if (enabled === true) {
+        field.classList.remove("hidden");
+        input.disabled = false;
+        input.required = true;
+      }
+    } catch (error) { handleError(error); }
   }
 
   async function changePassword(event) {

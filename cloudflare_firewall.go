@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -98,17 +101,14 @@ systemctl disable "$name.service"
 printf 'add table inet %s\ndelete table inet %s\n' "$name" "$name" | nft -f -
 echo 'Cloudflare-only restriction removed; other firewall rules remain unchanged.'
 `
-		_, err := runCommandInput(ctx, 45*time.Second, script, "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--", "/bin/bash", "-s", "--", name, fmt.Sprint(rule.Port), rule.Protocol, s.firewallBackend(), cloudflareProfileOnly(rule))
-		return err
+		return runCloudflareFirewallUnit(ctx, s.dataDir, 45*time.Second, runCommand, script, "", name, fmt.Sprint(rule.Port), rule.Protocol, s.firewallBackend(), cloudflareProfileOnly(rule))
 	}
-	output, probeErr := runHostCommand(ctx, 10*time.Second, "sshd", "-T")
+	output, probeErr := runFirewallCommand(ctx, 10*time.Second, "/usr/sbin/sshd", "-T")
 	if probeErr != nil {
 		return fmt.Errorf("cannot verify SSH ports before applying restriction: %w", probeErr)
 	}
-	for _, line := range strings.Split(output, "\n") {
-		if strings.TrimSpace(line) == fmt.Sprintf("port %d", rule.Port) {
-			return fmt.Errorf("Cloudflare-only access cannot restrict the SSH port")
-		}
+	if err := verifyCloudflareSSHPort(output, savedFirewallSSHPorts(s.dataDir), rule.Port); err != nil {
+		return err
 	}
 	networks, err := fetchCloudflareNetworks(ctx)
 	if err != nil {
@@ -116,9 +116,75 @@ echo 'Cloudflare-only restriction removed; other firewall rules remain unchanged
 	}
 	return s.installCloudflareGuard(ctx, rule, networks)
 }
+
+func verifyCloudflareSSHPort(output string, saved []string, port int) error {
+	if containsString(saved, strconv.Itoa(port)+"/tcp") {
+		return fmt.Errorf("Cloudflare-only access cannot restrict the SSH port")
+	}
+	verified := false
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "port" {
+			continue
+		}
+		sshPort, err := strconv.Atoi(fields[1])
+		if err != nil || sshPort < 1 || sshPort > 65535 {
+			continue
+		}
+		verified = true
+		if sshPort == port {
+			return fmt.Errorf("Cloudflare-only access cannot restrict the SSH port")
+		}
+	}
+	if !verified {
+		return fmt.Errorf("cannot verify SSH ports before applying restriction: sshd reported no valid ports")
+	}
+	return nil
+}
+
+// Let systemd open private files for the script, nft input, and diagnostics so
+// the host unit does not inherit the sandboxed broker's file descriptors.
+func runCloudflareFirewallUnit(ctx context.Context, dataDir string, timeout time.Duration, run func(context.Context, time.Duration, string, ...string) (string, error), script, input string, args ...string) error {
+	dir, err := os.MkdirTemp(dataDir, ".cloudflare-firewall-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	scriptPath := filepath.Join(dir, "apply.sh")
+	if err := os.WriteFile(scriptPath, []byte(script), 0600); err != nil {
+		return err
+	}
+	inputPath := filepath.Join(dir, "rules.nft")
+	if err := os.WriteFile(inputPath, []byte(input), 0600); err != nil {
+		return err
+	}
+	logPath := filepath.Join(dir, "output.log")
+	systemdArgs := []string{"--quiet", "--wait", "--collect", "--service-type=exec",
+		fmt.Sprintf("--property=RuntimeMaxSec=%d", int((timeout-5*time.Second)/time.Second)),
+		"--property=TimeoutStopSec=5",
+		"--property=UMask=0077",
+		"--property=StandardInput=file:" + inputPath,
+		"--property=StandardOutput=append:" + logPath,
+		"--property=StandardError=inherit",
+		"--", "/bin/bash", scriptPath,
+	}
+	if _, err := run(ctx, timeout, "systemd-run", append(systemdArgs, args...)...); err != nil {
+		log, openErr := os.Open(logPath)
+		if openErr == nil {
+			defer log.Close()
+			output, _ := io.ReadAll(io.LimitReader(log, 4096))
+			if message := strings.TrimSpace(string(output)); message != "" {
+				return fmt.Errorf("%w: %s", err, message)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *System) installCloudflareGuard(ctx context.Context, rule FirewallRule, networks cloudflareNetworks) error {
 	name := fmt.Sprintf("litecp_cf_%d_%s", rule.Port, rule.Protocol)
-	// Pass the validated rules over stdin; no URL, user label or shell command is interpolated.
+	// Pass the validated rules as input to nft; only fixed arguments enter the script.
 	script := `set -Eeuo pipefail
 name=$1; port=$2; protocol=$3; backend=$4; profile_only=$5
 command -v nft >/dev/null || { echo 'Install the nftables package before using Cloudflare-only access.' >&2; exit 1; }
@@ -182,8 +248,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable "$name.service"
 `
-	// Bash reads the script from -c; stdin is reserved for nftables content.
-	_, err := runCommandInput(ctx, 90*time.Second, cloudflareGuard(rule, networks), "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--", "/bin/bash", "-c", script, "litecp-cloudflare", name, fmt.Sprint(rule.Port), rule.Protocol, s.firewallBackend(), cloudflareProfileOnly(rule))
+	err := runCloudflareFirewallUnit(ctx, s.dataDir, 90*time.Second, runCommand, script, cloudflareGuard(rule, networks), name, fmt.Sprint(rule.Port), rule.Protocol, s.firewallBackend(), cloudflareProfileOnly(rule))
 	if err != nil {
 		return fmt.Errorf("Cloudflare restriction could not be fully configured; check firewall status before retrying: %w", err)
 	}
