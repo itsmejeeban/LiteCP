@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// Snapshot storage is deliberately independent of website backup destinations.
+// Snapshot storage has its own settings, including when copied from a saved destination.
 type snapshotSettings struct {
 	PendingRemoteOnly bool              `json:"pendingRemoteOnly,omitempty"`
 	Destination       BackupDestination `json:"destination"`
@@ -31,6 +31,32 @@ type snapshotSettings struct {
 }
 
 var snapshotSettingsMu sync.Mutex
+
+type snapshotDestinationChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Host string `json:"host"`
+}
+
+func supportedSnapshotDestination(protocol string) bool {
+	return protocol == "sftp" || protocol == "ftps" || protocol == "ftp"
+}
+
+func (a *App) copySnapshotDestination(id string) (BackupDestination, error) {
+	saved := a.store.BackupDestinationByID(id)
+	if saved == nil || !supportedSnapshotDestination(saved.Protocol) {
+		return BackupDestination{}, fmt.Errorf("Select a saved SFTP, FTPS or FTP destination.")
+	}
+	if err := validateBackupDestination(*saved, true); err != nil {
+		return BackupDestination{}, err
+	}
+	// Use the saved credentials and pinned host key without disclosing them.
+	// Keep system snapshots in their own folder under this backup destination.
+	destination := *saved
+	destination.RemotePath = path.Join(saved.RemotePath, "litecp-system-snapshots")
+	destination.ID = ""
+	return destination, nil
+}
 
 func (a *App) readSnapshotSettings() (snapshotSettings, error) {
 	var cfg snapshotSettings
@@ -62,7 +88,20 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		cfg.Destination.HasPassword = cfg.Destination.PasswordCipher != ""
 		cfg.Destination.PasswordCipher = ""
-		writeJSON(w, 200, cfg)
+		choices := []snapshotDestinationChoice{}
+		for _, destination := range a.store.PublicState().BackupDestinations {
+			if !destination.HasPassword || !supportedSnapshotDestination(destination.Protocol) {
+				continue
+			}
+			if destination.Protocol == "sftp" && !backupHostKeyPattern.MatchString(strings.TrimSpace(destination.HostKeySHA256)) {
+				continue
+			}
+			choices = append(choices, snapshotDestinationChoice{ID: destination.ID, Name: destination.Name, Host: destination.Host})
+		}
+		writeJSON(w, 200, struct {
+			snapshotSettings
+			SavedDestinations []snapshotDestinationChoice `json:"savedDestinations"`
+		}{cfg, choices})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -70,13 +109,33 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Destination BackupDestination `json:"destination"`
-		Password    string            `json:"password"`
-		Cron        string            `json:"cron"`
-		Enabled     bool              `json:"enabled"`
+		Destination         BackupDestination `json:"destination"`
+		Password            string            `json:"password"`
+		Cron                string            `json:"cron"`
+		Enabled             bool              `json:"enabled"`
+		UseSavedDestination string            `json:"useSavedDestination"`
 	}
 	if decodeJSON(r, &input) != nil {
 		writeError(w, 400, "Invalid settings")
+		return
+	}
+	if cfg.Pending != "" {
+		writeError(w, 409, "Wait for the current snapshot upload before changing settings")
+		return
+	}
+	if input.UseSavedDestination != "" {
+		destination, err := a.copySnapshotDestination(input.UseSavedDestination)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		cfg.Destination = destination
+		cfg.UploadStatus = ""
+		if err := a.writeSnapshotSettings(cfg); err != nil {
+			writeError(w, 500, "Cannot save snapshot settings")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"saved": true})
 		return
 	}
 	if input.Enabled {
@@ -136,10 +195,6 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, err.Error())
 			return
 		}
-	}
-	if cfg.Pending != "" {
-		writeError(w, 409, "Wait for the current snapshot upload before changing settings")
-		return
 	}
 	cfg.Destination = d
 	cfg.Cron = input.Cron

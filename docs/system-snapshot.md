@@ -21,7 +21,7 @@ Portable backups reject external symlinks and special files. They include regist
 
 ## Remote storage and automatic snapshots
 
-System Snapshot has its own destination configuration in the private panel data file `snapshot-settings.json`. It does not reuse or change website backup destinations. Configure SFTP (with a verified SHA256 host key), FTPS, or FTP independently, even when using the same server. Passwords use LiteCP's existing encryption at rest. FTP does not encrypt transport.
+System Snapshot has its own destination configuration in `snapshot-settings.json`. Under **Snapshot remote storage**, choose a saved backup destination and click **Use for snapshots**, or enter a separate destination. LiteCP copies the selected settings into the snapshot configuration and adds a `litecp-system-snapshots` subfolder under the saved remote path. Website backup destinations stay intact. SFTP uses the saved host-key fingerprint. FTP does not encrypt transport.
 
 Choose hourly, daily, weekly, monthly, or a custom five-field cron schedule. Schedules use the panel time zone, run while LiteCP is running, and do not replay missed times after downtime. The last scheduled minute is persisted before starting to prevent duplicate starts. Creation uses the existing detached systemd snapshot job; pending remote uploads are persisted and processed in the background across browser navigation and panel restarts. Upload failures keep the local ZIP and display an error. Local snapshots are retained; no automatic pruning was added.
 

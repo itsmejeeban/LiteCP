@@ -19,9 +19,9 @@ function element(children = {}) {
   };
 }
 
-function setup() {
+function setup(savedDestinations = []) {
   const create = element();
-  const storage = Object.assign(element(), {options: [{value: 'local'}], value: 'local'});
+  const storage = Object.assign(element(), {options: ['local','remote','remote-only'].map(value => ({value})), value: 'local'});
   const bar = Object.assign(element(), {max: 100});
   const progressText = element();
   const progress = element({progress: bar, p: progressText});
@@ -40,12 +40,18 @@ function setup() {
     'name', 'protocol', 'host', 'port', 'bucket', 'username', 'password', 'remotePath',
     'hostKeySha256', 'frequency', 'cron'
   ];
-  const settings = {elements: Object.fromEntries(settingsFields.map(name => [name, element()]))};
+  const settings = {insertAdjacentHTML() {}, elements: Object.fromEntries(settingsFields.map(name => [name, element()]))};
+  const savedPicker = element();
+  const savedDestination = element();
+  const useSaved = element();
   const config = element({
     form: settings,
     '[data-snapshot-transfer]': element(),
     '[data-snapshot-remote-list]': element(),
     '[data-snapshot-scan]': element(),
+    '[data-snapshot-saved-picker]': savedPicker,
+    '[data-snapshot-saved-destination]': savedDestination,
+    '[data-snapshot-use-saved]': useSaved,
     '[data-snapshot-host-label]': element(),
     '[data-snapshot-user-label]': element(),
     '[data-snapshot-password-label]': element(),
@@ -68,6 +74,8 @@ function setup() {
   const confirmations = [];
   const deleted = [];
   const uploads = [];
+  const savedChoices = [];
+  let snapshotDestination;
   let snapshots = [{name: 'snapshot.zip', size: 1024}];
   let confirmDelete = false;
   const location = {hash: ''};
@@ -79,6 +87,13 @@ function setup() {
       escapeHTML: String,
       handleError: error => errors.push(error.message),
       async api(url, options) {
+        if (url.endsWith('/settings')) {
+          if (options?.method === 'POST') {
+            savedChoices.push(options.body.useSavedDestination);
+            snapshotDestination = savedDestinations.find(d => d.id === options.body.useSavedDestination);
+          }
+          return {savedDestinations, destination: snapshotDestination};
+        }
         if (options?.method === 'POST') {
           requests.push(options.body.storage);
           return new Promise((resolve, reject) => { window.post = {resolve, reject}; });
@@ -90,7 +105,6 @@ function setup() {
           snapshots = snapshots.filter(item => item.name !== options.body.name);
           return {};
         }
-        if (url.endsWith('/settings')) return {};
         if (url.endsWith('?status=1')) {
           const response = responses.shift();
           if (response instanceof Error) throw response;
@@ -117,6 +131,7 @@ function setup() {
   });
   return {
     create, progress, bar, progressText, status, list, errors, requests, confirmations, deleted,
+    savedPicker, savedDestination, useSaved, storage, savedChoices,
     uploadForm, uploadInput, uploadProgress, uploadBar, uploadStatus, uploadPercent, uploads,
     startUpload() {
       uploadInput.files = [{name: 'local.zip'}];
@@ -162,6 +177,21 @@ function setup() {
     }
   };
 }
+
+test('selecting saved storage enables both remote snapshot options', async () => {
+  const page = setup([{id: 'sftp-fixture', name: 'Storage', host: 'backup.example.test'}]);
+  await page.navigate({state: 'idle'});
+  assert.equal(page.savedPicker.hidden, false);
+  assert.equal(page.useSaved.disabled, true);
+  assert.equal(page.storage.options[1].disabled, true);
+  page.savedDestination.value = 'sftp-fixture';
+  page.savedDestination.onchange();
+  await page.useSaved.onclick();
+  assert.deepEqual(page.savedChoices, ['sftp-fixture']);
+  assert.equal(page.storage.options[1].disabled, false);
+  assert.equal(page.storage.options[2].disabled, false);
+  assert.equal(page.storage.value, 'local');
+});
 
 test('manual creation shows indeterminate progress until the server completes', async () => {
   const page = setup();
