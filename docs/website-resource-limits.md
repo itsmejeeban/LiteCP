@@ -18,7 +18,7 @@ changing PHP version, domain, SSL or PHP settings, then enable it again. Shared 
 mail, FTP and the panel are outside the website CPU/memory boundary. Restore and
 reboot behavior still require dedicated end-to-end acceptance testing.
 
-See [live audit](resource-enforcement-live-2026-11-05.md) for verified behavior and limits.
+See [live audit](archive/2026-11-05/resource-enforcement-live-2026-11-05.md) for verified behavior and limits.
 
 ## Historical draft-only implementation notes
 
