@@ -1,6 +1,17 @@
 import types, importlib.util, pathlib, tempfile, unittest, zipfile, json, hashlib, os
 spec=importlib.util.spec_from_file_location('snapshot',pathlib.Path(__file__).with_name('system-snapshot.py'));s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
 class SnapshotTests(unittest.TestCase):
+ def test_restore_requires_php73_cli_and_fpm(self):
+  from unittest.mock import patch
+  sites=[{'phpVersion':'7.3'}]
+  with patch.object(s.os,'access',side_effect=lambda path, mode:path=='/usr/local/bin/litecp-php73'), \
+       patch.object(s.subprocess,'run',return_value=types.SimpleNamespace(returncode=1)) as check:
+   with self.assertRaisesRegex(ValueError,'Install required PHP 7.3'):
+    s.require_php_runtimes(sites)
+   self.assertEqual(check.call_args.args[0],['systemctl','cat','litecp-php73-fpm'])
+   check.return_value=types.SimpleNamespace(returncode=0)
+   s.require_php_runtimes(sites)
+
  def test_failed_restore_cleans_staging(self):
   from unittest.mock import patch
   def reject(source, stage):

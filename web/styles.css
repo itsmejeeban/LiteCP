@@ -271,6 +271,23 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; strok
 .service-unit { color: #93a3a5; font-family: ui-monospace,SFMono-Regular,Consolas,monospace; font-size: 8px; }
 .service-card-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
 .service-card-actions .button { min-height: 34px; padding: 0 12px; font-size: 9px; }
+.service-card-php { grid-template-columns: auto minmax(0, 1fr) minmax(120px, min(50%, 250px)); }
+.service-card-php .service-unit { overflow-wrap: anywhere; }
+.php-runtimes-dialog [role="status"] { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.php-runtimes-dialog .php-runtimes-list { list-style: none; margin: 0; padding: 0; }
+.php-runtimes-dialog [role="status"]:not(:empty) + .php-runtimes-list { margin-top: 12px; }
+.php-runtimes-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 10px 0; }
+.php-runtimes-list li + li { border-top: 1px solid var(--line); }
+.php-runtimes-list small { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
+.php-runtimes-list :is(.php-runtime-version, .php-runtime-controls) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.php-runtime-controls { justify-content: flex-end; }
+@media (max-width: 525px) {
+  .service-card-php { grid-template-columns: auto minmax(0, 1fr); }
+  .service-card-php .service-card-actions { grid-column: 1 / -1; align-items: stretch; }
+  .service-card-php .state-pill { align-self: flex-end; }
+  .php-runtimes-list li { grid-template-columns: minmax(0, 1fr); }
+  .php-runtime-controls { justify-content: flex-start; }
+}
 .info-callout { margin-top: 14px; padding: 17px 19px; display: flex; align-items: flex-start; gap: 13px; border: 1px solid #dce9e7; background: #f9fbfb; border-radius: 10px; }
 .info-callout > span { width: 30px; height: 30px; display: grid; place-items: center; color: var(--teal); background: var(--mint-2); border-radius: 8px; }
 .info-callout svg { width: 16px; }

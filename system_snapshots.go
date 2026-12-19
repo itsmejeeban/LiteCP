@@ -287,6 +287,10 @@ func (a *App) inspectSystemSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 func (a *App) restoreSystemSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !a.system.demo && phpRuntimeReserved("") {
+		writeError(w, 409, "Wait for the PHP runtime operation to finish before restoring a snapshot.")
+		return
+	}
 	snapshotSettingsMu.Lock()
 	cfg, settingsErr := a.readSnapshotSettings()
 	snapshotSettingsMu.Unlock()

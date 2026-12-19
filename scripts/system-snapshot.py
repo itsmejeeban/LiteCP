@@ -437,6 +437,25 @@ def restore(source,confirmation):
     with tempfile.TemporaryDirectory(prefix='restore-stage-',dir=BASE) as directory:
         return restore_from_stage(source, pathlib.Path(directory))
 
+def require_php_runtimes(sites):
+    for version in {site['phpVersion'] for site in sites}:
+        compact = version.replace('.', '')
+        runtimes = [
+            ('/usr/bin/php' + version, 'php' + version + '-fpm'),
+            ('/opt/remi/php' + compact + '/root/usr/bin/php', 'php' + compact + '-php-fpm'),
+        ]
+        if version == '7.3':
+            runtimes.append(('/usr/local/bin/litecp-php73', 'litecp-php73-fpm'))
+        if version == '8.3':
+            runtimes.append(('/usr/bin/php', 'php-fpm'))
+        for binary, unit in runtimes:
+            if os.access(binary, os.X_OK) and subprocess.run(
+                    ['systemctl', 'cat', unit], stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL).returncode == 0:
+                break
+        else:
+            raise ValueError('Install required PHP ' + version + ' before restore')
+
 def restore_from_stage(source, stage):
     m=inspect(source,stage)
     if m.get('testFixture'):raise ValueError('An inspection-only QA fixture cannot be restored')
@@ -449,9 +468,7 @@ def restore_from_stage(source, stage):
         root=site.get('root','')
         if os.path.normpath(root)!=root or not any(root.startswith(x+'/') for x in ['/home/litecp','/var/www/litecp']):raise ValueError('Unsupported restored website location')
     if shutil.disk_usage(BASE).free<os.path.getsize(source)*2:raise ValueError('Allow at least twice the ZIP size free for staging and recovery')
-    for version in {s['phpVersion'] for s in cfg.get('sites',[])}:
-        candidates=['/usr/bin/php'+version,'/opt/remi/php'+version.replace('.','')+'/root/usr/bin/php']
-        if version!='7.3' and not any(os.path.exists(p) for p in candidates):raise ValueError('Install required PHP '+version+' before restore')
+    require_php_runtimes(cfg.get('sites', []))
     for unit,needed in [('dovecot',bool(cfg.get('mailboxes'))),('litecp-ftps',(stage/'data/panel/ftp/installed').exists())]:
         if needed and subprocess.run(['systemctl','cat',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0:raise ValueError('Install required service '+unit+' before restore')
     stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')

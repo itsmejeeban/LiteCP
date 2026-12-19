@@ -589,7 +589,14 @@
       const meta = serviceMeta[service.key] || { symbol: "SV", description: "Essential server process." };
       const stopped = service.state !== "running";
       const unitLabel = service.key === "php" || service.key === "mail" ? service.unit : (service.unit.endsWith(".timer") ? service.unit : `${service.unit}.service`);
-      return `<article class="service-card"><span class="service-card-icon">${meta.symbol}</span><div class="service-card-copy"><h3>${escapeHTML(service.label)}</h3><p>${escapeHTML(meta.description)}</p><span class="service-unit">${escapeHTML(unitLabel)}</span></div><div class="service-card-actions"><span class="state-pill ${stopped ? "stopped" : ""}"><span class="pulse-dot"></span>${escapeHTML(service.stateLabel || service.state)}</span><div class="service-controls">${["start", "stop", "restart"].map(action => `<button class="button ${action === "stop" ? "button-danger" : "button-secondary"}" data-service="${escapeHTML(service.key)}" data-action="${action}" ${((action === "start" && service.state === "running") || (action === "stop" && service.state === "stopped") || service.state === "not installed") ? "disabled" : ""}>${titleCase(action)}</button>`).join("")}</div></div></article>`;
+      const controls = ["start", "stop", "restart"].map(action => {
+        const disabled = (action === "start" && service.state === "running") || (action === "stop" && service.state === "stopped") || service.state === "not installed";
+        return `<button class="button ${action === "stop" ? "button-danger" : "button-secondary"}" data-service="${escapeHTML(service.key)}" data-action="${action}" ${disabled ? "disabled" : ""}>${titleCase(action)}</button>`;
+      }).join("");
+      const edit = service.key === "php" && !currentState.accessRole
+        ? '<button type="button" class="button button-secondary" data-edit-php-runtimes aria-label="Edit PHP versions" aria-haspopup="dialog" aria-controls="phpRuntimesDialog">Edit</button>'
+        : "";
+      return `<article class="service-card${edit ? " service-card-php" : ""}"><span class="service-card-icon">${meta.symbol}</span><div class="service-card-copy"><h3>${escapeHTML(service.label)}</h3><p>${escapeHTML(meta.description)}</p><span class="service-unit">${escapeHTML(unitLabel)}</span></div><div class="service-card-actions"><span class="state-pill ${stopped ? "stopped" : ""}"><span class="pulse-dot"></span>${escapeHTML(service.stateLabel || service.state)}</span><div class="service-controls">${edit}${controls}</div></div></article>`;
     }).join("");
   }
 

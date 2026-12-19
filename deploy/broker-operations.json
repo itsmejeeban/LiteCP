@@ -82,6 +82,7 @@
   "/api/overview/metrics",
   "/api/password",
   "/api/php/extensions",
+  "/api/php-runtimes",
   "/api/phpmyadmin/",
   "/api/security/brute-force",
   "/api/security/malware-files",

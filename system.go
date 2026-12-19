@@ -275,6 +275,9 @@ func (s *System) ServiceAction(ctx context.Context, key, action string) error {
 	var units []string
 	switch key {
 	case "php":
+		if !s.demo && phpRuntimeReserved("") {
+			return errors.New("wait for the current PHP runtime operation to finish")
+		}
 		units = s.phpUnits()
 	case "mail":
 		units = append(units, s.mailUnits()...)
@@ -320,7 +323,7 @@ func (s *System) CreateSite(ctx context.Context, input CreateSiteInput) (Site, *
 	}
 	phpVersion := strings.TrimSpace(input.PHPVersion)
 	if phpVersion == "" {
-		phpVersion = defaultPHPVersion(appType)
+		phpVersion = s.defaultAvailablePHPVersion(appType)
 	}
 	appVersion := normalizeAppVersion(appType, input.AppVersion)
 	if err := validateSiteOptions(appType, appVersion, phpVersion); err != nil {
@@ -1494,8 +1497,15 @@ func (s *System) installedPHPVersions() []string {
 }
 
 func (s *System) phpRuntimeAvailable(version string) bool {
+	return s.phpRuntimePresent(version) && (s.demo || !phpRuntimeReserved(version))
+}
+
+func (s *System) phpRuntimePresent(version string) bool {
+	if !containsString(supportedPHPVersions, version) {
+		return false
+	}
 	if s.demo {
-		return containsString(supportedPHPVersions, version)
+		return true
 	}
 	if _, err := os.Stat(s.phpBinary(version)); err != nil {
 		return false
@@ -1507,7 +1517,7 @@ func (s *System) phpUnits() []string {
 	units := []string{}
 	seen := map[string]bool{}
 	for _, version := range supportedPHPVersions {
-		if !s.phpRuntimeAvailable(version) {
+		if !s.phpRuntimePresent(version) {
 			continue
 		}
 		unit := s.phpUnitForVersion(version)
@@ -1645,6 +1655,14 @@ func defaultPHPVersion(appType string) string {
 		return "8.4"
 	}
 	return "8.3"
+}
+
+func (s *System) defaultAvailablePHPVersion(appType string) string {
+	preferred := defaultPHPVersion(appType)
+	if preferred != "8.3" && !s.phpRuntimeAvailable(preferred) && s.phpRuntimeAvailable("8.3") {
+		return "8.3"
+	}
+	return preferred
 }
 
 func applicationName(appType string) string {

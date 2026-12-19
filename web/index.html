@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#050505">
   <title>LiteCP - By Hostingtom</title>
   <link rel="preload" as="image" href="website-action-icons.png?v=3.7.2">
-  <link rel="stylesheet" href="styles.css?v=installation-log-1">
+  <link rel="stylesheet" href="styles.css?v=8.0.16">
   <link rel="stylesheet" href="features.css?v=firewall-profiles-1">
   <link rel="stylesheet" href="dialogs.css?v=login-otp-2">
   <link rel="stylesheet" href="backup-schedules.css?v=1">
@@ -394,10 +394,20 @@
 
   <div class="modal-layer hidden" id="editorModal" role="dialog" aria-modal="true" aria-labelledby="editorTitle"><div class="modal-card editor-modal"><div class="modal-head"><div><span class="eyebrow">TEXT EDITOR</span><h2 id="editorTitle">Edit file</h2><p id="editorPath"></p></div><button class="button button-primary editor-save" type="submit" form="editorForm" data-editor-save aria-label="Save file" title="Save file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l4 4v14H3V3h2Zm2 0v6h10V3M7 21v-8h10v8"/></svg></button><button class="icon-button" id="closeEditor" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><form id="editorForm"><div class="modal-body"><textarea class="code-editor" id="editorContent" spellcheck="false"></textarea></div><div class="modal-actions"><button class="button button-ghost" id="cancelEditor" type="button">Cancel</button><button class="button button-primary" type="submit" data-editor-save>Save file</button></div></form></div></div>
 
+  <dialog class="ui-dialog php-runtimes-dialog" id="phpRuntimesDialog" aria-labelledby="phpRuntimesTitle">
+    <header><h2 id="phpRuntimesTitle">PHP versions</h2><button type="button" class="icon-button" data-php-runtimes-close aria-label="Close PHP versions" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <div class="ui-dialog-body">
+      <p data-php-runtimes-status role="status"></p>
+      <ul class="php-runtimes-list" data-php-runtimes-list role="list" aria-label="PHP versions" hidden></ul>
+    </div>
+    <footer><button type="button" class="button button-secondary" data-php-runtimes-refresh>Refresh</button></footer>
+  </dialog>
+
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
   <script src="dialogs.js?v=4.0.65" defer></script>
   <script src="password-copy.js?v=credential-copy-1" defer></script>
-  <script src="app.js?v=website-action-order-1" defer></script>
+  <script src="app.js?v=8.0.16" defer></script>
+  <script src="php-runtimes.js?v=8.0.16" defer></script>
   <script src="hosting-dashboard-traffic.js?v=1" defer></script>
   <script src="hosting-dashboard.js?v=1" defer></script>
   <script src="hosting-accounts.js?v=3" defer></script>

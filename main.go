@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.15"
+var version = "8.0.16"
 var buildRevision = ""
 
 //go:embed web/*
@@ -391,6 +391,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/activity-policy", a.withAuth(a.activityPolicy))
 	mux.HandleFunc("/api/activities", only(http.MethodGet, a.withAuth(a.activities)))
 	mux.HandleFunc("/api/php/extensions", a.withAuth(a.phpExtensions))
+	mux.HandleFunc("/api/php-runtimes", a.withAuth(a.phpRuntimes))
 	mux.HandleFunc("/api/security/scan", only(http.MethodPost, a.withAuth(a.malwareScan)))
 	mux.HandleFunc("/api/security/server-scan", a.withAuth(a.serverScan))
 	mux.HandleFunc("/api/security/malware-files", a.withAuth(a.malwareFileAction))
@@ -956,7 +957,7 @@ func (a *App) createSite(w http.ResponseWriter, r *http.Request) {
 	}
 	phpVersion := strings.TrimSpace(input.PHPVersion)
 	if phpVersion == "" {
-		phpVersion = defaultPHPVersion(appType)
+		phpVersion = a.system.defaultAvailablePHPVersion(appType)
 	}
 	appVersion := normalizeAppVersion(appType, input.AppVersion)
 	if err := validateSiteOptions(appType, appVersion, phpVersion); err != nil {
@@ -1139,6 +1140,10 @@ func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 	input.Version = strings.TrimSpace(input.Version)
 	if err := validatePHPVersionSwitch(input.Version); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !a.system.phpRuntimeAvailable(input.Version) {
+		writeError(w, http.StatusConflict, "PHP "+input.Version+" is currently unavailable for websites.")
 		return
 	}
 	delegated := a.system.hasHostingBoundary(*site)
