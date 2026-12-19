@@ -38,7 +38,7 @@ Verify application pages and database connectivity after restoration. A local
 HTTP health check is included, but it cannot prove every application feature.
 
 
-Website removal retains backup history and remote objects. Before deleting a managed website home, LiteCP moves its backup directory to `/var/backups/litecp/retained-websites/<site-id>/backups` and saves site metadata beside it. If preservation cannot finish (including a cross-filesystem rename or destination conflict), removal stops; it does not discard the backups. Orphaned website backup history is excluded from age-based pruning. Existing backups already deleted by an older version cannot be recovered by this change.
+Website removal retains backup history and remote objects. Before deleting a managed website home, LiteCP preserves its backups in `/var/backups/litecp/retained-websites/<site-id>/backups` and saves site metadata beside it. If that folder already exists, LiteCP copies the missing files and checks that matching files contain identical data. A path with different contents stops removal and both files are kept. Across filesystems, LiteCP verifies files before saving them to the retained folder. Orphaned website backup history is excluded from age-based pruning.
 
 Restore accepts a retained or recorded backup even when its original website is absent. After confirmation, the normal restore worker provisions a missing domain and restores supported files and application data. Existing domains continue to require the replacement confirmation and recovery backup. Unknown custom database layouts still require an explicit adapter or manual mapping; the panel does not guess credentials. Remote copies are removed only by a separate explicit backup-removal action.
 
