@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import os
 import tarfile
 import tempfile
 import json
@@ -57,10 +58,10 @@ class LiveSourceTests(unittest.TestCase):
                 return 'example.test\napi.example.test\n'
             if args[1:3]==['bin','pleskbackup']:
                 return ''
-            if 'SELECT name,login,www_root' in args[-1]:
-                return 'api.example.test\towner\t/var/www/vhosts/example.test/api\n'
+            if 'hosting.www_root,sys_users.home' in args[-1]:
+                return 'api.example.test\towner\t/var/www/vhosts/example.test/api\t/var/www/vhosts/example.test\n'
             self.fail('Unexpected Plesk command: '+repr(args))
-        with patch.object(source.os,'geteuid',return_value=0,create=True), patch.object(source.shutil,'which',return_value='/usr/sbin/plesk'), patch.object(source,'command',side_effect=query) as command, patch.object(source,'plesk_backup_subscription',return_value='example.test'), patch.object(source,'plesk_website_databases',return_value=['api_db']) as databases, patch.object(source.pathlib.Path,'mkdir'), patch.object(source.pathlib.Path,'is_file',return_value=True), patch.object(source.pathlib.Path,'is_dir',return_value=True), patch.object(source.pathlib.Path,'is_absolute',return_value=True), patch.object(source.pathlib.Path,'is_symlink',return_value=False), patch('builtins.open',unittest.mock.mock_open()), patch.object(source.os,'chmod'), patch.object(source,'describe',return_value={'path':'fixture'}), patch.object(source.tarfile,'open') as archive, patch.object(source.subprocess,'run',return_value=types.SimpleNamespace(returncode=0)) as dump:
+        with patch.object(source.os,'geteuid',return_value=0,create=True), patch.object(source.shutil,'which',return_value='/usr/sbin/plesk'), patch.object(source,'command',side_effect=query) as command, patch.object(source,'plesk_backup_subscription',return_value='example.test'), patch.object(source,'plesk_website_databases',return_value=['api_db']) as databases, patch.object(source,'laravel_private_files',return_value=(None, [])), patch.object(source.pathlib.Path,'mkdir'), patch.object(source.pathlib.Path,'is_file',return_value=True), patch.object(source.pathlib.Path,'is_dir',return_value=True), patch.object(source.pathlib.Path,'is_absolute',return_value=True), patch.object(source.pathlib.Path,'is_symlink',return_value=False), patch('builtins.open',unittest.mock.mock_open()), patch.object(source.os,'chmod'), patch.object(source,'describe',return_value={'path':'fixture'}), patch.object(source.tarfile,'open') as archive, patch.object(source.subprocess,'run',return_value=types.SimpleNamespace(returncode=0)) as dump:
             result=source.export({'platform':'plesk','mode':'capture','account':'api.example.test','job':'abcdefghijklmnop'})
             backup=next(call.args[0] for call in command.call_args_list if call.args[0][1:3]==['bin','pleskbackup'])
             self.assertEqual(backup[3:5],['--domains-name','example.test'])
@@ -73,6 +74,82 @@ class LiveSourceTests(unittest.TestCase):
             self.assertEqual([call.kwargs['arcname'] for call in added],['httpdocs','databases/api_db.sql'])
             self.assertIsNotNone(result['native'])
             self.assertIsNotNone(result['portable'])
+
+    def test_laravel_private_files_keep_document_root_layout(self):
+        for layout in ('sibling', 'sibling-bootstrap', 'standard', 'flattened'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as directory:
+                home = pathlib.Path(directory).resolve()
+                app = home if layout == 'flattened' else home / 'client-app'
+                public = home / 'public_html' if layout.startswith('sibling') else app / 'public'
+                public.mkdir(parents=True)
+                include_base = '/../client-app/' if layout.startswith('sibling') else '/../'
+                bootstrap = 'bootstrap/app.php' if layout == 'sibling-bootstrap' else include_base + 'bootstrap/app.php'
+                (public / 'index.php').write_text(
+                    "<?php require __DIR__ . '" + include_base + "vendor/autoload.php'; "
+                    "require_once '" + bootstrap + "';")
+                for name in ('vendor/autoload.php', 'bootstrap/app.php', 'app/Job.php', '.env', '.ssh/key'):
+                    path = app / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('fixture')
+                (home / 'unrelated-site').mkdir()
+                found, selected = source.laravel_private_files(public, home)
+                self.assertEqual(found, app)
+                names = {name for _, name in selected}
+                if layout.startswith('sibling'):
+                    self.assertEqual(names, {'private_home/client-app'})
+                else:
+                    self.assertEqual(names, {'private_home/.env','private_home/app','private_home/bootstrap','private_home/vendor'})
+
+    def test_laravel_private_files_reject_external_application(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory).resolve()
+            tenant = home / 'site'
+            tenant.mkdir()
+            (tenant / 'index.php').write_text(
+                "<?php require '../other-site/vendor/autoload.php'; require '../other-site/bootstrap/app.php';")
+            with self.assertRaisesRegex(RuntimeError, 'outside the selected website home'):
+                source.laravel_private_files(tenant, tenant)
+
+    def test_laravel_private_files_reject_other_website_in_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = pathlib.Path(directory).resolve() / 'app'
+            related = [(project, 'private_home/app')]
+            source.check_laravel_scope(related, [str(project.parent / 'other-site' / 'public')])
+            with self.assertRaisesRegex(RuntimeError, 'overlaps another website document root'):
+                source.check_laravel_scope(related, [str(project / 'other-site' / 'public')])
+
+    @unittest.skipUnless(os.name == 'posix', 'uses Linux directory descriptors')
+    def test_laravel_private_archive_preserves_bytes_without_host_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory).resolve()
+            project = root / 'app'
+            project.mkdir()
+            (project / '.env').write_bytes(b'APP_KEY=private')
+            (project / '.ssh').mkdir()
+            (project / '.ssh' / 'id_rsa').write_bytes(b'account secret')
+            outside = root / 'outside'
+            outside.write_bytes(b'unrelated secret')
+            (project / 'symbolic-link').symlink_to(outside)
+            os.link(outside, project / 'hard-link')
+            archive = io.BytesIO()
+            skipped = []
+            with tarfile.open(fileobj=archive, mode='w:gz') as target:
+                source.add_laravel_private_files(target, [(project, 'private_home/app')], skipped)
+            archive.seek(0)
+            with tarfile.open(fileobj=archive) as target:
+                self.assertEqual(target.getnames(), ['private_home/app', 'private_home/app/.env'])
+                self.assertEqual(target.extractfile('private_home/app/.env').read(), b'APP_KEY=private')
+            self.assertEqual(len(skipped), 3)
+
+    def test_plesk_private_env_selects_only_subscription_database(self):
+        inventory = 'related_db\texample.test\nunrelated_db\texample.test\n'
+        with tempfile.TemporaryDirectory() as directory, patch.object(source, 'command', return_value=inventory):
+            root = pathlib.Path(directory)
+            private = root / '.env'
+            private.write_text('DB_DATABASE=related_db\nAPP_KEY=private\n')
+            self.assertEqual(source.plesk_website_databases('/usr/sbin/plesk','api.example.test','example.test',root/'public',private), ['related_db'])
+            private.write_text('DB_DATABASE=global_db\n')
+            self.assertEqual(source.plesk_website_databases('/usr/sbin/plesk','api.example.test','example.test',root/'public',private), [])
 
     def test_cpanel_private_directory_names_are_not_account_metadata(self):
         with tempfile.TemporaryDirectory() as directory:

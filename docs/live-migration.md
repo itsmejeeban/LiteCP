@@ -27,6 +27,7 @@ The Migration page supports root SSH account discovery, native backup capture, S
 | Source native account/subscription backup | Retained as produced by the provider's native tool | No native account restore |
 | cPanel primary `public_html` | Portable files, including hidden files | Into a chosen empty site |
 | Plesk selected subscription's primary document root | Portable files, including hidden files | Into a chosen empty site |
+| Laravel application files used by LiteCP and Plesk websites | Recognized application files above the public root or in a referenced sibling directory | Restored beside the destination public root, with `.env` and application code kept private |
 | Compatible SQL dumps | cPanel account dumps / Plesk primary-domain database dumps | Into chosen empty managed databases |
 | Addon domains, subdomains, non-primary roots | Native backup only when included by provider | Separate mapping and review required |
 | cPanel named mailboxes, password hashes, quotas and Maildir messages | Portable export plus native backup | Additive import; existing mailbox/forwarder conflicts stop import |
@@ -35,6 +36,8 @@ The Migration page supports root SSH account discovery, native backup capture, S
 | Symlinks, hard links, special files | Native backup retained; portable entries skipped with warnings | Manual compatibility review |
 
 A native backup's contents depend on source configuration and successful provider backup completion. A checksum proves transfer integrity, not application consistency or backup completeness. Missing/unsupported portable layouts stop automatic staging rather than being reported as a successful restore. SQL requiring source administrator privileges may fail under the restricted destination user. The source stays authoritative until all required services have been independently verified.
+
+Laravel capture recognizes relative bootstrap paths such as `../vendor/autoload.php` and `../bootstrap/app.php`, as well as entry points that refer to a named sibling application. Capture again if an earlier backup contains only the public files. Verify Laravel's `public_path()` and any Vite manifest or storage links against LiteCP's `public_html` before switching traffic.
 
 Capture workers run independently of the panel. Failures retain partial files and source logs for investigation. After a cPanel transfer is checksum-verified, LiteCP removes only the two generated source archives; DNS cutover remains manual. Real provider capture must be tested with a source account before production use; fixture tests are not proof of a complete live migration.
 

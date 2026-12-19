@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fixed root-SSH exporter. No uploaded code or source-deletion commands."""
 import base64
+import contextlib
 import copy
 import hashlib
 import json
@@ -361,7 +362,159 @@ def plesk_backup_subscription(binary, account):
     return names[0]
 
 
-def plesk_website_databases(binary, account, subscription, source):
+laravel_relative_autoload = re.compile(rb"['\"]/?\.\./(?:(?P<project>[A-Za-z0-9][A-Za-z0-9_.-]*)/)?vendor/autoload\.php['\"]")
+laravel_account_entries = {
+    'app', 'artisan', 'bootstrap', 'composer.json', 'composer.lock', 'config',
+    'database', '.env', 'lang', 'package.json', 'package-lock.json', 'phpunit.xml',
+    'resources', 'routes', 'storage', 'tests', 'vendor', 'vite.config.js',
+    'webpack.mix.js', 'yarn.lock',
+}
+private_account_entries = {
+    '.cache', '.cpanel', '.git', '.gnupg', '.ssh', '.trash', 'backups',
+    'error_docs', 'etc', 'logs', 'mail', 'public_ftp', 'public_html',
+    'ssl', 'statistics', 'tmp',
+}
+
+
+def path_inside(path, root):
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+@contextlib.contextmanager
+def open_app_path(path):
+    # Resolve each component through directory descriptors. A file changing
+    # into a symlink during this root-run export must never be followed.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    descriptor = os.open(path.anchor, flags | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:]:
+            next_descriptor = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def read_app_text(path, limit):
+    if path.is_symlink() or not path.is_file():
+        return b''
+    if os.name == 'posix':
+        with open_app_path(path) as descriptor:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return b''
+            with os.fdopen(os.dup(descriptor), 'rb') as source:
+                content = source.read(limit + 1)
+    else:
+        with path.open('rb') as source:
+            content = source.read(limit + 1)
+    return content if len(content) <= limit else b''
+
+
+def add_laravel_private_files(target, files, skipped):
+    def append(descriptor, name):
+        info = os.fstat(descriptor)
+        entry = tarfile.TarInfo(name)
+        entry.mode = stat.S_IMODE(info.st_mode)
+        entry.mtime = int(info.st_mtime)
+        if stat.S_ISDIR(info.st_mode):
+            entry.type = tarfile.DIRTYPE
+            target.addfile(entry)
+            for child in sorted(os.listdir(descriptor)):
+                child_info = os.stat(child, dir_fd=descriptor, follow_symlinks=False)
+                child_name = name + '/' + child
+                if (child in ('.git', '.gnupg', '.ssh')
+                        or not (stat.S_ISDIR(child_info.st_mode) or stat.S_ISREG(child_info.st_mode))):
+                    skipped.append(child_name)
+                    continue
+                child_descriptor = os.open(child, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+                try:
+                    append(child_descriptor, child_name)
+                finally:
+                    os.close(child_descriptor)
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            entry.size = info.st_size
+            with os.fdopen(os.dup(descriptor), 'rb') as data:
+                target.addfile(entry, data)
+        else:
+            skipped.append(name)
+
+    for path, name in files:
+        if path.is_symlink():
+            skipped.append(name)
+            continue
+        with open_app_path(path) as descriptor:
+            append(descriptor, name)
+
+
+def laravel_private_files(source, account_home):
+    """Recognize a literal relative Laravel bootstrap inside the selected home."""
+    # Existing public-only migrations permit a resolved document root. Probe
+    # only its index here and apply the stricter private-path checks on a match.
+    entry = read_app_text(pathlib.Path(source.resolve()) / 'index.php', 128 * 1024)
+    projects = set()
+    for match in laravel_relative_autoload.finditer(entry):
+        project = match.group('project') or b''
+        if project and b'bootstrap/app.php' in entry:
+            projects.add(project.decode('ascii'))
+        elif any(reference in entry for reference in (b"'../bootstrap/app.php'", b"'/../bootstrap/app.php'",
+                                                        b'"../bootstrap/app.php"', b'"/../bootstrap/app.php"')):
+            projects.add(project.decode('ascii'))
+    if not projects:
+        return None, []
+    if len(projects) != 1:
+        raise RuntimeError('The Laravel entry point references multiple private application directories')
+    project = projects.pop()
+    app = source.parent / project
+    if (account_home is None or not account_home.is_absolute()
+            or str(account_home) in ('/', '/root', '/etc', '/var', '/var/www', '/var/www/vhosts', '/home')
+            or source == account_home or not path_inside(source, account_home)
+            or not path_inside(app, account_home)
+            or (project and path_inside(source, app))
+            or account_home.resolve() != account_home or source.resolve() != source
+            or app.resolve() != app or not app.is_dir()):
+        raise RuntimeError('The Laravel application is outside the selected website home or uses a symbolic link')
+    for required in ('vendor/autoload.php', 'bootstrap/app.php'):
+        runtime_file = app / required
+        if (runtime_file.resolve() != runtime_file or not runtime_file.is_file()
+                or runtime_file.stat().st_nlink != 1):
+            raise RuntimeError('Laravel application file is missing or uses a symbolic link: ' + required)
+    if project:
+        if project in private_account_entries:
+            raise RuntimeError('The Laravel application directory conflicts with a managed website directory')
+        return app, [(app, 'private_home/' + project)]
+
+    # A document root may be inside the subscription home itself. Select
+    # Laravel entries there so adjacent websites and hosting files stay put.
+    files = [(part, 'private_home/' + part.name) for part in sorted(app.iterdir())
+             if part != source and part.name.lower() not in private_account_entries
+             and (app != account_home or part.name in laravel_account_entries)]
+    return app, files
+
+
+def check_laravel_scope(files, other_roots):
+    for value in other_roots:
+        other = pathlib.Path(value)
+        if not other.is_absolute():
+            continue
+        resolved = other.resolve()
+        if any(path_inside(other, part) or path_inside(resolved, part)
+               or path_inside(part, other) or path_inside(part, resolved) for part, _ in files):
+            raise RuntimeError('The Laravel application overlaps another website document root')
+
+
+def plesk_other_website_roots(binary, account):
+    query = ("SELECT hosting.www_root FROM domains JOIN hosting ON domains.id=hosting.dom_id "
+             "WHERE domains.name<>'" + account + "'")
+    return command([binary, 'db', '-N', '-B', '-e', query]).splitlines()
+
+
+def plesk_website_databases(binary, account, subscription, source, private_env=None):
     query = ("SELECT data_bases.name, domains.name FROM data_bases JOIN domains ON data_bases.dom_id=domains.id "
              "WHERE domains.id IN (SELECT site.id FROM domains site JOIN domains owner ON owner.id="
              "CASE WHEN site.webspace_id > 0 THEN site.webspace_id WHEN site.parentDomainId > 0 "
@@ -378,6 +531,10 @@ def plesk_website_databases(binary, account, subscription, source):
     # Read configuration literals only. Never execute imported application code.
     env_name = re.compile(r"(?m)^\s*(?:export\s+)?(?:DB_DATABASE|DB_NAME)\s*=\s*([^\r\n#]*)")
     php_name = re.compile(r"(?i)(?:\$(?:db_database|db_name|dbname|database|database_name)\s*=|['\"](?:DB_DATABASE|DB_NAME|dbname|database|database_name)['\"]\s*(?:=>|\]\s*=)|define\s*\(\s*['\"]DB_NAME['\"]\s*,)\s*['\"]([A-Za-z0-9_$-]+)['\"]")
+    if private_env is not None:
+        content = read_app_text(private_env, 2 * 1024 * 1024).decode('utf-8', errors='replace')
+        names = {value.strip().strip('\"\'') for value in env_name.findall(content)}
+        selected.update(available.intersection(names))
     count = 0
     for directory, directories, files in os.walk(str(source), followlinks=False):
         directories[:] = [name for name in directories if name.lower() not in ('vendor', 'node_modules', '.git', 'cache', 'upgrade') and not pathlib.Path(directory, name).is_symlink()]
@@ -474,6 +631,16 @@ def export(request):
         resolved = source.resolve()
         if source.is_symlink() or not source.is_dir() or not any(str(resolved).startswith(prefix) for prefix in ('/home/litecp/', '/var/www/litecp/')):
             raise RuntimeError('Unsafe LiteCP website root')
+        homes = pathlib.Path('/home/litecp')
+        home = None
+        if path_inside(source, homes):
+            relative = source.relative_to(homes)
+            if len(relative.parts) >= 2:
+                home = homes / relative.parts[0]
+        _, private_files = laravel_private_files(source, home)
+        if private_files:
+            other_roots = (item['root'] for item in config['sites'] if item['id'] != account)
+            check_laravel_scope(private_files, other_roots)
         archive = root / 'litecp-website.tar.gz'
         skipped = []
         def filter_member(info):
@@ -502,10 +669,14 @@ def export(request):
             dumps.append((dump, 'databases/' + database + '.sql'))
         with tarfile.open(archive, 'w:gz', dereference=False) as target:
             target.add(source, arcname='public_html', filter=filter_member)
+            add_laravel_private_files(target, private_files, skipped)
             for dump, name in dumps:
                 target.add(dump, arcname=name, filter=filter_member)
         os.chmod(archive, 0o600)
-        return {'native':describe(archive), 'portable':describe(archive), 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':site.get('phpSettings') or {}, 'warnings':['LiteCP website files, PHP runtime settings and registered databases captured. Mail, DNS, SSL, cron and application credentials require separate configuration.', str(len(skipped)) + ' links or special entries omitted.']}
+        warnings = ['LiteCP website files, PHP runtime settings and registered databases captured. Mail, DNS, SSL, cron and application credentials require separate configuration.', str(len(skipped)) + ' links or special entries omitted.']
+        if private_files:
+            warnings.append('The private Laravel application was captured for automatic restore.')
+        return {'native':describe(archive), 'portable':describe(archive), 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':site.get('phpSettings') or {}, 'warnings':warnings}
     if platform == 'cpanel':
         log_path = root / 'export.log'
         args = ['/usr/local/cpanel/scripts/pkgacct']
@@ -563,22 +734,25 @@ def export(request):
     output = {'native':describe(archive), 'portable':None, 'sourceExport':str(root), 'warnings':['Complete native Plesk backup retained. Mail, DNS, SSL and platform configuration require separate compatibility review before cutover.']}
     # This documented read-only join discovers real roots rather than assuming
     # that every domain uses /var/www/vhosts/<domain>/httpdocs.
-    query = "SELECT name,login,www_root FROM domains JOIN hosting ON domains.id=hosting.dom_id JOIN sys_users ON hosting.sys_user_id=sys_users.id WHERE name='" + account + "'"
-    rows = command([binary,'db','-N','-B','-e',query]).strip().splitlines()
-    if len(rows) != 1 or len(rows[0].split('\t')) != 3:
+    query = "SELECT domains.name,sys_users.login,hosting.www_root,sys_users.home FROM domains JOIN hosting ON domains.id=hosting.dom_id JOIN sys_users ON hosting.sys_user_id=sys_users.id WHERE domains.name='" + account + "'"
+    rows = command([binary,'db','-N','-B','-e',query]).splitlines()
+    if len(rows) != 1 or len(rows[0].split('\t')) != 4:
         output['warnings'].append('Portable website export unavailable: document-root discovery returned an unsupported layout. Native backup is intact.')
         return output
-    name, login, document_root = rows[0].split('\t')
+    _, _, document_root, home = rows[0].split('\t')
     source = pathlib.Path(document_root)
     if not source.is_absolute() or not source.is_dir() or source.is_symlink() or str(source) in ('/','/root','/etc','/var','/var/www'):
         output['warnings'].append('Portable website export unavailable: unsafe or missing document root. Native backup is intact.')
         return output
+    app, private_files = laravel_private_files(source, pathlib.Path(home))
+    if private_files:
+        check_laravel_scope(private_files, plesk_other_website_roots(binary, account))
     portable = root/'plesk-website.tar.gz'
     # Explicit directory traversal includes hidden files but never dereferences
     # symlinks or hard-links. Unsupported entries are reported, not hidden.
     skipped = []
     dumps = []
-    database_names = plesk_website_databases(binary, account, subscription, source)
+    database_names = plesk_website_databases(binary, account, subscription, source, app / '.env' if app else None)
     for index, database in enumerate(database_names):
         database = database.strip()
         if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_$-]{0,63}',database) or database.lower() in ('psa','mysql','information_schema','performance_schema','sys'):
@@ -600,10 +774,13 @@ def export(request):
         return info
     with tarfile.open(portable,'w:gz',dereference=False) as target:
         target.add(source,arcname='httpdocs',filter=filter_member)
+        add_laravel_private_files(target, private_files, skipped)
         for dump, name in dumps:
             target.add(dump,arcname=name,filter=filter_member)
     os.chmod(portable,0o600)
     output['portable'] = describe(portable)
+    if private_files:
+        output['warnings'].append('The private Laravel application was captured for automatic restore.')
     if skipped:
         output['warnings'].append(str(len(skipped)) + ' links/special entries omitted from portable files; retain native backup for review.')
     output['warnings'].append(str(len(dumps)) + ' portable database dump(s) exported. Native backup retains the subscription data. Map and restore every required database before cutover.')

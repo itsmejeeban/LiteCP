@@ -109,12 +109,13 @@ func extractMigrationReader(ctx context.Context, input *io.SectionReader, root, 
 		if size < 0 || size > extractLimit-preview.Bytes {
 			return fmt.Errorf("archive exceeds the %d GiB extraction limit", extractLimit>>30)
 		}
+		privateEntry := clean == "private_home" || strings.HasPrefix(clean, "private_home/") || strings.HasPrefix(clean, "cpanel_account/")
 		if directory {
 			// A blank cPanel site can contain only an explicit document-root
 			// entry in the portable or native homedir layout.
-			if platform == "cpanel" && path.Base(clean) == "public_html" {
+			if platform == "cpanel" && !privateEntry && path.Base(clean) == "public_html" {
 				parts := strings.Split(clean, "/")
-				if clean == "public_html" || clean == "homedir/public_html" || (len(parts) == 3 && parts[1] == "homedir" && parts[0] != "cpanel_account" && parts[0] != "private_home") {
+				if clean == "public_html" || clean == "homedir/public_html" || (len(parts) == 3 && parts[1] == "homedir") {
 					roots[clean] = true
 				}
 			}
@@ -134,7 +135,7 @@ func extractMigrationReader(ctx context.Context, input *io.SectionReader, root, 
 		preview.Bytes += written
 		// Mail folders and private application files must never be classified
 		// as web roots, even when named public_html.
-		if strings.HasPrefix(clean, "cpanel_account/") || (platform == "cpanel" && strings.HasPrefix(clean, "private_home/")) {
+		if privateEntry {
 			return nil
 		}
 		parts := strings.Split(clean, "/")

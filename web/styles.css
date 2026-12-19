@@ -265,7 +265,8 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; strok
 .empty-state p { color: var(--muted); font-size: 10px; max-width: 330px; line-height: 1.6; margin: 8px 0 17px; }
 .services-page-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .service-card { background: white; border: 1px solid var(--line); border-radius: 11px; padding: 21px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 15px; }
-.service-card-icon { width: 46px; height: 46px; display: grid; place-items: center; background: var(--mint-2); color: var(--teal); border-radius: 10px; font-size: 13px; font-weight: 800; }
+.service-card-icon { width: 46px; height: 46px; display: grid; place-items: center; }
+.service-card-icon img { display: block; }
 .service-card-copy h3 { font-family: Georgia,"Times New Roman",serif; font-size: 18px; margin: 0; }
 .service-card-copy p { color: var(--muted); font-size: 9px; margin: 5px 0 8px; }
 .service-unit { color: #93a3a5; font-family: ui-monospace,SFMono-Regular,Consolas,monospace; font-size: 8px; }

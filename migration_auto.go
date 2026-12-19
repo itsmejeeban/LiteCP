@@ -318,6 +318,25 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	}
 	recreateEmpty := migrationCanRecreateEmptyDatabases(*job, preview.Databases)
 	source := filepath.Join(root, "files", filepath.FromSlash(preview.Roots[0]))
+	privateSource := filepath.Join(root, "files", "private_home")
+	if job.Source.Platform == "backup" {
+		privateSource = filepath.Join(root, "files", "home")
+	}
+	if job.Source.Platform == "litecp" || job.Source.Platform == "plesk" {
+		if err = validateCapturedLaravelApplication(source, privateSource); err != nil {
+			fail(err)
+			return
+		}
+	}
+	destination := Site{Root: defaultSiteRoot(domain)}
+	if existing != nil {
+		destination = *existing
+	}
+	privateEntries, err := planMigrationPrivateEntries(privateSource, destination, job.Source.Platform)
+	if err != nil {
+		fail(err)
+		return
+	}
 	app, configName := "regular", ""
 	if info, e := os.Lstat(filepath.Join(source, "wp-config.php")); e == nil && info.Mode().IsRegular() {
 		app, configName = "wordpress", "wp-config.php"
@@ -521,43 +540,11 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		fail(err)
 		return
 	}
-	// cPanel applications may keep non-public source beside public_html. The
-	// exporter places only application-owned sibling directories here; account
-	// mail, SSH material, logs and other cPanel-managed data are excluded.
+	// The exporters place application-owned files that belong beside the
+	// document root in private_home.
 	privateStage := ""
-	privateEntries := []os.DirEntry{}
-	privateSource := filepath.Join(root, "files", "private_home")
-	if job.Source.Platform == "backup" {
-		privateSource = filepath.Join(root, "files", "home")
-	}
-	if privateInfo, privateErr := os.Lstat(privateSource); privateErr == nil {
-		if job.Source.Platform == "backup" && siteHome(site) == "" {
-			fail(fmt.Errorf("private files require a managed website home"))
-			return
-		}
-		if !privateInfo.IsDir() || privateInfo.Mode()&os.ModeSymlink != 0 {
-			fail(fmt.Errorf("private application data has an unsafe layout"))
-			return
-		}
-		privateEntries, err = os.ReadDir(privateSource)
-		if err != nil {
-			fail(err)
-			return
-		}
+	if len(privateEntries) != 0 {
 		home := filepath.Dir(site.Root)
-		for _, entry := range privateEntries {
-			if err := validateMigrationPrivateEntry(entry); err != nil {
-				fail(err)
-				return
-			}
-			if _, statErr := os.Lstat(filepath.Join(home, entry.Name())); statErr == nil && job.Source.Platform != "backup" {
-				fail(fmt.Errorf("private application directory %s already exists; existing data was preserved", entry.Name()))
-				return
-			} else if statErr != nil && !os.IsNotExist(statErr) {
-				fail(statErr)
-				return
-			}
-		}
 		privateStage, err = os.MkdirTemp(home, ".auto-private-migration-")
 		if err != nil {
 			fail(err)
@@ -579,9 +566,6 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 				return
 			}
 		}
-	} else if !os.IsNotExist(privateErr) {
-		fail(privateErr)
-		return
 	}
 	var database *ManagedDatabase
 	if sqlPath != "" {
@@ -799,9 +783,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		}
 	}
 	for _, entry := range privateEntries {
-		from := filepath.Join(privateStage, entry.Name())
-		to := filepath.Join(filepath.Dir(site.Root), entry.Name())
-		if err = os.Rename(from, to); err != nil {
+		if err = secureMoveBetweenRoots(privateStage, entry.Name(), filepath.Dir(site.Root), entry.Name()); err != nil {
 			for index := len(movedPrivate) - 1; index >= 0; index-- {
 				name := movedPrivate[index]
 				_ = os.Rename(filepath.Join(filepath.Dir(site.Root), name), filepath.Join(privateStage, name))
@@ -949,6 +931,42 @@ func recordMigrationHealth(job *LiveMigrationJob, protocol, code string, probeEr
 
 // The exporter captures both private application directories and standalone
 // files beside public_html. Links and device/socket entries remain forbidden.
+func planMigrationPrivateEntries(source string, destination Site, platform string) ([]os.DirEntry, error) {
+	info, err := os.Lstat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("private application data has an unsafe layout")
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) != 0 && platform != "cpanel" && siteHome(destination) == "" {
+		return nil, errors.New("private files require a managed website home")
+	}
+	for _, entry := range entries {
+		if err := validateMigrationPrivateEntry(entry); err != nil {
+			return nil, err
+		}
+		if platform == "backup" {
+			continue
+		}
+		_, err := os.Lstat(filepath.Join(filepath.Dir(destination.Root), entry.Name()))
+		if err == nil {
+			return nil, fmt.Errorf("private application entry %s already exists; existing data was preserved", entry.Name())
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return entries, nil
+}
+
 func validateMigrationPrivateEntry(entry os.DirEntry) error {
 	if entry.Name() == "" || entry.Name() == "." || entry.Name() == ".." || entry.Type()&os.ModeSymlink != 0 || (!entry.IsDir() && !entry.Type().IsRegular()) {
 		return fmt.Errorf("private application data contains an unsupported top-level entry: %s", entry.Name())
