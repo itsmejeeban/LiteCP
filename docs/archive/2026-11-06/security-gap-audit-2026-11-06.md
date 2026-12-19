@@ -19,7 +19,7 @@ Reference framework: [OWASP Top 10:2025](https://top10.owasp.org/2025/0x00_2025-
 - Filesystem execution boundaries include per-site users, descriptor-relative Linux file access, staged imports and dedicated runtimes. Application uploads may intentionally contain executable PHP/application code; banning executable uploads globally would break a hosting panel. Administrator authentication and confinement are the relevant boundaries.
 - Background surfaces include capture/restore workers, backup schedules, system snapshots, resource enforcement/recovery, scanning, integrity checks, cron, updates and CAPTCHA gateway processes.
 
-The separate [API inventory](security-api-inventory-2026-11-06.csv) records **181 catalog actions and 20 legacy aliases**, methods, paths, access boundaries and availability. Catalog permissions remain explicit; no new operation is automatically granted to an old key.
+The separate [API inventory](../../security-api-inventory-2026-11-06.csv) records **181 catalog actions and 20 legacy aliases**, methods, paths, access boundaries and availability. Catalog permissions remain explicit; no new operation is automatically granted to an old key.
 
 ## Confirmed defects fixed locally
 

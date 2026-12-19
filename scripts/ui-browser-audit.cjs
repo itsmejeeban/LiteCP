@@ -4,7 +4,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const base = process.env.LITECP_AUDIT_URL || 'http://127.0.0.1:19190';
-const output = path.resolve(process.env.LITECP_AUDIT_OUTPUT || 'docs/ui-audit-2026-10-28');
+const output = path.resolve(process.env.LITECP_AUDIT_OUTPUT || path.join(__dirname, '../output/qa/ui-audit'));
 const widths = (process.env.LITECP_AUDIT_WIDTHS || '320,375,425,768,1024,1280,1440,1920').split(',').map(Number);
 fs.mkdirSync(output, { recursive: true });
 
