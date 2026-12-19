@@ -15,7 +15,8 @@
   if(!state){
    const nav=document.createElement('nav');nav.className='list-pagination';nav.setAttribute('aria-label','List pages');
    nav.innerHTML='<label>Per page <select aria-label="Items per page"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span role="status" aria-live="polite"></span><div><button type="button" class="button button-secondary" data-page-prev>Previous</button><button type="button" class="button button-secondary" data-page-next>Next</button></div>';
-   state={page:1,size:10,nav};states.set(host,state);
+   state={page:1,size:host.id==='fileTable'?50:10,nav};states.set(host,state);
+   nav.querySelector('select').value=String(state.size);
    nav.querySelector('select').onchange=e=>{state.size=Number(e.target.value);state.page=1;scan();};
    nav.querySelector('[data-page-prev]').onclick=()=>{state.page--;scan();};
    nav.querySelector('[data-page-next]').onclick=()=>{state.page++;scan();};

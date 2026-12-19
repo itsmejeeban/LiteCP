@@ -18,7 +18,7 @@
 @media(max-width:720px){.website-bulk-actions{margin-left:0;width:100%}.website-bulk-result{flex-wrap:wrap;gap:4px}.website-bulk-result>span{text-align:left}}
 /* Fixed summary widths keep short values compact and leave room for actions. */
 #sitesTable .website-col-domain{width:270px}
-#sitesTable .website-col-application{width:90px}
+#sitesTable .website-col-application{width:114px}
 #sitesTable .website-col-runtime{width:110px}
 #sitesTable .website-col-size{width:72px}
 #sitesTable .website-col-database-size{width:105px}
@@ -55,7 +55,7 @@
 @media (min-width: 1251px) and (max-width: 1750px) {
   #sitesTable .websites-table { min-width: 0; }
   #sitesTable .website-col-domain { width: 21%; }
-  #sitesTable .website-col-application { width: 8%; }
+  #sitesTable .website-col-application { width: max(114px, 8%); }
   #sitesTable .website-col-runtime { width: 10%; }
   #sitesTable .website-col-size { width: 7%; }
   #sitesTable .website-col-database-size { width: 10%; }

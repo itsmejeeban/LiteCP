@@ -63,6 +63,9 @@ type liveSourceFile struct {
 	SHA256 string `json:"sha256"`
 }
 type liveExportResult struct {
+	PHPSettings  *map[string]string `json:"phpSettings,omitempty"`
+	PHPVersion   string             `json:"phpVersion,omitempty"`
+	AppVersion   string             `json:"appVersion,omitempty"`
 	Accounts     []LiveAccount   `json:"accounts"`
 	Native       *liveSourceFile `json:"native"`
 	Portable     *liveSourceFile `json:"portable"`
@@ -73,6 +76,9 @@ type liveExportResult struct {
 	CPanelDatabaseInventoryEmpty bool `json:"cpanel_database_inventory_empty"`
 }
 type LiveMigrationJob struct {
+	PHPSettings          *map[string]string         `json:"phpSettings,omitempty"`
+	SourcePHPVersion     string                     `json:"sourcePhpVersion,omitempty"`
+	SourceAppVersion     string                     `json:"sourceAppVersion,omitempty"`
 	MigrationBatch string `json:"migrationBatch,omitempty"`
 	MigrationThreads int `json:"migrationThreads,omitempty"`
 	CPanelWebsiteID      string                     `json:"cpanelWebsiteId,omitempty"`
@@ -944,6 +950,11 @@ func (a *App) captureLiveMigration(job LiveMigrationJob) {
 	job.CPanelDatabaseInventoryEmpty = job.RecreateEmptyDatabases && job.Source.Platform == "cpanel" && result.CPanelDatabaseInventoryEmpty
 	job.SourceExportRetained = result.SourceExport != ""
 	job.Warnings = result.Warnings
+	if job.Source.Platform == "litecp" {
+		job.PHPSettings = result.PHPSettings
+		job.SourcePHPVersion = result.PHPVersion
+		job.SourceAppVersion = result.AppVersion
+	}
 	if cancelled() {
 		fail(context.Canceled)
 		return

@@ -416,6 +416,51 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	}()
 	setLiveJobStage(job, "restore", "restoring", "Restoring website files and database. DNS remains unchanged.")
 	_ = a.saveLiveJob(job)
+	migratePHPSettings := job.Source.Platform == "litecp" && job.PHPSettings != nil
+	phpVersion, appVersion := "8.3", "9.0"
+	migratePHPVersion := job.Source.Platform == "litecp" && job.SourcePHPVersion != ""
+	if migratePHPVersion {
+		phpVersion = job.SourcePHPVersion
+		if app == "whmcs" {
+			appVersion = job.SourceAppVersion
+			if appVersion == "" {
+				appVersion = "8.13"
+			}
+		}
+		if err := validateSiteOptions(app, appVersion, phpVersion); err != nil {
+			fail(fmt.Errorf("source PHP runtime cannot be configured: %w", err))
+			return
+		}
+		if !a.system.phpRuntimeAvailable(phpVersion) {
+			fail(fmt.Errorf("source PHP %s is unavailable on the destination", phpVersion))
+			return
+		}
+	}
+	switchPHPVersion := migratePHPVersion && existing != nil && existing.PHPVersion != phpVersion
+	if switchPHPVersion {
+		if resourceEnabled(*existing) || a.system.hasHostingBoundary(*existing) || existing.Application != nil {
+			fail(errors.New("change the destination PHP version in Websites before restoring this website's managed runtime"))
+			return
+		}
+		if legacyPHPDatabaseAuth(phpVersion) {
+			for _, database := range a.store.websiteBackupDatabases(existing.ID) {
+				if !database.LegacyAuth {
+					fail(errors.New("change the destination PHP version in Websites first to configure compatible database authentication"))
+					return
+				}
+			}
+		}
+	}
+	if migratePHPSettings {
+		if err := validatePHPSettings(*job.PHPSettings); err != nil {
+			fail(fmt.Errorf("invalid source PHP settings: %w", err))
+			return
+		}
+		if existing != nil && resourceEnabled(*existing) {
+			fail(errors.New("disable destination resource enforcement before migrating PHP settings"))
+			return
+		}
+	}
 	if existing != nil {
 		backup, e := a.system.CreateBackup(ctx, *existing, a.store.websiteBackupDatabases(existing.ID))
 		if e != nil {
@@ -429,7 +474,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	}
 	var site Site
 	if existing == nil {
-		site, _, err = a.system.CreateSite(ctx, CreateSiteInput{Domain: domain, AppType: app, AppVersion: "9.0", PHPVersion: "8.3"})
+		site, _, err = a.system.CreateSite(ctx, CreateSiteInput{Domain: domain, AppType: app, AppVersion: appVersion, PHPVersion: phpVersion})
 		if err != nil {
 			fail(err)
 			return
@@ -440,6 +485,22 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		}
 	} else {
 		site = *existing
+		if switchPHPVersion {
+			if err = a.system.SetPHPVersion(ctx, site, phpVersion); err != nil {
+				fail(err)
+				return
+			}
+			if err = a.store.UpdateSite(site.ID, func(value *Site) { value.PHPVersion = phpVersion }); err != nil {
+				changed := site
+				changed.PHPVersion = phpVersion
+				recoveryCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				err = errors.Join(err, a.system.SetPHPVersion(recoveryCtx, changed, site.PHPVersion))
+				cancel()
+				fail(err)
+				return
+			}
+			site.PHPVersion = phpVersion
+		}
 	}
 	stage, err := os.MkdirTemp(filepath.Dir(site.Root), ".auto-migration-")
 	if err != nil {
@@ -766,18 +827,39 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		fail(err)
 		return
 	}
+	updated := site
+	restorePHPPool := func(cause error) error {
+		recoveryCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		return errors.Join(cause, a.system.ensureSitePHPPool(recoveryCtx, site))
+	}
+	if migratePHPSettings {
+		updated.PHPSettings = *job.PHPSettings
+		if err = a.system.ensureSitePHPPool(ctx, updated); err != nil {
+			fail(restorePHPPool(fmt.Errorf("apply migrated PHP settings: %w", err)))
+			return
+		}
+	}
 	if err = a.store.UpdateSite(site.ID, func(value *Site) {
 		if database != nil {
 			value.Database = database.Name
 			value.DBUser = database.Username
 		}
 		value.AppType = app
+		if migratePHPVersion && app == "whmcs" {
+			value.AppVersion = appVersion
+		}
 		value.ApacheAuthRoutes = site.ApacheAuthRoutes
+		value.PHPSettings = updated.PHPSettings
 	}); err != nil {
+		if migratePHPSettings {
+			err = restorePHPPool(err)
+		}
 		fail(err)
 		return
 	}
 	site.AppType = app
+	site.PHPSettings = updated.PHPSettings
 	if job.Source.Platform == "cpanel" {
 		job.CPanelWebsiteID = site.ID
 		if err = a.saveLiveJob(job); err != nil {

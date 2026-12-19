@@ -130,13 +130,16 @@ class LiveSourceTests(unittest.TestCase):
                     source.export({'platform':'litecp','mode':'capture','account':account,'job':'abcdefghijklmnop'})
 
     def test_litecp_blank_website_capture_needs_no_database(self):
-        config = {'sites': [{'id': '-blank_site', 'domain': 'blank.example.test', 'root': '/home/litecp/blank.example.test/public_html'}], 'databases': []}
+        settings = {'memory_limit': '256M', 'max_file_uploads': '40'}
+        config = {'sites': [{'id': '-blank_site', 'domain': 'blank.example.test', 'root': '/home/litecp/blank.example.test/public_html', 'phpVersion': '7.4', 'phpSettings': settings}], 'databases': []}
         with patch.object(source.os, 'geteuid', return_value=0, create=True), patch('builtins.open', unittest.mock.mock_open(read_data=json.dumps(config))), patch.object(source.pathlib.Path, 'mkdir'), patch.object(source.pathlib.Path, 'resolve', return_value=pathlib.PurePosixPath('/home/litecp/blank.example.test/public_html')), patch.object(source.pathlib.Path, 'is_symlink', return_value=False), patch.object(source.pathlib.Path, 'is_dir', return_value=True), patch.object(source.os, 'chmod'), patch.object(source.tarfile, 'open') as archive, patch.object(source, 'describe', return_value={'path':'fixture.tar.gz','size':1,'sha256':'fixture'}), patch.object(source.subprocess, 'run') as run:
             result=source.export({'platform':'litecp','mode':'capture','account':'-blank_site','job':'abcdefghijklmnop'})
             run.assert_not_called()
             archive.return_value.__enter__.return_value.add.assert_called_once()
             self.assertEqual(archive.return_value.__enter__.return_value.add.call_args.kwargs['arcname'], 'public_html')
             self.assertEqual(result['native'],result['portable'])
+            self.assertEqual(result['phpSettings'], settings)
+            self.assertEqual(result['phpVersion'], '7.4')
 
     @patch.object(source, 'litecp_dump_binary', return_value='/usr/bin/mariadb-dump')
     def test_litecp_capture_exports_owned_and_primary_databases_only(self, dump_binary):

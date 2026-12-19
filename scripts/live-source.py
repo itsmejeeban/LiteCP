@@ -505,7 +505,7 @@ def export(request):
             for dump, name in dumps:
                 target.add(dump, arcname=name, filter=filter_member)
         os.chmod(archive, 0o600)
-        return {'native':describe(archive), 'portable':describe(archive), 'sourceExport':str(root), 'warnings':['LiteCP website files and registered databases captured. Mail, DNS, SSL, cron and application credentials require separate configuration.', str(len(skipped)) + ' links or special entries omitted.']}
+        return {'native':describe(archive), 'portable':describe(archive), 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':site.get('phpSettings') or {}, 'warnings':['LiteCP website files, PHP runtime settings and registered databases captured. Mail, DNS, SSL, cron and application credentials require separate configuration.', str(len(skipped)) + ' links or special entries omitted.']}
     if platform == 'cpanel':
         log_path = root / 'export.log'
         args = ['/usr/local/cpanel/scripts/pkgacct']
