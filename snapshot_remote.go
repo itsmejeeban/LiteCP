@@ -410,7 +410,7 @@ func (a *App) tickSnapshotAutomation() {
 	if a.writeSnapshotSettings(cfg) != nil {
 		return
 	}
-	name := "litecp-system-" + time.Now().UTC().Format("20060102-150405") + ".zip"
+	name := time.Now().UTC().Format(snapshotNameTimeLayout)
 	local, _ := snapshotPath(name)
 	err = a.startSnapshotJob(context.Background(), "create", local, "")
 	if err != nil {

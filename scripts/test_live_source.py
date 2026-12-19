@@ -237,6 +237,17 @@ class LiveSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'requires mysqldump or mariadb-dump'):
                 source.litecp_dump_binary()
 
+    def test_litecp_dump_error_reports_mysql_reason_without_dump_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = pathlib.Path(directory) / 'export.log'
+            log.write_text('mysqldump: Got error: 1045: Access denied for fixture-user (using password: YES)\n', encoding='utf-8')
+            message = source.litecp_dump_failure(log, 2)
+            self.assertIn('rejected authentication (MySQL 1045)', message)
+            self.assertIn(str(log), message)
+            self.assertNotIn('fixture-user', message)
+            log.write_text('write failed: No space left on device', encoding='utf-8')
+            self.assertIn('source storage is full', source.litecp_dump_failure(log, 2))
+
     def test_plesk_subdomain_selects_referenced_parent_database_only(self):
         inventory = 'securese_jk\tsecureserver.top\nother_db\tsecureserver.top\ndirect_db\tapi.secureserver.top\n'
         with patch.object(source, 'command', return_value=inventory), patch.object(source.os, 'walk', return_value=[('/website', [], ['.env'])]), patch.object(source.pathlib.Path, 'is_symlink', return_value=False), patch.object(source.pathlib.Path, 'is_file', return_value=True), patch.object(source.pathlib.Path, 'stat', return_value=types.SimpleNamespace(st_size=100)), patch.object(source.pathlib.Path, 'read_text', return_value='DB_DATABASE=securese_jk\nDB_PASSWORD=private\n'):

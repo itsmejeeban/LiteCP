@@ -41,6 +41,8 @@ Laravel capture recognizes relative bootstrap paths such as `../vendor/autoload.
 
 Capture workers run independently of the panel. Failures retain partial files and source logs for investigation. After a cPanel transfer is checksum-verified, LiteCP removes only the two generated source archives; DNS cutover remains manual. Real provider capture must be tested with a source account before production use; fixture tests are not proof of a complete live migration.
 
+If a capture fails, expand the job to see the source export error or the SSH failure LiteCP detected. An interrupted LiteCP capture can also show its last completed progress report and the source `export.log` path. The source log contains the database tool's original output and is restricted to root.
+
 ## Cancellation and cPanel service import
 
 **Cancel migration** and **Cancel all** include queued/running jobs and jobs awaiting restore, compatibility review or overwrite approval (`review`, `restore-review`, `captured`, `awaiting-overwrite`, `interrupted`). Cancellation is recorded immediately, disables automatic restore and survives late worker writes and panel restarts. Running workers are signalled to stop. The short final filesystem commit cannot safely be interrupted; completed restores are not relabelled as cancelled. Cancellation preserves captures, credentials and website data; temporary-file cleanup is a separate confirmed action.

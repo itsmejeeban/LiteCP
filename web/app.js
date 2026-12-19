@@ -1980,7 +1980,7 @@
   function formatUptime(seconds) { const days = Math.floor(seconds / 86400); const hours = Math.floor((seconds % 86400) / 3600); return days ? `${days}d ${hours}h` : `${hours}h ${Math.floor((seconds % 3600) / 60)}m`; }
   function displayTimezone() { return currentState?.settings?.timezone || "UTC"; }
   function formatDate(value) { return new Intl.DateTimeFormat(undefined, { timeZone: displayTimezone(), month: "short", day: "numeric", year: "numeric" }).format(new Date(value)); }
-  function formatDateTime(value) { return new Intl.DateTimeFormat(undefined, { timeZone: displayTimezone(), month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).format(new Date(value)); }
+  function formatDateTime(value, { year } = {}) { return new Intl.DateTimeFormat(undefined, { timeZone: displayTimezone(), year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).format(new Date(value)); }
   function relativeTime(value) {
     const timestamp=new Date(value).getTime();if(!Number.isFinite(timestamp))return "Time unavailable";
     const seconds=Math.max(0,Math.floor((Date.now()-timestamp)/1000));

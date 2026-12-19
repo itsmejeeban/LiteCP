@@ -33,28 +33,31 @@
  config.innerHTML=`<hr><h3>Snapshot remote storage</h3><p>Configured separately from website backups. Leave Host empty for local snapshots only. Remote-only snapshots use temporary local space until upload succeeds. A blank SFTP fingerprint trusts the first detected key; later key changes are rejected.</p><form data-snapshot-settings><div class="snapshot-settings-grid"><label class="field"><span>Name</span><input name="name" value="Snapshot storage"></label><label class="field"><span>Protocol</span><select name="protocol"><option value="sftp">SFTP</option><option value="ftps">FTPS</option><option value="ftp">FTP (unencrypted)</option></select></label><label class="field"><span>Host</span><input name="host" placeholder="backup.example.com"></label><label class="field"><span>Port</span><input name="port" type="number" min="1" max="65535" value="22" required></label><label class="field"><span>Username</span><input name="username" autocomplete="off"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password"></label><label class="field"><span>Remote folder</span><input name="remotePath" value="/litecp-system-snapshots"></label><label class="field"><span>SFTP host-key fingerprint (optional)</span><input name="hostKeySha256" placeholder="Leave blank to detect automatically"></label><label class="field"><span>Automatic snapshots</span><select name="frequency"><option value="">Disabled</option><option value="0 * * * *">Hourly</option><option value="0 2 * * *">Daily at 02:00</option><option value="0 2 * * 0">Weekly on Sunday at 02:00</option><option value="0 2 1 * *">Monthly on day 1 at 02:00</option><option value="custom">Custom schedule</option></select></label><label class="field"><span>Schedule (server time zone)</span><input name="cron" placeholder="0 2 * * *"></label></div><div class="feature-actions"><button class="button button-primary">Save snapshot settings</button><button type="button" class="button button-secondary" data-snapshot-scan>Scan remote storage</button></div></form><p role="status" data-snapshot-transfer></p><div data-snapshot-remote-list></div>`;
  creationProgress.after(config);
  const settings=config.querySelector('form'),transfer=config.querySelector('[data-snapshot-transfer]'),remoteList=config.querySelector('[data-snapshot-remote-list]');
- settings.insertAdjacentHTML('beforebegin',`<div data-snapshot-saved-picker hidden><div class="snapshot-settings-grid"><label class="field"><span>Saved backup destination</span><select data-snapshot-saved-destination><option value="">Select a destination</option></select></label><div class="feature-actions"><button type="button" class="button button-secondary" data-snapshot-use-saved>Use for snapshots</button></div></div><p>Snapshots use a dedicated folder under the selected destination.</p></div>`);
- const savedPicker=config.querySelector('[data-snapshot-saved-picker]');
- const savedDestination=config.querySelector('[data-snapshot-saved-destination]');
- const useSaved=config.querySelector('[data-snapshot-use-saved]');
  const storage=card.querySelector('[data-snapshot-storage]');
+ storage.closest('label').insertAdjacentHTML('afterend',`<p data-snapshot-remote-required hidden role="status">Choose a saved backup destination or save one under Snapshot remote storage below.</p><div data-snapshot-saved-picker hidden><div class="snapshot-settings-grid"><label class="field"><span>Saved backup destination</span><select data-snapshot-saved-destination><option value="">Select a destination</option></select></label><div class="feature-actions"><button type="button" class="button button-secondary" data-snapshot-use-saved>Use for snapshots</button></div></div></div>`);
+ const remoteRequired=card.querySelector('[data-snapshot-remote-required]');
+ const savedPicker=card.querySelector('[data-snapshot-saved-picker]');
+ const savedDestination=card.querySelector('[data-snapshot-saved-destination]');
+ const useSaved=card.querySelector('[data-snapshot-use-saved]');
+ let hasSavedDestinations=false;
  function syncSnapshotControls(){
-  createButton.disabled=busy||jobRunning;
+  const needsDestination=storage.value!=='local'&&!remoteConfigured;
+  createButton.disabled=busy||jobRunning||needsDestination;
+  remoteRequired.hidden=!needsDestination;
+  savedPicker.hidden=!needsDestination||!hasSavedDestinations;
   for(const button of list.querySelectorAll('[data-snapshot-delete]'))button.disabled=busy||jobRunning;
   config.querySelector('[data-snapshot-scan]').disabled=busy||!remoteConfigured;
   useSaved.disabled=busy||jobRunning||!savedDestination.value;
-  for(const option of storage.options)if(option.value!=='local')option.disabled=!remoteConfigured;
-  if(!remoteConfigured)storage.value='local';
  }
  async function loadSettings(populate=true){
   const c=await cp.api('/api/system-snapshots/settings');
   remoteConfigured=!!c.destination?.host;
-  const choices=c.savedDestinations||[];
   if(populate){
+   const choices=c.savedDestinations||[];
+   hasSavedDestinations=choices.length>0;
    const selected=savedDestination.value;
    savedDestination.innerHTML='<option value="">Select a destination</option>'+choices.map(d=>`<option value="${esc(d.id)}">${esc(d.name===d.host?d.name:d.name+' · '+d.host)}</option>`).join('');
    savedDestination.value=choices.some(d=>d.id===selected)?selected:'';
-   savedPicker.hidden=choices.length===0;
    if(c.destination?.host){
     for(const name of ['name','protocol','host','port','username','remotePath','hostKeySha256'])settings.elements[name].value=c.destination[name]??'';
    }
@@ -65,13 +68,14 @@
   transfer.textContent=c.uploadStatus||(!remoteConfigured?'Use a saved backup destination or save a snapshot destination to enable remote snapshots.':'');
   return c;
  }
+ storage.onchange=syncSnapshotControls;
  savedDestination.onchange=syncSnapshotControls;
  useSaved.onclick=()=>{if(useSaved.disabled)return;return work(async()=>{
   await cp.api('/api/system-snapshots/settings',{method:'POST',body:{useSavedDestination:savedDestination.value}});
   settings.elements.password.value='';
   remoteList.innerHTML='';
   await loadSettings();
-  status.textContent='Remote storage enabled. Choose where to save your snapshot above.';
+  status.textContent='Remote storage is ready. Create the snapshot to upload it.';
  });};
  settings.elements.frequency.onchange=()=>{if(settings.elements.frequency.value!=='custom')settings.elements.cron.value=settings.elements.frequency.value;};
  settings.elements.protocol.onchange=()=>{settings.elements.port.value=settings.elements.protocol.value==='sftp'?'22':'21';};
@@ -103,9 +107,13 @@
   else if(job.state==='failed')status.textContent=job.error||'Snapshot failed. Review the server log.';
   else if(job.state==='complete'&&job.action==='restore')status.textContent='System snapshot restored. Sign in again.';
  }
+ function snapshotCreatedAt(value){
+  if(!Number.isFinite(Date.parse(value)))return '<span>Creation time unavailable</span>';
+  return `<span>Created <time datetime="${esc(value)}">${esc(cp.formatDateTime(value,{year:'numeric'}))}</time></span>`;
+ }
  async function refreshLocalSnapshots(){
   const result=await cp.api('/api/system-snapshots');
-  list.innerHTML=result.items.length?result.items.map(x=>`<div class="snapshot-row"><strong>${esc(x.name)}</strong><span>Local · ${(x.size/1048576).toFixed(1)} MB</span><a class="button button-secondary" href="/api/system-snapshots?download=${encodeURIComponent(x.name)}">Download</a><button class="button button-secondary" data-snapshot-inspect="${esc(x.name)}">Inspect & restore</button><button type="button" class="button button-secondary danger" data-snapshot-delete="${esc(x.name)}" aria-label="Delete local snapshot ${esc(x.name)}">Delete</button></div>`).join(''):'<p>No system snapshots yet.</p>';
+  list.innerHTML=result.items.length?result.items.map(x=>`<div class="snapshot-row"><strong>${esc(x.name)}</strong>${snapshotCreatedAt(x.createdAt)}<span>Local · ${(x.size/1048576).toFixed(1)} MB</span><a class="button button-secondary" href="/api/system-snapshots?download=${encodeURIComponent(x.name)}">Download</a><button class="button button-secondary" data-snapshot-inspect="${esc(x.name)}">Inspect & restore</button><button type="button" class="button button-secondary danger" data-snapshot-delete="${esc(x.name)}" aria-label="Delete local snapshot ${esc(x.name)}">Delete</button></div>`).join(''):'<p>No system snapshots yet.</p>';
   syncSnapshotControls();
  }
  async function refreshSnapshotFiles(populateSettings=true){

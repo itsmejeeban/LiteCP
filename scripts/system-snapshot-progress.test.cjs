@@ -14,6 +14,7 @@ function element(children = {}) {
     closest() { return this; },
     querySelector(selector) { return children[selector]; },
     querySelectorAll() { return []; },
+    insertAdjacentHTML() {},
     after(next) { this.next = next; },
     removeAttribute(name) { delete this[name]; }
   };
@@ -49,9 +50,6 @@ function setup(savedDestinations = []) {
     '[data-snapshot-transfer]': element(),
     '[data-snapshot-remote-list]': element(),
     '[data-snapshot-scan]': element(),
-    '[data-snapshot-saved-picker]': savedPicker,
-    '[data-snapshot-saved-destination]': savedDestination,
-    '[data-snapshot-use-saved]': useSaved,
     '[data-snapshot-host-label]': element(),
     '[data-snapshot-user-label]': element(),
     '[data-snapshot-password-label]': element(),
@@ -60,6 +58,10 @@ function setup(savedDestinations = []) {
   const card = element({
     '[data-snapshot-create]': create,
     '[data-snapshot-storage]': storage,
+    '[data-snapshot-remote-required]': element(),
+    '[data-snapshot-saved-picker]': savedPicker,
+    '[data-snapshot-saved-destination]': savedDestination,
+    '[data-snapshot-use-saved]': useSaved,
     '[data-snapshot-status]': status,
     '[data-snapshot-list]': list,
     '[data-snapshot-refresh]': element(),
@@ -76,7 +78,7 @@ function setup(savedDestinations = []) {
   const uploads = [];
   const savedChoices = [];
   let snapshotDestination;
-  let snapshots = [{name: 'snapshot.zip', size: 1024}];
+  let snapshots = [{name: 'snapshot.zip', size: 1024, createdAt: '2026-12-18T21:07:50Z'}];
   let confirmDelete = false;
   const location = {hash: ''};
   const window = {
@@ -85,6 +87,11 @@ function setup(savedDestinations = []) {
     LiteCPDialogs: {confirm: async message => { confirmations.push(message); return confirmDelete; }},
     LiteCP: {
       escapeHTML: String,
+      formatDateTime(value, options) {
+        assert.equal(value, '2026-12-18T21:07:50Z');
+        assert.equal(options.year, 'numeric');
+        return 'Dec 18, 2026, 9:07 PM UTC';
+      },
       handleError: error => errors.push(error.message),
       async api(url, options) {
         if (url.endsWith('/settings')) {
@@ -178,19 +185,30 @@ function setup(savedDestinations = []) {
   };
 }
 
-test('selecting saved storage enables both remote snapshot options', async () => {
+test('snapshot rows show their creation date and time', async () => {
+  const page = setup();
+  await page.navigate({state: 'idle'});
+  assert.match(page.list.innerHTML, /Created <time datetime="2026-12-18T21:07:50Z">Dec 18, 2026, 9:07 PM UTC<\/time>/);
+});
+
+test('remote mode stays selected while enabling a saved destination', async () => {
   const page = setup([{id: 'sftp-fixture', name: 'Storage', host: 'backup.example.test'}]);
   await page.navigate({state: 'idle'});
+  assert.equal(page.savedPicker.hidden, true);
+  page.storage.value = 'remote-only';
+  page.storage.onchange();
   assert.equal(page.savedPicker.hidden, false);
   assert.equal(page.useSaved.disabled, true);
-  assert.equal(page.storage.options[1].disabled, true);
+  assert.equal(page.create.disabled, true);
   page.savedDestination.value = 'sftp-fixture';
   page.savedDestination.onchange();
   await page.useSaved.onclick();
   assert.deepEqual(page.savedChoices, ['sftp-fixture']);
-  assert.equal(page.storage.options[1].disabled, false);
-  assert.equal(page.storage.options[2].disabled, false);
-  assert.equal(page.storage.value, 'local');
+  assert.equal(page.savedPicker.hidden, true);
+  assert.equal(page.create.disabled, false);
+  assert.equal(page.storage.value, 'remote-only');
+  await page.start();
+  assert.deepEqual(page.requests, ['remote-only']);
 });
 
 test('manual creation shows indeterminate progress until the server completes', async () => {

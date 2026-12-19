@@ -1,13 +1,60 @@
 package main
 
 import (
+	"archive/zip"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSnapshotListUsesCreationTimeFromArchivedManifest(t *testing.T) {
+	root := t.TempDir()
+	name := "uploaded-and-renamed.zip"
+	file, err := os.Create(filepath.Join(root, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(file)
+	manifest, err := archive.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.WriteString(manifest, `{"format":"litecp-system-snapshot","schema":1,"createdAt":"2026-12-18T21:07:50.123456+00:00","files":{"large":"`+strings.Repeat("x", 128<<10)+`"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, time.December, 18, 21, 7, 50, 123456000, time.UTC)
+	if got := snapshotListCreatedAt(root, name, info.Size()); got == nil || !got.Equal(want) {
+		t.Fatalf("creation time = %v, want %s", got, want)
+	}
+}
+
+func TestSnapshotListCreationTimestampFallback(t *testing.T) {
+	root := t.TempDir()
+	want := time.Date(2026, time.December, 19, 10, 6, 9, 0, time.UTC)
+	name := want.Format(snapshotNameTimeLayout)
+	if got := snapshotListCreatedAt(root, name, 0); got == nil || !got.Equal(want) {
+		t.Fatalf("filename timestamp = %v, want %s", got, want)
+	}
+	if got := snapshotListCreatedAt(root, "undated.zip", 0); got != nil {
+		t.Fatalf("undated file showed a creation time: %v", got)
+	}
+}
 
 func TestPendingSnapshotClearsOnlyWhenJobHasStopped(t *testing.T) {
 	status := snapshotJobStatus{State: "running", Action: "create"}

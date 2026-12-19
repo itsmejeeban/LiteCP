@@ -106,7 +106,10 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 			if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".zip") {
 				info, err := e.Info()
 				if err == nil {
-					items = append(items, map[string]any{"name": e.Name(), "size": info.Size(), "createdAt": info.ModTime()})
+					items = append(items, map[string]any{
+						"name": e.Name(), "size": info.Size(),
+						"createdAt": snapshotListCreatedAt(snapshotRoot, e.Name(), info.Size()),
+					})
 				}
 			}
 		}
@@ -133,11 +136,17 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "Wait for the current snapshot operation to finish")
 			return
 		}
-		if input.Storage != "local" && cfg.Destination.Host == "" {
-			writeError(w, 400, "Configure snapshot remote storage first")
-			return
+		if input.Storage != "local" {
+			if cfg.Destination.Host == "" {
+				writeError(w, 400, "Configure snapshot remote storage first")
+				return
+			}
+			if err := validateBackupDestination(cfg.Destination, true); err != nil {
+				writeError(w, 400, "Check the snapshot destination: "+err.Error())
+				return
+			}
 		}
-		name := "litecp-system-" + time.Now().UTC().Format("20060102-150405") + ".zip"
+		name := time.Now().UTC().Format(snapshotNameTimeLayout)
 		path, _ := snapshotPath(name)
 		if err := a.startSnapshotJob(r.Context(), "create", path, ""); err != nil {
 			writeError(w, 502, err.Error())

@@ -34,6 +34,41 @@ def litecp_dump_binary():
         raise RuntimeError('LiteCP database export requires mysqldump or mariadb-dump; source export log retained')
     return binary
 
+def report_export_stage(stage):
+    print('LITECP_EXPORT_STAGE ' + stage, file=sys.stderr, flush=True)
+
+
+def litecp_dump_failure(log_path, returncode):
+    reason = ''
+    try:
+        with log_path.open('rb') as log:
+            log.seek(max(0, log_path.stat().st_size - 8192))
+            diagnostic = log.read(8192).decode('utf-8', errors='replace')
+    except OSError:
+        diagnostic = ''
+    if cpanel_storage_exhausted(diagnostic):
+        reason = 'source storage is full or the disk quota was exceeded'
+    else:
+        # Keep SQL text, database credentials and arbitrary command output in
+        # the root-only source log. Report the error category and MySQL code.
+        codes = re.findall(r'(?i)(?:Got error:\s*|Error\s+|\()(\d{4})(?=\D|$)', diagnostic)
+        if codes:
+            code = codes[-1]
+            reasons = {
+                '1044': 'access to the source database was denied',
+                '1045': 'the source database server rejected authentication',
+                '1049': 'the configured source database does not exist',
+                '1142': 'the source database account lacks a required privilege',
+                '1227': 'the dump requires a privilege unavailable to the source database account',
+                '2002': 'the source database socket could not be opened',
+                '2003': 'the source database server could not be reached',
+                '2006': 'the source database server disconnected',
+                '2013': 'the connection to the source database was lost during the dump',
+            }
+            reason = reasons.get(code, 'source database error') + ' (MySQL ' + code + ')'
+    detail = ': ' + reason if reason else ''
+    return f'LiteCP database export failed (exit {returncode}){detail}. See {log_path} on the source.'
+
 def digest(path):
     value = hashlib.sha256()
     with open(path, 'rb') as source:
@@ -626,6 +661,7 @@ def export(request):
     log = open(root/'export.log','x')
     os.chmod(root/'export.log',0o600)
     if platform == 'litecp':
+        report_export_stage('inspect')
         site = next(x for x in config['sites'] if x['id'] == account)
         source = pathlib.Path(site['root'])
         resolved = source.resolve()
@@ -656,17 +692,22 @@ def export(request):
         dumps = []
         dump_binary = None
         if databases:
+            report_export_stage('database')
             dump_binary = litecp_dump_binary()
         for index, database in enumerate(databases):
             if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_$-]{0,63}', database) or database.lower() in ('mysql','sys','information_schema','performance_schema'):
                 raise RuntimeError('Unsafe database name')
             dump = root / ('database-' + str(index) + '.sql')
             with open(dump, 'xb') as destination:
-                result = subprocess.run([dump_binary,'--protocol=socket','--user=root','--single-transaction','--routines','--triggers',database],stdout=destination,stderr=log,timeout=3600)
+                try:
+                    result = subprocess.run([dump_binary,'--protocol=socket','--user=root','--single-transaction','--routines','--triggers',database],stdout=destination,stderr=log,timeout=3600)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(f'LiteCP database export timed out after one hour. See {root / "export.log"} on the source.') from None
             os.chmod(dump, 0o600)
             if result.returncode:
-                raise RuntimeError('LiteCP database export failed; source export log retained')
+                raise RuntimeError(litecp_dump_failure(root / 'export.log', result.returncode))
             dumps.append((dump, 'databases/' + database + '.sql'))
+        report_export_stage('archive')
         with tarfile.open(archive, 'w:gz', dereference=False) as target:
             target.add(source, arcname='public_html', filter=filter_member)
             add_laravel_private_files(target, private_files, skipped)
@@ -676,7 +717,9 @@ def export(request):
         warnings = ['LiteCP website files, PHP runtime settings and registered databases captured. Mail, DNS, SSL, cron and application credentials require separate configuration.', str(len(skipped)) + ' links or special entries omitted.']
         if private_files:
             warnings.append('The private Laravel application was captured for automatic restore.')
-        return {'native':describe(archive), 'portable':describe(archive), 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':site.get('phpSettings') or {}, 'warnings':warnings}
+        report_export_stage('verify')
+        description = describe(archive)
+        return {'native':description, 'portable':description, 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':site.get('phpSettings') or {}, 'warnings':warnings}
     if platform == 'cpanel':
         log_path = root / 'export.log'
         args = ['/usr/local/cpanel/scripts/pkgacct']
@@ -789,7 +832,7 @@ def export(request):
 if __name__ == '__main__':
     try:
         request = json.loads(base64.b64decode(os.environ['LITECP_EXPORT_REQUEST']))
-        print(json.dumps(export(request)))
+        print('\nLITECP_EXPORT_RESULT ' + json.dumps(export(request)), flush=True)
     except Exception as error:
-        print(json.dumps({'error':str(error)}))
+        print('\nLITECP_EXPORT_RESULT ' + json.dumps({'error':str(error)}), flush=True)
         sys.exit(1)

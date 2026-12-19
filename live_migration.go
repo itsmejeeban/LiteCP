@@ -405,16 +405,11 @@ func (a *App) liveRemote(ctx context.Context, source LiveSource, root, mode, acc
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
-	if json.Unmarshal(stdout.Bytes(), &result) != nil {
-		return result, errors.New("source SSH/export command failed; verify the root key, source platform and Python 3 availability")
+	exitCode := -1
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
 	}
-	if result.Error != "" {
-		return result, errors.New(result.Error)
-	}
-	if err != nil {
-		return result, errors.New("source SSH/export command did not complete successfully")
-	}
-	return result, nil
+	return liveExportOutcome(ctx.Err(), err, exitCode, stdout.String(), stderr.String(), source.AuthMethod, mode, id)
 }
 
 func (a *App) liveMigrations(w http.ResponseWriter, r *http.Request) {
