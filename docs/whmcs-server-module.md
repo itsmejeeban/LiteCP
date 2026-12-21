@@ -11,7 +11,7 @@ Grant both permissions explicitly to a dedicated credential. Restrict the creden
 
 The module puts the ticket in the fragment of `https://PANEL:PORT/api/whmcs/sso#TICKET`. LiteCP removes the fragment and redeems the ticket using a same-origin JSON POST. The ticket is single-use and expires after 60 seconds. The module can keep its existing API request and launch URL.
 
-When owner two-factor authentication (2FA) is enabled, every launch asks for a six-digit LiteCP authenticator code, including in a browser already signed in to the panel. The challenge lasts up to five minutes and allows five incorrect attempts. The owner can use a recovery code through the regular LiteCP sign-in page. When owner 2FA is off, the launch opens the dashboard directly.
+Starting in LiteCP 8.0.21, when owner two-factor authentication (2FA) is enabled, every launch asks for a six-digit LiteCP authenticator code, including in a browser already signed in to the panel. The challenge lasts up to five minutes and allows five incorrect attempts. The owner can use a recovery code through the regular LiteCP sign-in page. When owner 2FA is off, the launch opens the dashboard directly.
 
 LiteCP checks the credential, source IP restriction, SSO permission, and WHMCS trust setting before completing sign-in. The source IP restriction applies to the WHMCS server. Disabling trust or revoking the credential blocks new and pending logins. Established sessions follow the normal LiteCP session policy. Keep credential headers, tickets, codes, and the launch URL fragment out of logs.
 

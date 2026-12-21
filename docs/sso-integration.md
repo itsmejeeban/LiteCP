@@ -2,7 +2,7 @@
 
 An approved PHP backend can launch a browser sign-in to the primary LiteCP panel owner’s account. LiteCP asks for a six-digit authenticator code on every launch when owner two-factor authentication (2FA) is enabled. The browser opens the dashboard directly when 2FA is off.
 
-Use a LiteCP build that lists `sso.admin_login` in **API → API Rule**. Existing WHMCS installations can keep using their [WHMCS action and launch URL](whmcs-server-module.md).
+Use LiteCP 8.0.21 or later. The `sso.admin_login` permission appears under **API → API Rule**. Existing WHMCS installations can keep using their [WHMCS action and launch URL](whmcs-server-module.md).
 
 ## Create a credential
 
