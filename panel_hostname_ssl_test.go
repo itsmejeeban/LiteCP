@@ -2,10 +2,17 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,5 +86,77 @@ func TestPanelHostnameSSLRejectsUnsignedAndStaleRequests(t *testing.T) {
 		if result.Code != want {
 			t.Errorf("authenticated=%t returned %d, want %d: %s", authenticated, result.Code, want, result.Body)
 		}
+	}
+}
+
+func TestHostnameSSLTasksUsePrivateSystemdStreams(t *testing.T) {
+	taskErr := errors.New("host task failed")
+	for _, test := range []struct {
+		unit, script   string
+		timeout        time.Duration
+		runtimeSeconds int
+		args, wantArgs []string
+		output         string
+	}{
+		{panelHostnameSSLUnit, configurePanelHostname, 5 * time.Minute, 270,
+			[]string{"panel.example.org", "4321", "admin$ops%ssl@example.org"},
+			[]string{"panel.example.org", "4321", "admin$$ops%%ssl@example.org"}, "Certbot failed to issue the certificate"},
+		{servicesSSLUnit, installServicesTLS, 3 * time.Minute, 165,
+			[]string{"sync", "skip"}, []string{"sync", "skip"}, "FTPS certificate sync failed"},
+	} {
+		t.Run(test.unit, func(t *testing.T) {
+			dataDir := t.TempDir()
+			run := func(_ context.Context, timeout time.Duration, command string, args ...string) (string, error) {
+				required := []string{"--wait", "--collect", "--service-type=exec", "--unit=" + test.unit,
+					"--property=RuntimeMaxSec=" + strconv.Itoa(test.runtimeSeconds), "--property=StandardError=inherit"}
+				if command != "systemd-run" || timeout != test.timeout || slices.Contains(args, "--pipe") {
+					t.Fatalf("unexpected SSL task command: %s %v, timeout %s", command, args, timeout)
+				}
+				for _, option := range required {
+					if !slices.Contains(args, option) {
+						t.Errorf("missing systemd option %q", option)
+					}
+				}
+				separator := slices.Index(args, "--")
+				if separator < 0 || !slices.Equal(args[separator+1:], append([]string{"/bin/bash", "-s", "--"}, test.wantArgs...)) {
+					t.Fatalf("unexpected SSL task arguments: %v", args)
+				}
+				var scriptPath, outputPath string
+				for _, arg := range args {
+					if path, ok := strings.CutPrefix(arg, "--property=StandardInput=file:"); ok {
+						scriptPath = path
+					}
+					if path, ok := strings.CutPrefix(arg, "--property=StandardOutput=append:"); ok {
+						outputPath = path
+					}
+				}
+				dir := filepath.Dir(scriptPath)
+				if filepath.Dir(dir) != dataDir || filepath.Dir(outputPath) != dir {
+					t.Fatalf("SSL job files were not staged together under the data directory: %v", args)
+				}
+				if runtime.GOOS != "windows" {
+					for path, want := range map[string]os.FileMode{dir: 0700, scriptPath: 0600, outputPath: 0600} {
+						info, err := os.Stat(path)
+						if err != nil || info.Mode().Perm() != want {
+							t.Fatalf("SSL task path %s is not private (%v, %v)", path, info, err)
+						}
+					}
+				}
+				if script, err := os.ReadFile(scriptPath); err != nil || string(script) != test.script {
+					t.Fatalf("expected original embedded SSL script: %v", err)
+				}
+				if err := os.WriteFile(outputPath, []byte(strings.Repeat("x", 2048)+"\n"+test.output+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return "", taskErr
+			}
+			err := runHostnameSSLTask(context.Background(), dataDir, test.unit, test.timeout, test.runtimeSeconds, run, test.script, test.args...)
+			if !errors.Is(err, taskErr) || !strings.HasSuffix(err.Error(), test.output) || len(err.Error()) > 1100 {
+				t.Fatalf("missing or unbounded SSL task diagnostics: %v", err)
+			}
+			if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
+				t.Fatalf("temporary SSL task files retained: %v (%v)", entries, err)
+			}
+		})
 	}
 }

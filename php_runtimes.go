@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -69,26 +68,12 @@ func readPHPRuntimeJob(root string) (*phpRuntimeJob, error) {
 		} else {
 			job.State = "failed"
 			job.Message = "Could not " + job.Action + " PHP " + job.Version + "."
-			if details := phpRuntimeOutput(filepath.Join(dir, "output.log")); details != "" {
+			if details := readTaskOutputTail(filepath.Join(dir, "output.log")); details != "" {
 				job.Message += "\n" + details
 			}
 		}
 	}
 	return &job, nil
-}
-
-func phpRuntimeOutput(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	const maxOutput = 1024
-	if stat, err := file.Stat(); err == nil && stat.Size() > maxOutput {
-		_, _ = file.Seek(-maxOutput, io.SeekEnd)
-	}
-	data, _ := io.ReadAll(io.LimitReader(file, maxOutput))
-	return strings.ToValidUTF8(strings.TrimSpace(string(data)), "�")
 }
 
 func savePHPRuntimeJob(root string, job *phpRuntimeJob) error {
