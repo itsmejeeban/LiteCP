@@ -4,7 +4,7 @@ Open **API**, below Recent Activities. In **API Rule**, create a named rule and 
 
 Credentials can be edited, temporarily disabled, restricted to source IPv4/IPv6 addresses or CIDRs, given an expiry, or permanently revoked. Revoked credentials cannot be re-enabled. Remove rule assignments before removing a rule. Changes take effect immediately. A blank source restriction allows any IP for ordinary credentials. Custom SSO credentials require at least one source IP or CIDR. Limits are per credential (default 60/minute, maximum 600) with an additional 600/minute source-IP ceiling. Windows reset after one minute and are in memory; restarting the panel resets rate windows.
 
-The signed-in panel owner can permanently remove an API credential with **Delete** on the **API Credential** tab. Deletion takes effect immediately for API calls and pending SSO sign-ins. The credential's rules remain available for other integrations.
+Starting in LiteCP 8.0.22, the signed-in panel owner can permanently remove an API credential with **Delete** on the **API Credential** tab. Deletion takes effect immediately for API calls and pending SSO sign-ins. The credential's rules remain available for other integrations.
 
 ## Requests
 
