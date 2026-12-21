@@ -1,6 +1,18 @@
 .api-access-page .api-table-wrap{overflow-x:auto;margin:18px 0;}
 .api-access-page table{width:100%;border-collapse:collapse;text-align:left;}
 .api-access-page th,.api-access-page td{padding:12px;vertical-align:top;border-bottom:1px solid var(--border,#444);}
+.api-access-page .api-credential-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.api-access-page .api-credential-actions .button {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+  white-space: nowrap;
+}
 .api-access-page small{display:block;margin-top:5px;}
 .api-access-page code{overflow-wrap:anywhere;}
 .api-access-page .api-editor{border:1px solid var(--border,#444);border-radius:8px;padding:20px;margin-bottom:20px;}
