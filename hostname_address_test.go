@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHostnameAddressPreservesUnrelatedHosts(t *testing.T) {
@@ -39,5 +43,34 @@ func TestHostnameAddressRejectsUnsafeInput(t *testing.T) {
 	output, err := hostnameAddressContent(nil, "htws.example.com", "2001:db8::1")
 	if err != nil || !strings.Contains(string(output), "2001:db8::1") {
 		t.Fatal("IPv6 address rejected", err)
+	}
+}
+
+func TestHostnameAddressTaskUsesSystemdJournal(t *testing.T) {
+	const dataDir = "/var/lib/litecp-test"
+	const hostname = "panel.example.com"
+	const address = "2001:db8::1"
+	taskErr := errors.New("host task failed")
+	run := func(_ context.Context, timeout time.Duration, command string, args ...string) (string, error) {
+		if command != "systemd-run" || timeout != 30*time.Second || slices.Contains(args, "--pipe") {
+			t.Fatalf("unexpected hostname task runner: %s %v (timeout %s)", command, args, timeout)
+		}
+		for _, option := range []string{
+			"--wait", "--collect", "--unit=litecp-hostname-address.service",
+			"--property=StandardInput=null", "--property=StandardOutput=journal", "--property=StandardError=journal",
+			"--setenv=LITECP_DATA_DIR=" + dataDir,
+		} {
+			if !slices.Contains(args, option) {
+				t.Errorf("missing systemd option %s", option)
+			}
+		}
+		separator := slices.Index(args, "--")
+		if separator < 0 || !slices.Equal(args[separator+1:], []string{"/usr/local/bin/litecp", "host-hostname-address", hostname, address}) {
+			t.Errorf("unexpected hostname task command: %v", args)
+		}
+		return "", taskErr
+	}
+	if err := runHostnameAddressTask(context.Background(), dataDir, hostname, address, run); !errors.Is(err, taskErr) {
+		t.Fatalf("host task failure was not returned: %v", err)
 	}
 }

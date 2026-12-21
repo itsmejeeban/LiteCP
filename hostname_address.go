@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const hostnameAddressUnit = "litecp-hostname-address.service"
+
 func hostnameAddressEntries(data []byte, hostname string) []string {
 	addresses := []string{}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -117,13 +119,25 @@ func (a *App) hostnameAddress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"hostname": hostname, "addresses": hostnameAddressEntries(original, hostname)})
 		return
 	}
-	if _, err = runHostCommand(r.Context(), 30*time.Second, "/usr/local/bin/litecp", "host-hostname-address", hostname, strings.TrimSpace(input.IP)); err != nil {
+	if err = runHostnameAddressTask(r.Context(), a.system.dataDir, hostname, strings.TrimSpace(input.IP), runCommand); err != nil {
 		log.Printf("Hostname address host task failed: %v", err)
-		writeError(w, 500, "Could not save the hostname address through the host task. Review the service log and retained recovery copy")
+		writeError(w, 500, "Could not save the hostname address. Check the LiteCP broker and "+hostnameAddressUnit+" logs")
 		return
 	}
 	_ = a.store.AddActivity("Local hostname address updated", hostname+" → "+strings.TrimSpace(input.IP), "info")
 	writeJSON(w, 200, map[string]any{"hostname": hostname, "addresses": hostnameAddressEntries(replacement, hostname)})
+}
+
+// Let systemd open the task's journal streams. Passing the broker's stdio
+// descriptors to the host unit can cause systemd to reject the start request.
+func runHostnameAddressTask(ctx context.Context, dataDir, hostname, address string, run func(context.Context, time.Duration, string, ...string) (string, error)) error {
+	_, err := run(ctx, 30*time.Second, "systemd-run",
+		"--quiet", "--wait", "--collect", "--service-type=exec", "--unit="+hostnameAddressUnit,
+		"--property=RuntimeMaxSec=25", "--property=TimeoutStopSec=3",
+		"--property=StandardInput=null", "--property=StandardOutput=journal", "--property=StandardError=journal",
+		"--setenv=LITECP_DATA_DIR="+dataDir,
+		"--", "/usr/local/bin/litecp", "host-hostname-address", hostname, address)
+	return err
 }
 
 // Runs only in the root-only transient host task, outside the broker mount namespace.
