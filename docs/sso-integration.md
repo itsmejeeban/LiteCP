@@ -6,7 +6,7 @@ Use LiteCP 8.0.21 or later. The `sso.admin_login` permission appears under **API
 
 ## Create a credential
 
-1. Sign in to LiteCP as the primary owner. In **API → API Rule**, create a rule containing only `sso.admin_login`.
+1. Sign in to LiteCP as the primary owner. In **API → API Rule**, create a rule containing `sso.admin_login`. Starting in LiteCP 8.0.23, you can also select **Dashboard metrics** (`panel.overview.metrics.get`) in that rule if the app needs CPU, memory, disk, or uptime data.
 2. In **API → API Credential**, generate a credential and assign only that rule. In **Allowed IP addresses / CIDRs**, enter the PHP server's outbound IP as LiteCP sees it. Use a single host address when possible, such as `203.0.113.10/32` or `2001:db8::10/128`. LiteCP requires a source IP restriction for custom SSO and rejects unrestricted ranges.
 3. Save the identifier and the one-time secret in your PHP app's server-side configuration. Set the panel origin to a fixed HTTPS address with a certificate the app can verify, such as `https://litecp.example.test:4321`.
 

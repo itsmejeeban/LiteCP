@@ -342,8 +342,44 @@ func TestCustomAdminSSOAPIRequiresDedicatedRestrictedCredential(t *testing.T) {
 		t.Fatal("SSO credential accepted an additional rule", w.Code, w.Body.String())
 	}
 	c.RuleIDs = c.RuleIDs[:1]
-	if w := createCredential(c); w.Code != 200 {
+	w := createCredential(c)
+	if w.Code != 200 {
 		t.Fatal("dedicated SSO credential not accepted", w.Code, w.Body.String())
+	}
+	var credential struct{ Identifier, Secret string }
+	if err := json.Unmarshal(w.Body.Bytes(), &credential); err != nil || credential.Identifier == "" || credential.Secret == "" {
+		t.Fatal("missing credential")
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, dashboardMetricsAction, ""); w.Code != http.StatusForbidden {
+		t.Fatal("SSO credential could read metrics before the owner granted it", w.Code)
+	}
+	ssorule.Permissions = []string{dashboardMetricsAction, adminSSOAction}
+	if w := saveRule(ssorule); w.Code != http.StatusOK {
+		t.Fatalf("owner could not add metrics to the already assigned SSO rule: %d %s", w.Code, w.Body.String())
+	}
+	w = apiCall(a, credential.Identifier, credential.Secret, dashboardMetricsAction, "")
+	var metrics struct {
+		System map[string]json.RawMessage `json:"system"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &metrics) != nil {
+		t.Fatalf("dashboard metrics request failed: %d %s", w.Code, w.Body.String())
+	}
+	for _, field := range []string{"cpuPercent", "memory", "disk", "uptimeSeconds"} {
+		if _, ok := metrics.System[field]; !ok {
+			t.Errorf("dashboard metrics response lacks %s", field)
+		}
+	}
+	ticket := issueTestSSOTicket(t, a, credential.Identifier, credential.Secret, adminSSOAction)
+	w = testSSOBrowserPOST(t, a, "/api/sso", map[string]string{"ticket": ticket})
+	if w.Code != http.StatusOK || readTestSSOCookie(w, "litecp_session") == nil {
+		t.Fatal("SSO stopped working after adding dashboard metrics", w.Code)
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, "sites.list", ""); w.Code != http.StatusForbidden {
+		t.Fatal("the combined rule granted unrelated access", w.Code)
+	}
+	a.store.cfg.APIRules[1].Permissions = append(ssorule.Permissions, "sites.list")
+	if w := apiCall(a, credential.Identifier, credential.Secret, "sites.list", ""); w.Code != http.StatusForbidden {
+		t.Fatal("invalid stored SSO rule granted an unrelated action", w.Code)
 	}
 }
 

@@ -7,6 +7,7 @@ Each row is an explicit permission. Existing credentials gain none automatically
 | `panel.access.get` | API Administration | GET | `/api/access` | Supported |
 | `panel.access.post` | API Administration | POST | `/api/access` | Supported |
 | `panel.state.get` | Overview | GET | `/api/state` | Supported |
+| `panel.overview.metrics.get` | Overview | GET | `/api/overview/metrics` | Supported |
 | `panel.activity_policy.get` | Recent Activities | GET | `/api/activity-policy` | Supported |
 | `panel.activity_policy.put` | Recent Activities | PUT | `/api/activity-policy` | Supported |
 | `panel.activity_policy.delete` | Recent Activities | DELETE | `/api/activity-policy` | Supported |

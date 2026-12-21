@@ -53,12 +53,9 @@ func (a *App) adminSSOCredentialAllowed(ticket adminSSOTicket, now time.Time) bo
 			!apiIPAllowed(credential.AllowedIPs, ticket.SourceIP) {
 			continue
 		}
-		if ticket.Action == adminSSOAction && (len(credential.RuleIDs) != 1 || !hasRestrictedSSOSources(credential.AllowedIPs)) {
-			return false
-		}
 		for _, rule := range a.store.cfg.APIRules {
 			if containsAPIValue(credential.RuleIDs, rule.ID) && containsAPIValue(rule.Permissions, ticket.Action) {
-				return ticket.Action == whmcsAdminSSOAction || len(rule.Permissions) == 1
+				return ticket.Action == whmcsAdminSSOAction || validCustomSSOGrant(credential, rule)
 			}
 		}
 	}

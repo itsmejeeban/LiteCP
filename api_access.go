@@ -43,8 +43,9 @@ type apiAction struct {
 }
 
 const (
-	adminSSOAction      = "sso.admin_login"
-	whmcsAdminSSOAction = "whmcs.admin_sso"
+	adminSSOAction         = "sso.admin_login"
+	whmcsAdminSSOAction    = "whmcs.admin_sso"
+	dashboardMetricsAction = "panel.overview.metrics.get"
 )
 
 var apiActions = []apiAction{
@@ -82,6 +83,19 @@ func isAdminSSORule(rule APIRule) bool {
 	return containsAPIValue(rule.Permissions, adminSSOAction) || containsAPIValue(rule.Permissions, whmcsAdminSSOAction)
 }
 
+func validCustomSSORule(permissions []string) bool {
+	if !containsAPIValue(permissions, adminSSOAction) {
+		return false
+	}
+	return len(permissions) == 1 ||
+		(len(permissions) == 2 && containsAPIValue(permissions, dashboardMetricsAction))
+}
+
+func validCustomSSOGrant(credential APICredential, rule APIRule) bool {
+	return len(credential.RuleIDs) == 1 && hasRestrictedSSOSources(credential.AllowedIPs) &&
+		validCustomSSORule(rule.Permissions)
+}
+
 func hasAdminSSORule(credential APICredential, rules []APIRule) bool {
 	for _, rule := range rules {
 		if containsAPIValue(credential.RuleIDs, rule.ID) && isAdminSSORule(rule) {
@@ -107,8 +121,8 @@ func validateAPIRule(rule APIRule) error {
 	if len(rule.Permissions) == 0 || len(rule.Permissions) > len(apiActions) {
 		return fmt.Errorf("Select at least one API permission")
 	}
-	if containsAPIValue(rule.Permissions, adminSSOAction) && len(rule.Permissions) != 1 {
-		return fmt.Errorf("Use a dedicated rule with only the administrator SSO permission")
+	if containsAPIValue(rule.Permissions, adminSSOAction) && !validCustomSSORule(rule.Permissions) {
+		return fmt.Errorf("Dashboard metrics is the only permission you can add to a custom administrator SSO rule")
 	}
 	seen := map[string]bool{}
 	for _, p := range rule.Permissions {
@@ -590,7 +604,14 @@ func (a *App) externalAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := false
 	for _, rule := range a.store.cfg.APIRules {
-		if containsAPIValue(credential.RuleIDs, rule.ID) && containsAPIValue(rule.Permissions, input.Action) {
+		if !containsAPIValue(credential.RuleIDs, rule.ID) {
+			continue
+		}
+		if containsAPIValue(rule.Permissions, adminSSOAction) && !validCustomSSOGrant(*credential, rule) {
+			allowed = false
+			break
+		}
+		if containsAPIValue(rule.Permissions, input.Action) {
 			allowed = true
 		}
 	}

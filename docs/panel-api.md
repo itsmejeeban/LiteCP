@@ -24,7 +24,7 @@ Credentials in query strings and browser-session-only authentication are rejecte
 
 ## Administrator sign-in from an application
 
-In LiteCP 8.0.21 and later, custom PHP applications can use `sso.admin_login` with a dedicated credential restricted to the application's source IP. The panel owner must grant this permission while signed in to LiteCP. It is the only permission in that credential's rule. The panel asks for the owner's authenticator code on each launch when 2FA is enabled. [Setup, API reference, and runnable PHP example](sso-integration.md)
+In LiteCP 8.0.21 and later, custom PHP applications can use `sso.admin_login` with a dedicated credential restricted to the application's source IP. The panel owner must grant this permission while signed in to LiteCP. Starting in 8.0.23, the same rule can also grant the read-only Dashboard metrics action `panel.overview.metrics.get`. The panel asks for the owner's authenticator code on each launch when 2FA is enabled. [Setup, API reference, and runnable PHP example](sso-integration.md)
 
 The existing WHMCS module uses `whmcs.admin_sso`. [WHMCS server integration](whmcs-server-module.md)
 

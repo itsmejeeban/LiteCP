@@ -103,7 +103,7 @@ func TestAdminSSORequiresAuthenticatorWithOrWithoutExistingSession(t *testing.T)
 			a, id, secret := whmcsFixture(t)
 			if kind.action == adminSSOAction {
 				a.store.cfg.TrustWHMCSAdminSSO = false
-				a.store.cfg.APIRules[0].Permissions = []string{adminSSOAction}
+				a.store.cfg.APIRules[0].Permissions = []string{adminSSOAction, dashboardMetricsAction}
 				a.store.cfg.APICredentials[0].AllowedIPs = []string{"203.0.113.10/32"}
 			}
 			code := setupSSOTestFactor(t, a)
