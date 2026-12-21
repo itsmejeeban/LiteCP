@@ -187,6 +187,106 @@ func TestAPIInvalidRulesAndAssignedRuleRemoval(t *testing.T) {
 	}
 }
 
+func TestAdminSSOAPIConfigurationRequiresOwnerSession(t *testing.T) {
+	a := apiTestApp(t)
+	id, secret := apiTestKey(t, a)
+	managerRule := a.store.cfg.APIRules[0]
+	a.store.cfg.APIRules[0].Permissions = []string{"panel.access.post"}
+	externalManage := func(payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apiCall(a, id, secret, "panel.access.post", string(body))
+	}
+	for _, permission := range []string{adminSSOAction, whmcsAdminSSOAction} {
+		t.Run(permission, func(t *testing.T) {
+			rule := APIRule{Name: permission, Permissions: []string{permission}}
+			if permission == whmcsAdminSSOAction {
+				rule.Permissions = append(rule.Permissions, "whmcs.server_info")
+			}
+			saveRule := map[string]any{"operation": "save-rule", "rule": rule}
+			if w := externalManage(saveRule); w.Code != 403 {
+				t.Fatal("API caller could create an SSO rule", w.Code, w.Body.String())
+			}
+			promoted := managerRule
+			promoted.Permissions = rule.Permissions
+			if w := externalManage(map[string]any{"operation": "save-rule", "rule": promoted}); w.Code != 403 {
+				t.Fatal("API caller could grant SSO through an existing rule", w.Code, w.Body.String())
+			}
+			if w := apiManage(t, a, saveRule); w.Code != 200 {
+				t.Fatal("owner could not create an SSO rule", w.Code, w.Body.String())
+			}
+			issuedRule := a.store.cfg.APIRules[len(a.store.cfg.APIRules)-1]
+			c := APICredential{Description: permission, Enabled: true, RuleIDs: []string{issuedRule.ID}, AllowedIPs: []string{"203.0.113.10"}}
+			if w := externalManage(map[string]any{"operation": "create-credential", "credential": c}); w.Code != 403 {
+				t.Fatal("API caller could create an SSO credential from an existing rule", w.Code, w.Body.String())
+			}
+			c.Identifier = id
+			if w := externalManage(map[string]any{"operation": "save-credential", "credential": c}); w.Code != 403 {
+				t.Fatal("API caller could add SSO to an existing credential", w.Code, w.Body.String())
+			}
+			c.Identifier = ""
+			if w := apiManage(t, a, map[string]any{"operation": "create-credential", "credential": c}); w.Code != 200 {
+				t.Fatal("owner could not attach the SSO rule", w.Code, w.Body.String())
+			}
+			c = a.store.cfg.APICredentials[len(a.store.cfg.APICredentials)-1]
+			c.RuleIDs = []string{managerRule.ID}
+			if w := externalManage(map[string]any{"operation": "save-credential", "credential": c}); w.Code != 403 {
+				t.Fatal("API caller could change an SSO credential", w.Code, w.Body.String())
+			}
+			issuedRule.Permissions = []string{"sites.list"}
+			if w := externalManage(map[string]any{"operation": "save-rule", "rule": issuedRule}); w.Code != 403 {
+				t.Fatal("API caller could change an SSO rule", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestCustomAdminSSOAPIRequiresDedicatedRestrictedCredential(t *testing.T) {
+	a := apiTestApp(t)
+	apiTestKey(t, a)
+	readSites := a.store.cfg.APIRules[0]
+	saveRule := func(rule APIRule) *httptest.ResponseRecorder {
+		return apiManage(t, a, map[string]any{"operation": "save-rule", "rule": rule})
+	}
+	if w := saveRule(APIRule{Name: "Combined", Permissions: []string{adminSSOAction, "sites.list"}}); w.Code != 400 {
+		t.Fatal("SSO rule accepted an additional permission", w.Code, w.Body.String())
+	}
+	promoted := readSites
+	promoted.Permissions = []string{adminSSOAction}
+	if w := saveRule(promoted); w.Code != 409 {
+		t.Fatal("assigned rule could be promoted to SSO", w.Code, w.Body.String())
+	}
+	if w := saveRule(APIRule{Name: "Dedicated SSO", Permissions: []string{adminSSOAction}}); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	ssorule := a.store.cfg.APIRules[1]
+	c := APICredential{Description: "Custom PHP app", Enabled: true, RuleIDs: []string{ssorule.ID}}
+	createCredential := func(c APICredential) *httptest.ResponseRecorder {
+		return apiManage(t, a, map[string]any{"operation": "create-credential", "credential": c})
+	}
+	if w := createCredential(c); w.Code != 400 {
+		t.Fatal("SSO credential accepted without source IP restriction", w.Code, w.Body.String())
+	}
+	for _, unrestricted := range []string{"0.0.0.0/0", "::/0", "::ffff:0.0.0.0/96"} {
+		c.AllowedIPs = []string{"203.0.113.10", unrestricted}
+		if w := createCredential(c); w.Code != 400 {
+			t.Fatal("SSO credential accepted an unrestricted CIDR", w.Code, w.Body.String())
+		}
+	}
+	c.AllowedIPs = []string{"203.0.113.10"}
+	c.RuleIDs = append(c.RuleIDs, readSites.ID)
+	if w := createCredential(c); w.Code != 400 {
+		t.Fatal("SSO credential accepted an additional rule", w.Code, w.Body.String())
+	}
+	c.RuleIDs = c.RuleIDs[:1]
+	if w := createCredential(c); w.Code != 200 {
+		t.Fatal("dedicated SSO credential not accepted", w.Code, w.Body.String())
+	}
+}
+
 func TestAPIProvisioningUsesValidatedHandlers(t *testing.T) {
 	a := apiTestApp(t)
 	id, secret := apiTestKey(t, a)

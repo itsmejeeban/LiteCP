@@ -1,5 +1,6 @@
 [
   "/api/whmcs/sso",
+  "/api/sso",
   "/api/security/captcha",
   "/api/access",
   "/api/v1",

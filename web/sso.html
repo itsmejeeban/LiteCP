@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign in to LiteCP</title>
+  <link rel="stylesheet" href="/sso.css">
+  <script src="/whmcs-sso.js?v=2" defer></script>
+</head>
+<body>
+  <main class="sso-card" aria-labelledby="sso-heading">
+    <h1 id="sso-heading">Sign in to LiteCP</h1>
+    <p id="sso-status" role="status" tabindex="-1">Opening LiteCP…</p>
+    <form id="sso-factor-form" method="post" hidden>
+      <label for="sso-factor-code">Authenticator code</label>
+      <input id="sso-factor-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}"
+             maxlength="6" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"
+             aria-describedby="sso-factor-error" required>
+      <p id="sso-factor-error" role="alert"></p>
+      <button id="sso-factor-submit" type="submit">Verify and sign in</button>
+    </form>
+    <noscript><p>Enable JavaScript and open a new sign-in from the app that opened LiteCP.</p></noscript>
+  </main>
+</body>
+</html>

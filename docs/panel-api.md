@@ -2,7 +2,7 @@
 
 Open **API**, below Recent Activities. In **API Rule**, create a named rule and select the permitted actions. In **API Credential**, generate an identifier/secret pair and assign one or more rules. Save the secret immediately: only its SHA-256 hash is persisted. The administrator association is the panel's existing administrator; this feature does not create additional administrator accounts.
 
-Credentials can be edited, temporarily disabled, restricted to source IPv4/IPv6 addresses or CIDRs, given an expiry, or permanently revoked. Revoked credentials cannot be re-enabled. Remove rule assignments before removing a rule. Changes take effect immediately. Blank source restrictions allow any IP. Limits are per credential (default 60/minute, maximum 600) with an additional 600/minute source-IP ceiling. Windows reset after one minute and are in memory; restarting the panel resets rate windows.
+Credentials can be edited, temporarily disabled, restricted to source IPv4/IPv6 addresses or CIDRs, given an expiry, or permanently revoked. Revoked credentials cannot be re-enabled. Remove rule assignments before removing a rule. Changes take effect immediately. A blank source restriction allows any IP for ordinary credentials. Custom SSO credentials require at least one source IP or CIDR. Limits are per credential (default 60/minute, maximum 600) with an additional 600/minute source-IP ceiling. Windows reset after one minute and are in memory; restarting the panel resets rate windows.
 
 ## Requests
 
@@ -19,6 +19,12 @@ X-LiteCP-Secret: YOUR_SECRET
 ```
 
 Credentials in query strings and browser-session-only authentication are rejected. The explicit `panel.*` permission catalog covers administrator settings, security operations and API credential management as well as hosting features. Those powerful actions must be selected deliberately. Permissions apply panel-wide; these are administrator integration credentials, not tenant-scoped accounts. Existing rules do not gain newly added permissions automatically.
+
+## Administrator sign-in from an application
+
+For a custom PHP application, use `sso.admin_login` with a dedicated credential restricted to the application's source IP. The panel owner must grant this permission while signed in to LiteCP. It is the only permission in that credential's rule. The panel asks for the owner's authenticator code on each launch when 2FA is enabled. [Setup, API reference, and runnable PHP example](sso-integration.md)
+
+The existing WHMCS module uses `whmcs.admin_sso`. [WHMCS server integration](whmcs-server-module.md)
 
 ## Full panel coverage
 
@@ -84,6 +90,7 @@ $status = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
 
 | Action | Parameters |
 |---|---|
+| `sso.admin_login` | Empty object. Returns a single-use administrator sign-in ticket and its expiry in seconds. |
 | `sites.list` | None; returns `items` with website IDs |
 | `sites.create` | `domain`, `appType` (`php`, `wordpress`, or supported panel application), `phpVersion`; optional `appVersion`, `createDatabase`, `enableCron`, `wordpressMode`, `wordpressUsername`, `wordpressPassword`, `wordpressEmail` |
 | `sites.suspend`, `sites.unsuspend` | `id`; suspension is selected by action, not caller input |

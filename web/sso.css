@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light dark;
+  font-family: Arial, "Helvetica Neue", Helvetica, system-ui, sans-serif;
+  --canvas: #fafafa;
+  --surface: #fff;
+  --ink: #202020;
+  --muted: #606060;
+  --line: #d9d9d9;
+  --input-line: #888;
+  --focus: #0051d4;
+  --error: #a62424;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #050505;
+    --surface: #0d0d0d;
+    --ink: #ededed;
+    --muted: #b6b6b6;
+    --line: #383838;
+    --input-line: #777;
+    --focus: #74a9ff;
+    --error: #ff9e9e;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  padding: 1rem;
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+.sso-card {
+  width: min(100%, 25rem);
+  padding: clamp(1.25rem, 6vw, 2rem);
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+}
+
+h1 {
+  margin: 0 0 .625rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+#sso-factor-form:not([hidden]) {
+  margin-top: 1.5rem;
+  display: grid;
+  gap: .625rem;
+}
+
+label { font-weight: 600; }
+
+input, button {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .625rem .75rem;
+  border: 1px solid var(--input-line);
+  border-radius: .375rem;
+  font: inherit;
+}
+
+input {
+  background: var(--canvas);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  margin-top: .25rem;
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+[aria-invalid="true"] { border-color: var(--error); }
+
+#sso-factor-error {
+  color: var(--error);
+  font-size: .875rem;
+}
+
+#sso-factor-error:empty { display: none; }

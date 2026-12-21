@@ -42,9 +42,15 @@ type apiAction struct {
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
+const (
+	adminSSOAction      = "sso.admin_login"
+	whmcsAdminSSOAction = "whmcs.admin_sso"
+)
+
 var apiActions = []apiAction{
 	{"whmcs.server_info", "WHMCS", "Read LiteCP version, load averages and website count", ""},
-	{"whmcs.admin_sso", "WHMCS", "Issue full administrator login tickets (bypasses two-factor when trusted SSO is enabled)", ""},
+	{whmcsAdminSSOAction, "WHMCS", "Issue panel owner sign-in tickets for trusted WHMCS. LiteCP verifies the authenticator code when two-factor is enabled.", ""},
+	{adminSSOAction, "Single sign-on", "Issue panel owner sign-in tickets with a dedicated source-IP-restricted credential. LiteCP verifies the authenticator code when two-factor is enabled.", ""},
 	{"sites.list", "Websites", "List websites", ""}, {"sites.create", "Websites", "Create website", ""}, {"sites.suspend", "Websites", "Suspend website", ""}, {"sites.unsuspend", "Websites", "Unsuspend website", ""}, {"sites.delete", "Websites", "Permanently remove website data (backups retained)", ""}, {"sites.php", "Websites", "Change PHP version", ""}, {"sites.domain", "Websites", "Rename domain", ""}, {"sites.ssl", "Websites", "Issue or renew SSL", ""},
 	{"databases.list", "Databases", "List managed databases", ""}, {"databases.create", "Databases", "Create database and local user", ""}, {"databases.password", "Databases", "Reset database password", ""}, {"databases.delete", "Databases", "Permanently delete database and user", ""},
 	{"mailboxes.list", "Email", "List mailboxes (no password hashes)", ""}, {"mailboxes.create", "Email", "Create mailbox", ""}, {"mailboxes.password", "Email", "Reset mailbox password", ""}, {"mailboxes.delete", "Email", "Disable mailbox, retain messages", ""}, {"maildomains.list", "Email", "List mail domains", ""}, {"maildomains.create", "Email", "Add mail domain", ""},
@@ -71,12 +77,38 @@ func containsAPIValue(items []string, value string) bool {
 	}
 	return false
 }
+
+func isAdminSSORule(rule APIRule) bool {
+	return containsAPIValue(rule.Permissions, adminSSOAction) || containsAPIValue(rule.Permissions, whmcsAdminSSOAction)
+}
+
+func hasAdminSSORule(credential APICredential, rules []APIRule) bool {
+	for _, rule := range rules {
+		if containsAPIValue(credential.RuleIDs, rule.ID) && isAdminSSORule(rule) {
+			return true
+		}
+	}
+	return false
+}
+
+func apiRuleAssigned(credentials []APICredential, ruleID string) bool {
+	for _, credential := range credentials {
+		if containsAPIValue(credential.RuleIDs, ruleID) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateAPIRule(rule APIRule) error {
 	if strings.TrimSpace(rule.Name) == "" || len(rule.Name) > 100 || len(rule.Description) > 500 {
 		return fmt.Errorf("Enter a rule name up to 100 characters and a description up to 500 characters")
 	}
 	if len(rule.Permissions) == 0 || len(rule.Permissions) > len(apiActions) {
 		return fmt.Errorf("Select at least one API permission")
+	}
+	if containsAPIValue(rule.Permissions, adminSSOAction) && len(rule.Permissions) != 1 {
+		return fmt.Errorf("Use a dedicated rule with only the administrator SSO permission")
 	}
 	seen := map[string]bool{}
 	for _, p := range rule.Permissions {
@@ -101,17 +133,23 @@ func validateAPICredential(c APICredential, rules []APIRule) error {
 		return fmt.Errorf("Assign at least one existing API rule")
 	}
 	seen := map[string]bool{}
+	customSSO := false
 	for _, id := range c.RuleIDs {
 		found := false
 		for _, r := range rules {
 			if r.ID == id {
 				found = true
+				customSSO = customSSO || containsAPIValue(r.Permissions, adminSSOAction)
+				break
 			}
 		}
 		if !found || seen[id] {
 			return fmt.Errorf("Unknown or duplicate API rule")
 		}
 		seen[id] = true
+	}
+	if customSSO && (len(c.RuleIDs) != 1 || !hasRestrictedSSOSources(c.AllowedIPs)) {
+		return fmt.Errorf("Use a dedicated administrator SSO credential with an allowed source IP or CIDR")
 	}
 	if len(c.AllowedIPs) > 50 {
 		return fmt.Errorf("Use at most 50 IP addresses or CIDR networks")
@@ -125,6 +163,27 @@ func validateAPICredential(c APICredential, rules []APIRule) error {
 	}
 	return nil
 }
+
+func hasRestrictedSSOSources(allowed []string) bool {
+	if len(allowed) == 0 {
+		return false
+	}
+	for _, source := range allowed {
+		if net.ParseIP(source) != nil {
+			continue
+		}
+		_, network, err := net.ParseCIDR(source)
+		if err != nil {
+			return false
+		}
+		prefix, bits := network.Mask.Size()
+		if prefix == 0 || (bits == 128 && network.IP.To4() != nil && prefix == 96) {
+			return false
+		}
+	}
+	return true
+}
+
 func apiIPAllowed(allowed []string, ip string) bool {
 	if len(allowed) == 0 {
 		return true
@@ -143,6 +202,21 @@ func apiIPAllowed(allowed []string, ip string) bool {
 	}
 	return false
 }
+
+func (a *App) signedInAPIOwner(r *http.Request) bool {
+	if validExternalAPIGrant(r) {
+		return false
+	}
+	cookie, err := r.Cookie("litecp_session")
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	session, exists := a.sessions[cookie.Value]
+	return exists && session.Expires.After(time.Now()) && session.OperatorID == "" && session.HostingAccountID == ""
+}
+
 func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		a.store.mu.RLock()
@@ -162,17 +236,18 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Operation  string        `json:"operation"`
-		TrustWHMCSAdminSSO *bool `json:"trustWHMCSAdminSSO"`
-		Rule       APIRule       `json:"rule"`
-		Credential APICredential `json:"credential"`
-		ID         string        `json:"id"`
+		Operation          string        `json:"operation"`
+		TrustWHMCSAdminSSO *bool         `json:"trustWHMCSAdminSSO"`
+		Rule               APIRule       `json:"rule"`
+		Credential         APICredential `json:"credential"`
+		ID                 string        `json:"id"`
 	}
 	if err := decodeJSONWithLimit(r, &input, 32<<10); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	if input.Operation == "save-whmcs-sso" && (validExternalAPIGrant(r) || a.requestOperator(r) != nil || input.TrustWHMCSAdminSSO == nil) {
+	ownerSession := a.signedInAPIOwner(r)
+	if input.Operation == "save-whmcs-sso" && (!ownerSession || input.TrustWHMCSAdminSSO == nil) {
 		writeError(w, 403, "Only a signed-in panel owner can change trusted WHMCS SSO")
 		return
 	}
@@ -194,11 +269,15 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 		a.store.cfg.TrustWHMCSAdminSSO = *input.TrustWHMCSAdminSSO
 		detail = "Trusted WHMCS administrator SSO disabled"
 		if *input.TrustWHMCSAdminSSO {
-			detail = "Trusted WHMCS administrator SSO enabled; dedicated credentials can bypass two-factor"
+			detail = "Trusted WHMCS administrator SSO enabled. LiteCP verifies the authenticator code when two-factor is enabled."
 		}
 	case "save-rule":
 		rule := input.Rule
 		rule.Name = strings.TrimSpace(rule.Name)
+		if !ownerSession && isAdminSSORule(rule) {
+			fail(403, "Only a signed-in panel owner can manage administrator SSO permissions")
+			return
+		}
 		if err := validateAPIRule(rule); err != nil {
 			fail(400, err.Error())
 			return
@@ -206,6 +285,17 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 		for _, other := range oldRules {
 			if strings.EqualFold(other.Name, rule.Name) && other.ID != rule.ID {
 				fail(409, "An API rule with that name already exists")
+				return
+			}
+			if other.ID != rule.ID {
+				continue
+			}
+			if !ownerSession && isAdminSSORule(other) {
+				fail(403, "Only a signed-in panel owner can manage administrator SSO permissions")
+				return
+			}
+			if containsAPIValue(rule.Permissions, adminSSOAction) && !containsAPIValue(other.Permissions, adminSSOAction) && apiRuleAssigned(oldCredentials, other.ID) {
+				fail(409, "Create a new dedicated SSO rule instead of changing an assigned rule")
 				return
 			}
 		}
@@ -236,11 +326,9 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		detail = rule.Name
 	case "remove-rule":
-		for _, c := range oldCredentials {
-			if containsAPIValue(c.RuleIDs, input.ID) {
-				fail(409, "This rule is assigned to a credential. Edit its assignments first.")
-				return
-			}
+		if apiRuleAssigned(oldCredentials, input.ID) {
+			fail(409, "This rule is assigned to a credential. Edit its assignments first.")
+			return
 		}
 		found := false
 		next := []APIRule{}
@@ -260,6 +348,10 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 	case "create-credential", "save-credential":
 		c := input.Credential
 		c.Description = strings.TrimSpace(c.Description)
+		if !ownerSession && hasAdminSSORule(c, oldRules) {
+			fail(403, "Only a signed-in panel owner can manage administrator SSO credentials")
+			return
+		}
 		if c.RateLimit == 0 {
 			c.RateLimit = 60
 		}
@@ -296,6 +388,10 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 			found := false
 			for i, old := range oldCredentials {
 				if old.Identifier == c.Identifier {
+					if !ownerSession && hasAdminSSORule(old, oldRules) {
+						fail(403, "Only a signed-in panel owner can manage administrator SSO credentials")
+						return
+					}
 					if old.RevokedAt != nil && c.Enabled {
 						fail(400, "Revoked credentials cannot be re-enabled. Generate a new credential.")
 						return
@@ -542,8 +638,12 @@ func (a *App) externalAPI(w http.ResponseWriter, r *http.Request) {
 	case "whmcs.server_info":
 		a.whmcsServerInformation(w)
 		return
-	case "whmcs.admin_sso":
-		a.issueWHMCSTicket(w, r, id)
+	case whmcsAdminSSOAction, adminSSOAction:
+		if input.Action == adminSSOAction && (len(parameters) != 0 || input.ObjectID != "" || len(input.Query) != 0) {
+			writeError(w, 400, "Administrator SSO requires empty parameters and no query or object ID")
+			return
+		}
+		a.issueAdminSSOTicket(w, r, id, input.Action)
 		return
 	case "sites.list":
 		writeJSON(w, 200, map[string]any{"items": a.store.Sites()})

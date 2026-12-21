@@ -27,7 +27,7 @@ func whmcsIssue(t *testing.T, a *App, id, secret string) string {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Ticket) < 40 || result.ExpiresIn != 60 {
 		t.Fatal("invalid ticket response")
 	}
-	if _, exists := a.whmcsTickets[result.Ticket]; exists { t.Fatal("raw ticket stored") }
+	if _, exists := a.ssoTickets[result.Ticket]; exists { t.Fatal("raw ticket stored") }
 	return result.Ticket
 }
 
@@ -43,7 +43,6 @@ func whmcsRedeem(a *App, ticket string) *httptest.ResponseRecorder {
 
 func TestWHMCSTicketLoginAndReplay(t *testing.T) {
 	a, id, secret := whmcsFixture(t)
-	a.store.cfg.Admin.TwoFactor.Enabled = true // Explicit trusted SSO bypasses the extra prompt.
 	a.store.cfg.APICredentials[0].AllowedIPs = []string{"203.0.113.10"}
 	a.store.cfg.Sites = []Site{{ID:"one", Domain:"example.test"}}
 	w := apiCall(a, id, secret, "whmcs.server_info", "")
@@ -76,7 +75,7 @@ func TestWHMCSTicketRevalidation(t *testing.T) {
 			ticket := whmcsIssue(t, a, id, secret)
 			switch scenario {
 			case "expired":
-				pending := a.whmcsTickets[apiSecretHash(ticket)]; pending.Expires = time.Now().Add(-time.Second); a.whmcsTickets[apiSecretHash(ticket)] = pending
+				pending := a.ssoTickets[apiSecretHash(ticket)]; pending.Expires = time.Now().Add(-time.Second); a.ssoTickets[apiSecretHash(ticket)] = pending
 			case "disabled": a.store.cfg.APICredentials[0].Enabled = false
 			case "revoked": now := time.Now(); a.store.cfg.APICredentials[0].RevokedAt = &now
 			case "credential-expired": past := time.Now().Add(-time.Second); a.store.cfg.APICredentials[0].ExpiresAt = &past
@@ -123,7 +122,7 @@ func TestWHMCSSSOTrustAndProtocol(t *testing.T) {
 
 func TestWHMCSTicketBound(t *testing.T) {
 	a,id,secret:=whmcsFixture(t)
-	a.whmcsTickets=make(map[string]whmcsLoginTicket)
-	for i:=0;i<256;i++ { a.whmcsTickets[strings.Repeat("x",i+1)] = whmcsLoginTicket{Expires:time.Now().Add(time.Minute)} }
+	a.ssoTickets=make(map[string]adminSSOTicket)
+	for i:=0;i<adminSSOPendingLimit;i++ { a.ssoTickets[strings.Repeat("x",i+1)] = adminSSOTicket{Expires:time.Now().Add(time.Minute)} }
 	if apiCall(a,id,secret,"whmcs.admin_sso", "").Code != 429 { t.Fatal("ticket bound not enforced") }
 }

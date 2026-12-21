@@ -39,6 +39,7 @@
 ## API and maintenance
 
 - [Panel API](panel-api.md) and [action catalog](panel-api-catalog.md)
+- [SSO for PHP apps and runnable example](sso-integration.md)
 - [Development and release checklist](release-checklist.md)
 - [GitHub publishing recovery](github-publish-recovery.md)
 - [Historical audits, QA evidence, and release validation](archive/README.md)
