@@ -18,6 +18,8 @@ Managed database schemas, rows, local database users and grants are restored tog
 
 Portable backups reject external symlinks and special files. They include registered databases and data under LiteCP's managed roots. Data on third-party services needs its own backup.
 
+New snapshots omit the optional installer's timestamped `/var/backups/litecp/feature-install-*` recovery folders. LiteCP keeps these folders on the server for installer rollback. During restore, it preserves an existing recovery folder if an older ZIP contains a folder with the same name. The source copy remains available in that ZIP.
+
 
 ## Remote storage and automatic snapshots
 

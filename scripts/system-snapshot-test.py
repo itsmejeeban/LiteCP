@@ -250,6 +250,73 @@ class SnapshotTests(unittest.TestCase):
   path=s.BASE/'test.zip'
   with self.assertRaises(ValueError):s.create(path)
   self.assertFalse(path.exists())
+ def test_snapshot_omits_installer_recovery_and_preserves_local_symlinks(self):
+  backups = self.root/'backups'
+  s.ROOTS['backups'] = str(backups)
+  recovery = backups/'feature-install-20261118T142621Z'
+  private = recovery/'etc'/'dovecot'/'private'
+  private.mkdir(parents=True)
+  outside = self.root/'outside-certificate.pem'
+  outside.write_text('external certificate fixture')
+  symlink = private/'dovecot.pem'
+  symlink.symlink_to('../../../../../outside-certificate.pem')
+  (recovery/'recovery-note').write_text('installer recovery data')
+  (backups/'feature-install-manual').write_text('an ordinary backup with a similar name')
+  path = s.BASE/'without-installer-recovery.zip'
+  s.create(path)
+  manifest = s.inspect(path)
+  with zipfile.ZipFile(path) as archive:
+   self.assertIn('data/backups/feature-install-manual', archive.namelist())
+   self.assertIn('data/websites/index.php', archive.namelist())
+   self.assertFalse(any('/'+recovery.name in name for name in archive.namelist()))
+  self.assertFalse(any('/'+recovery.name in name for name in manifest['files']))
+  self.assertEqual((recovery/'recovery-note').read_text(), 'installer recovery data')
+  self.assertEqual(os.readlink(symlink), '../../../../../outside-certificate.pem')
+  self.assertEqual(symlink.read_text(), 'external certificate fixture')
+  other = backups/'feature-install-manual-link'
+  other.symlink_to('../outside-certificate.pem')
+  with self.assertRaisesRegex(ValueError, 'External symlink'):
+   s.create(s.BASE/'unsafe-backup.zip')
+
+ def test_restore_preserves_installer_recovery_and_accepts_older_archives(self):
+  from unittest.mock import patch
+  backups = self.root/'backups'
+  s.ROOTS['backups'] = str(backups)
+  collision = backups/'feature-install-20261118T142621Z'
+  source_only = backups/'feature-install-20261119T142621Z'
+  collision.mkdir(parents=True)
+  source_only.mkdir()
+  (collision/'source-note').write_text('source recovery data')
+  (source_only/'source-note').write_text('another recovery folder from the old ZIP')
+  (backups/'ordinary-backup').write_text('captured website backup')
+  path = s.BASE/'legacy.zip'
+  with patch.object(s, 'installer_recovery_folder', return_value=False):
+   s.create(path)
+  self.assertIn('data/backups/'+collision.name+'/source-note', s.inspect(path)['files'])
+  source_only.rename(self.root/'source-only-fixture')
+  (collision/'source-note').rename(collision/'local-note')
+  (collision/'local-note').write_text('destination recovery data')
+  (self.root/'local-cert.pem').write_text('destination certificate')
+  symlink = collision/'dovecot.pem'
+  symlink.symlink_to('../../local-cert.pem')
+  (backups/'ordinary-backup').write_text('destination website backup')
+  move = s.shutil.move
+  def preserve_local_recovery(source, destination, *args, **kwargs):
+   self.assertNotEqual(pathlib.Path(source), collision, 'restore must keep installer recovery in place')
+   return move(source, destination, *args, **kwargs)
+  with patch.object(s.shutil, 'move', side_effect=preserve_local_recovery), \
+       patch.object(s, 'run', return_value=b''), patch.object(s.subprocess, 'run', return_value=types.SimpleNamespace(returncode=1)), \
+       patch.object(s, 'php_units', return_value=[]), patch.object(s, 'pause_containers', return_value=[]):
+   self.assertTrue(s.restore(path, 'RESTORE ENTIRE LITECP')['restored'])
+  self.assertEqual((collision/'local-note').read_text(), 'destination recovery data')
+  self.assertFalse((collision/'source-note').exists())
+  self.assertEqual(os.readlink(symlink), '../../local-cert.pem')
+  self.assertEqual(symlink.read_text(), 'destination certificate')
+  self.assertEqual((source_only/'source-note').read_text(), 'another recovery folder from the old ZIP')
+  self.assertEqual((backups/'ordinary-backup').read_text(), 'captured website backup')
+  with zipfile.ZipFile(path) as archive:
+   self.assertEqual(archive.read('data/backups/'+collision.name+'/source-note'), b'source recovery data')
+
  def test_rejects_os_mismatch(self):
   path=s.BASE/'test.zip';s.create(path);s.osinfo=lambda:('other','1')
   with self.assertRaises(ValueError):s.inspect(path)

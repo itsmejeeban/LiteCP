@@ -47,6 +47,9 @@ def excluded(key,rel):
     if key=='panel' and rel=='website-storage.ext4':return True
     return any(rel==x or rel.startswith(x+'/') for x in EXCLUDE.get(key,set()))
 
+def installer_recovery_folder(key, name):
+    return key == 'backups' and re.fullmatch(r'feature-install-[0-9]{8}T[0-9]{6}Z', name) is not None
+
 def file_metadata(info, size, checksum):
     return {'mode':stat.S_IMODE(info.st_mode),'uid':info.st_uid,'gid':info.st_gid,
             'size':size,'sha256':checksum}
@@ -161,7 +164,10 @@ def add_tree(archive, key, root, manifest, scratch, panel_config):
         for directory, dirs, files, parent in os.fwalk('.', dir_fd=fd, follow_symlinks=False, onerror=walk_error):
             for name in list(dirs)+files:
                 rel = (pathlib.Path(directory)/name).as_posix()
-                if excluded(key, rel) or key == 'webmail' and rel in ('roundcube.db-journal','roundcube.db-wal','roundcube.db-shm'):
+                # Installer rollback copies are host-specific and can contain
+                # links to system paths. Preserve them locally outside the ZIP.
+                if (excluded(key, rel) or installer_recovery_folder(key, rel)
+                        or key == 'webmail' and rel in ('roundcube.db-journal','roundcube.db-wal','roundcube.db-shm')):
                     if name in dirs:
                         dirs.remove(name)
                     continue
@@ -475,6 +481,7 @@ def restore_from_stage(source, stage):
     recovery=BASE/('before-restore-'+stamp+'.zip')
     rollback=BASE/('recovery-'+stamp);rollback.mkdir(mode=0o700)
     stopped=[];moves=[];written=[];containers=[];completed=False;mysql_started=False
+    retained_installer_recovery=set()
     try:
         for unit in ['litecp','nginx','crond','cron','postfix','dovecot','litecp-ftps']+php_units():
             if subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0:
@@ -501,11 +508,16 @@ def restore_from_stage(source, stage):
             if key in ['panel','backups'] or os.path.ismount(target):
                 target.mkdir(parents=True,exist_ok=True)
                 for child in list(target.iterdir()):
-                    if excluded(key,child.name):continue
+                    if excluded(key,child.name) or installer_recovery_folder(key,child.name):continue
                     save=rollback/key/child.name;save.parent.mkdir(parents=True,exist_ok=True);shutil.move(str(child),save);moves.append((save,child))
                 for child in incoming.iterdir():
                     old=target/child.name
                     if old.exists() or old.is_symlink():
+                        # Older ZIPs can include installer recovery copies.
+                        # Keep the destination copy when the names coincide.
+                        if installer_recovery_folder(key,child.name):
+                            retained_installer_recovery.add(child.name)
+                            continue
                         save=rollback/key/child.name;save.parent.mkdir(parents=True,exist_ok=True);shutil.move(str(old),save)
                     shutil.move(str(child),old);written.append(old)
             else:
@@ -534,6 +546,7 @@ def restore_from_stage(source, stage):
         for name,meta in m['files'].items():
             parts=pathlib.PurePosixPath(name).parts
             if parts[0] in ['mysql','runtime']:continue
+            if parts[:2]==('data','backups') and parts[2] in retained_installer_recovery:continue
             target=pathlib.Path(ROOTS[parts[1]]).joinpath(*parts[2:]) if parts[0]=='data' else pathlib.Path('/'+name[len('configuration/'):])
             mode=archive_modes[name]
             if stat.S_ISLNK(mode):
