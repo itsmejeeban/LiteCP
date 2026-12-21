@@ -427,6 +427,26 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 			fail(404, "API credential not found")
 			return
 		}
+	case "delete-credential":
+		if !ownerSession {
+			fail(403, "Only a signed-in panel owner can delete API credentials")
+			return
+		}
+		credentials := a.store.cfg.APICredentials
+		for i, credential := range credentials {
+			if credential.Identifier != input.ID {
+				continue
+			}
+			detail = credential.Description
+			copy(credentials[i:], credentials[i+1:])
+			credentials[len(credentials)-1] = APICredential{}
+			a.store.cfg.APICredentials = credentials[:len(credentials)-1]
+			break
+		}
+		if len(a.store.cfg.APICredentials) == len(oldCredentials) {
+			fail(404, "API credential not found")
+			return
+		}
 	default:
 		fail(400, "Unknown API management operation")
 		return

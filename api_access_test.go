@@ -133,6 +133,66 @@ func TestAPIExpiryIPRateAndRevocation(t *testing.T) {
 		t.Fatal("revoked key re-enabled")
 	}
 }
+func TestAPICredentialDeletion(t *testing.T) {
+	for _, state := range []string{"enabled", "revoked"} {
+		t.Run(state, func(t *testing.T) {
+			a, id, secret := whmcsFixture(t)
+			rule := a.store.cfg.APIRules[0]
+			a.store.cfg.APIRules[0].Permissions = append(rule.Permissions, "panel.access.post")
+			w := apiManage(t, a, map[string]any{
+				"operation": "create-credential",
+				"credential": APICredential{
+					Description: "Another integration", Enabled: true, RuleIDs: []string{rule.ID},
+				},
+			})
+			var other struct {
+				Identifier string `json:"identifier"`
+				Secret     string `json:"secret"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &other) != nil || other.Identifier == "" || other.Secret == "" {
+				t.Fatalf("second credential creation failed: %d", w.Code)
+			}
+			ticket := whmcsIssue(t, a, id, secret)
+			if state == "revoked" {
+				w = apiManage(t, a, map[string]any{"operation": "revoke-credential", "id": id})
+				if w.Code != http.StatusOK {
+					t.Fatal(w.Body.String())
+				}
+			}
+
+			payload := map[string]any{"operation": "delete-credential", "id": id}
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w = apiCall(a, other.Identifier, other.Secret, "panel.access.post", string(body))
+			if w.Code != http.StatusForbidden || len(a.store.cfg.APICredentials) != 2 {
+				t.Fatalf("external API deletion was not blocked: %d", w.Code)
+			}
+			if w = apiManage(t, a, payload); w.Code != http.StatusOK {
+				t.Fatal(w.Body.String())
+			}
+			if w = apiManage(t, a, payload); w.Code != http.StatusNotFound {
+				t.Fatalf("repeat deletion returned %d", w.Code)
+			}
+			if w = apiCall(a, id, secret, "whmcs.server_info", ""); w.Code != http.StatusUnauthorized {
+				t.Fatalf("deleted credential returned %d", w.Code)
+			}
+			if w = whmcsRedeem(a, ticket); w.Code != http.StatusUnauthorized {
+				t.Fatalf("deleted credential's outstanding ticket returned %d", w.Code)
+			}
+			persisted, err := OpenStore(filepath.Dir(a.store.path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(persisted.cfg.APICredentials) != 1 || persisted.cfg.APICredentials[0].Identifier != other.Identifier ||
+				len(persisted.cfg.APIRules) != 1 || persisted.cfg.APIRules[0].ID != rule.ID {
+				t.Fatal("deletion did not persist, or changed unrelated credentials or rules")
+			}
+		})
+	}
+}
+
 func TestAPINoSessionFallbackAndManagementBoundary(t *testing.T) {
 	a := apiTestApp(t)
 	id, secret := apiTestKey(t, a)
