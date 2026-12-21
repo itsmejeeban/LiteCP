@@ -34,7 +34,8 @@ func TestPHPRuntimeWorkerStagesAssetsAndReportsResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"scripts/php-runtime-job.sh", "scripts/php-runtime.sh",
-		"scripts/repair-php73-selinux.sh", "deploy/php73/Containerfile", "deploy/litecp-php73-fpm.service"} {
+		"scripts/repair-php73-selinux.sh", "deploy/php73/Containerfile", "deploy/php73/prepare-sourceguardian-loader.sh",
+		"deploy/litecp-php73-fpm.service"} {
 		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Size() == 0 {
 			t.Fatalf("Worker payload is missing %s: %v", name, err)
 		}

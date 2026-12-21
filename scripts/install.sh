@@ -239,7 +239,9 @@ for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
   SOURCEGUARDIAN_LOADER="ixed.${PHP_VERSION}.lin"
   tar -xOzf "${SOURCEGUARDIAN_ARCHIVE}" -- "${SOURCEGUARDIAN_LOADER}" > "${PHP_LOADER_TMP}/${SOURCEGUARDIAN_LOADER}" ||
     fail "Could not extract SourceGuardian Loader for PHP ${PHP_VERSION} on ${MACHINE_ARCH}."
-  install -m 0644 "${PHP_LOADER_TMP}/${SOURCEGUARDIAN_LOADER}" "${PHP_EXTENSION_DIR}/${SOURCEGUARDIAN_LOADER}"
+  bash "${SOURCE_DIR}/deploy/php73/prepare-sourceguardian-loader.sh" "${OS_ID}" \
+    "${PHP_LOADER_TMP}/${SOURCEGUARDIAN_LOADER}" "${PHP_BINARY}" "${PHP_FPM_BINARY}" "${PHP_EXTENSION_DIR}/${SOURCEGUARDIAN_LOADER}" ||
+    fail "Could not prepare SourceGuardian Loader for PHP ${PHP_VERSION} CLI and FPM."
   printf '; priority=01\nzend_extension=%s/%s\n' "${PHP_EXTENSION_DIR}" "${SOURCEGUARDIAN_LOADER}" > "${SOURCEGUARDIAN_INI}"
   if [[ "${OS_ID}" == "ubuntu" ]]; then
     for PHP_SAPI in "${SOURCEGUARDIAN_SAPIS[@]}"; do

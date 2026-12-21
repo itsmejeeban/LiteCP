@@ -108,7 +108,13 @@ install_native_loader() {
     fail "The $module archive has no loader for PHP $version on this architecture."
   fi
   tar -xOzf "$archive" -- "$entry" > "$downloads/$loader"
-  install -m 0644 "$downloads/$loader" "$extension_dir/$loader"
+  if [[ $module == sourceguardian ]]; then
+    bash "$payload/deploy/php73/prepare-sourceguardian-loader.sh" "$ID" \
+      "$downloads/$loader" "$cli" "$fpm" "$extension_dir/$loader" ||
+      fail "Could not prepare SourceGuardian Loader for PHP $version CLI and FPM."
+  else
+    install -m 0644 "$downloads/$loader" "$extension_dir/$loader"
+  fi
 
   case "$ID:$module" in
     ubuntu:ioncube) ini="$mods_dir/ioncube.ini" ;;
