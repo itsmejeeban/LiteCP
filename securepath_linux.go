@@ -15,20 +15,6 @@ import (
 
 const managedResolveFlags = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_SYMLINKS
 
-func cleanSecureRelative(relative string) (string, error) {
-	if strings.ContainsRune(relative, 0) || filepath.IsAbs(relative) || strings.HasPrefix(relative, "/") || strings.HasPrefix(relative, `\`) {
-		return "", errors.New("invalid website path")
-	}
-	clean := filepath.Clean(filepath.FromSlash(relative))
-	if clean == "." {
-		return ".", nil
-	}
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
-		return "", errors.New("path escapes the website root")
-	}
-	return clean, nil
-}
-
 func openSecureRoot(root string) (int, error) {
 	return unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 }

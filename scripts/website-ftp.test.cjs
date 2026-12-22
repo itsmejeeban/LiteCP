@@ -167,6 +167,40 @@ test('clipboard denial leaves the created account and its one-time credentials a
   assert.match(ui.toasts[0][1], /Use Copy credentials/);
 });
 
+test('hosting FTP lists administrator-managed logins with their home and without management actions', async () => {
+  const ui = panel(async () => ({
+    ...connection(true),
+    directory: '/home/selected/public_html',
+    items: [{id: 'admin', username: 'administrator_ftp', directory: '/home/selected', readOnly: true}]
+  }), {state: () => ({accessRole: 'hosting'})});
+  await ui.open();
+  const list = ui.dialog.querySelector('[data-ftp-list]').innerHTML;
+  assert.match(list, /administrator_ftp/);
+  assert.match(list, /Directory<\/dt><dd>\/home\/selected<\/dd>/);
+  assert.match(list, /Managed by your hosting administrator/);
+  assert.doesNotMatch(list, /data-ftp-(edit|remove)/);
+});
+
+test('hosting create and copy keeps the inline page open and refreshes the accounts list', async () => {
+  const items = [];
+  const ui = panel(async (_url, options) => {
+    if (options) {
+      items.push({id: 'generated', username: options.body.username, directory: '/home/selected/public_html'});
+      return {};
+    }
+    return {...connection(true), items};
+  }, {state: () => ({accessRole: 'hosting'})});
+  await ui.open();
+  ui.dialog.classList.add('website-tool-inline');
+  await ui.click('[data-ftp-generate-copy]');
+  assert.equal(ui.dialog.open, true);
+  assert.equal(ui.credentials.length, 1);
+  const list = ui.dialog.querySelector('[data-ftp-list]').innerHTML;
+  assert.match(list, new RegExp(items[0].username));
+  assert.match(list, /data-ftp-edit="generated"/);
+  assert.match(list, /data-ftp-remove="generated"/);
+});
+
 test('creation failure retains the generated fields and never copies them', async () => {
   const clipboard = [];
   const ui = panel(async (url, options) => {

@@ -2,6 +2,8 @@
 
 The file workspace uses LiteCP's existing website-confined APIs. It adds a lazy-loaded folder sidebar, address bar and breadcrumbs, Back/Forward/Up navigation, compact file table, grid view, current-folder search, hidden-file filtering, sorting, selection summary, and file details.
 
+Hosting accounts can open **Website home** from the File Manager to browse and download files owned by their website outside `public_html`. The home browser also displays dotfiles. Managed directories such as backups, SSL, and configuration are excluded. Use the main file workspace for changes inside `public_html`.
+
 Actions include new files/folders, drag-and-drop uploads with transfer progress, editing through the existing Ace editor, downloads, batch copy/move, rename, ZIP compression/extraction, permissions, and recoverable Trash. Right-click an item or use its action menu. File operations use styled dialogs; permanent Trash deletion additionally requires typed confirmation.
 
 - Click a folder to open it; double-click a file to edit it.

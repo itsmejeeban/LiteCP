@@ -74,7 +74,15 @@ func (s *System) ListFiles(site Site, relative string) (FileListing, error) {
 	if err != nil {
 		return FileListing{}, err
 	}
-	directory, err := secureOpenManaged(managedSiteRoot(site), clean, os.O_RDONLY, 0)
+	listing := FileListing{Home: managedSiteRoot(site), PublicPath: sitePublicPath(site), SiteID: site.ID, Domain: site.Domain, Path: clean}
+	return listFileDirectory(listing, func(path string) (*os.File, error) {
+		return secureOpenManaged(managedSiteRoot(site), path, os.O_RDONLY, 0)
+	})
+}
+
+func listFileDirectory(listing FileListing, open func(string) (*os.File, error)) (FileListing, error) {
+	clean := listing.Path
+	directory, err := open(clean)
 	if err != nil {
 		return FileListing{}, fmt.Errorf("read directory: %w", err)
 	}
@@ -87,7 +95,7 @@ func (s *System) ListFiles(site Site, relative string) (FileListing, error) {
 	if err != nil {
 		return FileListing{}, fmt.Errorf("read directory: %w", err)
 	}
-	listing := FileListing{Home: managedSiteRoot(site), PublicPath: sitePublicPath(site), SiteID: site.ID, Domain: site.Domain, Path: clean, Entries: make([]FileEntry, 0, len(entries))}
+	listing.Entries = make([]FileEntry, 0, len(entries))
 	for _, entry := range entries {
 		// Never open sockets, devices or FIFOs when enumerating server paths.
 		if !entry.IsDir() && !entry.Type().IsRegular() {
@@ -97,7 +105,7 @@ func (s *System) ListFiles(site Site, relative string) (FileListing, error) {
 		if clean != "" {
 			entryPath = clean + "/" + entry.Name()
 		}
-		file, err := secureOpenManaged(managedSiteRoot(site), entryPath, os.O_RDONLY, 0)
+		file, err := open(entryPath)
 		if err != nil {
 			// Symlinks and paths concurrently replaced with symlinks are intentionally
 			// hidden because the file manager never follows them.
@@ -799,6 +807,17 @@ func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRe
 		}
 	}
 	return nil
+}
+
+func cleanSecureRelative(relative string) (string, error) {
+	if strings.ContainsRune(relative, 0) || filepath.IsAbs(relative) || strings.HasPrefix(relative, "/") || strings.HasPrefix(relative, `\`) {
+		return "", errors.New("invalid website path")
+	}
+	clean := filepath.Clean(filepath.FromSlash(relative))
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+		return "", errors.New("path escapes the website root")
+	}
+	return clean, nil
 }
 
 func resolveManagedPath(root, relative string, allowMissing bool) (string, string, error) {

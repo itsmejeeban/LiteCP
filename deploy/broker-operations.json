@@ -43,6 +43,7 @@
   "/api/files/download-selected",
   "/api/files/encodings",
   "/api/files/extract",
+  "/api/files/home",
   "/api/files/permissions",
   "/api/files/rename",
   "/api/files/search",

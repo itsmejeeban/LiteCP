@@ -11,7 +11,44 @@
    dialog.querySelector('[data-ftp-generate-copy]').classList.toggle('hidden', !!editing);
    dialog.querySelector('[data-ftp-close]').disabled = busy;
  }
- async function load(active){if(!current(active))return;const request=++listRequest;let result;try{result=await cp.api('/api/website-ftp?siteId='+encodeURIComponent(active.siteID));}catch(error){if(current(active)&&request===listRequest)throw error;return;}if(!current(active)||request!==listRequest)return;connection=result;ready=!!result.available;dialog.querySelector('[data-ftp-connection]').textContent=`${result.protocol} | ${result.host}:${result.port} | Directory: ${result.directory}. Passive ports: ${passivePorts}. Verify the server certificate in your FTP client. Removing an account blocks new logins; existing connections may remain active until disconnected.`;dialog.querySelector('[data-ftp-list]').innerHTML=result.items.map(item=>`<article class="ftp-account"><strong>${esc(item.username)}</strong><dl class="ftp-details"><div><dt>Hostname</dt><dd>${esc(cp.state()?.system?.hostname || result.host)}</dd></div><div><dt>IP address</dt><dd>${esc(result.host)}</dd></div><div><dt>Port</dt><dd>${esc(result.port)}</dd></div><div><dt>Connection</dt><dd>${esc(result.protocol)}</dd></div><div><dt>Directory</dt><dd>${esc(result.directory)}</dd></div></dl><div class="feature-actions"><button type="button" class="button button-secondary" data-ftp-edit="${esc(item.id)}" data-ftp-username="${esc(item.username)}">Edit password</button><button type="button" class="button button-ghost" data-ftp-remove="${esc(item.id)}">Remove</button></div></article>`).join('')||'<p>No FTP accounts for this website.</p>';if(!result.available)dialog.querySelector('[data-ftp-status]').textContent=cp.state()?.accessRole==='hosting'?'FTPS is unavailable. Contact your hosting administrator.':'FTPS is not installed. Run scripts/install-ftp.sh on the server.';setControls();}
+ function renderAccount(item, details) {
+   return `<article class="ftp-account">
+     <strong>${esc(item.username)}</strong>
+     <dl class="ftp-details">
+       <div><dt>Hostname</dt><dd>${esc(cp.state()?.system?.hostname || details.host)}</dd></div>
+       <div><dt>IP address</dt><dd>${esc(details.host)}</dd></div>
+       <div><dt>Port</dt><dd>${esc(details.port)}</dd></div>
+       <div><dt>Connection</dt><dd>${esc(details.protocol)}</dd></div>
+       <div><dt>Directory</dt><dd>${esc(item.directory || details.directory)}</dd></div>
+     </dl>
+     ${item.readOnly ? '<p>Managed by your hosting administrator.</p>' : `<div class="feature-actions">
+       <button type="button" class="button button-secondary" data-ftp-edit="${esc(item.id)}" data-ftp-username="${esc(item.username)}">Edit password</button>
+       <button type="button" class="button button-ghost" data-ftp-remove="${esc(item.id)}">Remove</button>
+     </div>`}
+   </article>`;
+ }
+ async function load(active) {
+   if (!current(active)) return;
+   const request = ++listRequest;
+   let result;
+   try {
+     result = await cp.api('/api/website-ftp?siteId=' + encodeURIComponent(active.siteID));
+   } catch (error) {
+     if (current(active) && request === listRequest) throw error;
+     return;
+   }
+   if (!current(active) || request !== listRequest) return;
+   connection = result;
+   ready = !!result.available;
+   dialog.querySelector('[data-ftp-connection]').textContent = `${result.protocol} | ${result.host}:${result.port} | New account directory: ${result.directory}. Passive ports: ${passivePorts}. Verify the server certificate in your FTP client. Removing an account blocks new logins; existing connections may remain active until disconnected.`;
+   dialog.querySelector('[data-ftp-list]').innerHTML = result.items.map(item => renderAccount(item, result)).join('') || '<p>No FTP accounts for this website.</p>';
+   if (!result.available) {
+     dialog.querySelector('[data-ftp-status]').textContent = cp.state()?.accessRole === 'hosting'
+       ? 'FTPS is unavailable. Contact your hosting administrator.'
+       : 'FTPS is not installed. Run scripts/install-ftp.sh on the server.';
+   }
+   setControls();
+ }
  document.querySelector('#sitesTable').addEventListener('click', async event => {
    const button = event.target.closest('[data-site-ftp]');
    if (!button) return;
@@ -146,10 +183,11 @@
      dialog.querySelector('[data-ftp-status]').textContent='FTP account updated.';
      if(rows){
        const customer=cp.state()?.accessRole==='hosting';
-       if(copy||!customer)dialog.close();
+       const inline=customer&&dialog.classList.contains('website-tool-inline');
+       if(!inline)dialog.close();
        cp.showOneTimeCredentials('FTP account created', 'Save the password now. It is only shown once.', rows, customer);
        copyResult = clipboard;
-       if(customer&&!copy)await load(active);
+       if(inline)await load(active);
      }else await load(active);
    }catch(error){if(current(active))dialog.querySelector('[data-ftp-status]').textContent=error.message;}
    finally{if(active.request===popupRequest&&active.siteID===siteID){busy=false;setControls();}}

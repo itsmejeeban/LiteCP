@@ -74,6 +74,11 @@ func sitePublicPath(site Site) string {
 	return ""
 }
 
+func hostingPrivateEntryAllowed(name string) bool {
+	return name != "ssl" && name != "etc" && !strings.HasPrefix(name, ".litecp-") &&
+		(name == "tmp" || !excludedNativeHomeBackupPath(name))
+}
+
 // Structural folders cannot be renamed, removed or chmodded through file actions.
 func protectedSitePath(site Site, relative string) bool {
 	if siteHome(site) == "" {

@@ -113,6 +113,7 @@
   fullscreen.setAttribute('aria-label','Toggle File Manager full screen');
   $(".cpfm-header").append(fullscreen);
   $(".file-breadcrumb").insertAdjacentHTML("beforebegin", `<div class="cpfm-navigation">${button("home","Home","home")}${button("up","Up One Level","up")}${button("back","Back","back")}${button("forward","Forward","next")}${button("refresh","Reload","refresh")}${button("select-all","Select All","select")}${button("unselect-all","Unselect All","unselect")}${button("trash","View Trash","trash")}</div><form class="fm-address" id="fmAddressForm"><button type="button" class="fm-home" data-fm-action="home" aria-label="Home">${icon("home")}</button><label><input id="fmAddress" aria-label="Folder path" placeholder="/public" autocomplete="off" spellcheck="false"></label><button class="button button-secondary" type="submit">Go</button></form><button type="button" class="cpfm-collapse" id="cpfmCollapse">Collapse All</button>`);
+  $(".cpfm-navigation").insertAdjacentHTML("beforeend", `<button type="button" class="fm-tool" data-file-manager-home data-hosting-customer-only>${icon("folder")}<span>Website home</span></button>`);
   const filters = $(".file-filters");
   filters.innerHTML = `<label class="fm-search">${icon("search")}<input id="fileSearch" type="search" placeholder="Search this folder…" aria-label="Search this folder"></label><label class="fm-hidden"><input type="checkbox" id="showHidden" ${preferences.hidden ? "checked" : ""}> Hidden files</label><select id="fileSort" aria-label="Sort files"><option value="name">Name</option><option value="type">Type</option><option value="modified">Modified</option><option value="size">Size</option><option value="mode">Permissions</option></select><button type="button" class="fm-order" id="fmOrder" aria-label="Reverse sort order">↑</button><div class="fm-view-switch" role="group" aria-label="File view">${button("list","List view","list")}${button("grid","Grid view","grid")}</div>`;
   const body = document.createElement("div"); body.className = "fm-body";
@@ -133,6 +134,64 @@
   // containers whose transforms/animations can create a different containing block.
   const menu = document.createElement("div"); menu.id = "fmContextMenu"; menu.className = "fm-context hidden"; menu.setAttribute("role","menu"); menu.setAttribute("aria-label","File actions"); document.body.append(menu);
   const dialog = document.createElement("dialog"); dialog.id="fmActionDialog"; dialog.className = "fm-dialog"; page.append(dialog);
+  $("[data-file-manager-home]").addEventListener("click", () => {
+    const state = cp.state();
+    const website = state?.sites?.[0];
+    if (state?.accessRole !== "hosting" || !website) return;
+    const browser = document.createElement("dialog");
+    browser.className = "fm-dialog fm-home-browser";
+    browser.setAttribute("aria-label", "Website home");
+    browser.innerHTML = `<header><h2>Website home</h2><button type="button" data-home-close aria-label="Close">${icon("close")}</button></header>
+      <div class="fm-dialog-body">
+        <div class="feature-actions"><button type="button" class="button button-secondary" data-home-up disabled>Up one level</button></div>
+        <p><code data-home-path></code></p>
+        <p data-home-status role="status"></p>
+        <div class="table-scroll" data-home-entries></div>
+      </div>`;
+    const entries = browser.querySelector("[data-home-entries]");
+    const status = browser.querySelector("[data-home-status]");
+    const up = browser.querySelector("[data-home-up]");
+    const address = browser.querySelector("[data-home-path]");
+    let path = "", request = 0;
+    const url = relative => "/api/files/home?" + new URLSearchParams({siteId:website.id, path:relative});
+    async function browse(relative) {
+      const token = ++request;
+      status.textContent = "Loading files…";
+      try {
+        const result = await cp.api(url(relative));
+        if (!browser.open || token !== request || cp.state()?.sites?.[0]?.id !== website.id) return;
+        path = result.path;
+        address.textContent = path ? result.home + "/" + path : result.home;
+        up.disabled = !path;
+        entries.innerHTML = result.entries.length ? `<table class="data-table"><thead><tr><th>Name</th><th>Size</th><th>Action</th></tr></thead><tbody>${result.entries.map(entry => {
+          const folder = entry.type === "directory";
+          const name = folder
+            ? `<button type="button" class="fm-name" data-home-folder="${esc(entry.path)}">${icon("folder")}<span>${esc(entry.name)}</span></button>`
+            : esc(entry.name);
+          const action = folder ? "" : `<a class="button button-secondary" href="${esc(url(entry.path) + "&download=1")}" download>Download</a>`;
+          return `<tr><td>${name}</td><td>${folder ? "—" : esc(cp.formatBytes(entry.size))}</td><td>${action}</td></tr>`;
+        }).join("")}</tbody></table>` : "<p>This folder is empty.</p>";
+        status.textContent = "";
+      } catch (error) {
+        if (browser.open && token === request) status.textContent = error.message;
+      }
+    }
+    entries.addEventListener("click", event => {
+      const folder = event.target.closest("[data-home-folder]");
+      if (folder) browse(folder.dataset.homeFolder);
+    });
+    up.onclick = () => browse(path.split("/").slice(0, -1).join("/"));
+    const close = () => browser.close();
+    browser.querySelector("[data-home-close]").onclick = close;
+    window.addEventListener("hashchange", close);
+    browser.addEventListener("close", () => {
+      window.removeEventListener("hashchange", close);
+      browser.remove();
+    }, {once:true});
+    page.append(browser);
+    browser.showModal();
+    browse("");
+  });
   // Keep the editor in viewport coordinates, outside the file page's layout.
   document.body.append($("#editorModal"));
   dialog.setAttribute("aria-labelledby","fmDialogTitle");

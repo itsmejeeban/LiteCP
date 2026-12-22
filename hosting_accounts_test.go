@@ -166,6 +166,7 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 		{"PUT", "/api/sites/php-settings?siteId=foreign", "{}"},
 		{"POST", "/api/sites/php", `{"id":"foreign","version":"8.4"}`},
 		{"GET", "/api/website-ftp?siteId=foreign", ""},
+		{"GET", "/api/files/home?siteId=foreign", ""},
 		{"POST", "/api/website-ftp?siteId=foreign", "{}"},
 		{"POST", "/api/sites/ssl", `{"id":"foreign","email":"owner@example.net"}`},
 	} {
@@ -180,15 +181,24 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ftpEntries := `[{"id":"mine","siteId":"own","username":"document_login","documentRootOnly":true},
-		{"id":"admin","siteId":"own","username":"home_login"},
+		{"id":"admin","siteId":"own","username":"home_login","passwordHash":"fixture-secret"},
 		{"id":"another","siteId":"foreign","username":"foreign_login","documentRootOnly":true}]`
 	if err := os.WriteFile(filepath.Join(root, "accounts.json"), []byte(ftpEntries), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ftp := makeRequest("GET", "/api/website-ftp?siteId=own", "", customer)
 	assertCode(ftp, http.StatusOK)
-	if !strings.Contains(ftp.Body.String(), "document_login") || strings.Contains(ftp.Body.String(), "home_login") || strings.Contains(ftp.Body.String(), "foreign_login") {
-		t.Fatalf("unexpected delegated FTP account list: %s", ftp.Body)
+	var ftpList struct{ Items []ftpAccountView }
+	if err := json.Unmarshal(ftp.Body.Bytes(), &ftpList); err != nil || len(ftpList.Items) != 2 {
+		t.Fatalf("unexpected delegated FTP account list: %s, %v", ftp.Body, err)
+	}
+	documentLogin, homeLogin := ftpList.Items[0], ftpList.Items[1]
+	if documentLogin.Username != "document_login" || documentLogin.ReadOnly || documentLogin.Directory != own.Root ||
+		homeLogin.Username != "home_login" || !homeLogin.ReadOnly || homeLogin.Directory != siteHome(own) {
+		t.Fatalf("wrong directory or permissions in FTP account list: %s", ftp.Body)
+	}
+	if strings.Contains(ftp.Body.String(), "fixture-secret") || strings.Contains(ftp.Body.String(), "passwordHash") {
+		t.Fatal("FTP credentials present in account list")
 	}
 	assertCode(makeRequest("POST", "/api/sites/php", `{"id":"own","version":"7.3"}`, customer), http.StatusBadRequest)
 	assertCode(makeRequest("POST", "/api/sites/php", `{"id":"own","version":"8.4"}`, customer), http.StatusOK)

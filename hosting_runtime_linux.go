@@ -20,15 +20,22 @@ func hostingHardlinksProtected() bool {
 	return err == nil && strings.TrimSpace(string(setting)) == "1"
 }
 
-func checkHostingFilesystem(ctx context.Context, site Site) error {
-	if !hostingHardlinksProtected() {
-		return errors.New("hosting accounts require Linux fs.protected_hardlinks=1")
-	}
+func checkHostingHomeParents(site Site) error {
 	for _, dir := range []string{filepath.Dir(siteStorageBase), siteStorageBase, siteHome(site)} {
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() || !updateCredentialRootOwned(info) || info.Mode().Perm()&0022 != 0 {
 			return errors.New("managed website home requires root-owned parent directories without group or world write access")
 		}
+	}
+	return nil
+}
+
+func checkHostingFilesystem(ctx context.Context, site Site) error {
+	if !hostingHardlinksProtected() {
+		return errors.New("hosting accounts require Linux fs.protected_hardlinks=1")
+	}
+	if err := checkHostingHomeParents(site); err != nil {
+		return err
 	}
 	info, err := os.Lstat(site.Root)
 	if err != nil {
@@ -78,8 +85,7 @@ func hostingTerminalPrivateEntries(ctx context.Context, home string, uid int) ([
 			return nil, err
 		}
 		name := entry.Name()
-		if name == "ssl" || name == "etc" || strings.HasPrefix(name, ".litecp-") ||
-			(name != "tmp" && excludedNativeHomeBackupPath(name)) {
+		if !hostingPrivateEntryAllowed(name) {
 			continue
 		}
 		// Keep path components literal in Podman's comma-delimited mount options.

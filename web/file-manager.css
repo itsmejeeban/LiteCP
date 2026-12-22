@@ -478,3 +478,6 @@ body.fm-fullscreen-open { overflow: hidden; }
 }
 .server-file-explorer [data-fm-action="upload-url"],.server-file-explorer [data-fm-action="restore-items"],.server-file-explorer [data-fm-action="purge-items"],.server-file-explorer .fm-drop-hint{display:none!important}
 .server-file-explorer .fm-mode{pointer-events:none;cursor:default}
+.fm-dialog.fm-home-browser {width:min(700px,calc(100vw - 32px));}
+.fm-home-browser [data-home-path] {overflow-wrap:anywhere;}
+.fm-home-browser [data-home-status]:empty {display:none;}

@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.34"
+var version = "8.0.35"
 var buildRevision = ""
 
 //go:embed web/*
@@ -455,6 +455,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/backup-destinations/storage", only(http.MethodPost, a.withAuth(a.backupDestinationStorage)))
 	mux.HandleFunc("/api/backup-destinations/", only(http.MethodDelete, a.withAuth(a.deleteBackupDestination)))
 	mux.HandleFunc("/api/files", a.withAuth(a.files))
+	mux.HandleFunc("/api/files/home", only(http.MethodGet, a.withAuth(a.hostingHomeFiles)))
 	mux.HandleFunc("/api/files/search", only(http.MethodGet, a.withAuth(a.searchFiles)))
 	mux.HandleFunc("/api/files/trash", a.withAuth(a.trash))
 	mux.HandleFunc("/api/migrations", a.withAuth(a.migrations))

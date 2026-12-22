@@ -1,6 +1,8 @@
 # Website FTP accounts
 
-Use the FTP accounts button beside a website to create a login, edit its password, or remove it after confirmation. Each virtual account is confined to that website's public directory and uses its existing runtime UID/GID. No shell or OS login is created. Usernames are globally unique and cannot be renamed; create a separate login if another name is required.
+Use the FTP accounts button beside a website to create a login, edit its password, or remove it after confirmation. Administrator-created logins are confined to the assigned website's home. Logins made through a hosting account are confined to its public document root. Each login uses the site's runtime UID and GID. Usernames are globally unique and cannot be renamed.
+
+The hosting account's **FTP** page shows usernames and connection details for its assigned website. Administrator-managed logins are read-only in this view, and hosting users can manage logins confined to their public document root. LiteCP shows the password once when the login is created.
 
 Run `bash scripts/install-ftp.sh` as root on an existing LiteCP installation. It installs Pure-FTPd and a dedicated `litecp-ftps` service with virtual-user authentication only. It requires explicit FTPS on port 21, encrypted data channels, and passive ports 50000–50049. Allow those TCP ports in the provider firewall as well as the server firewall. Plain FTP and anonymous login are disabled.
 

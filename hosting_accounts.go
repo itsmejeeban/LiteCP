@@ -174,7 +174,7 @@ func hostingRouteAllowed(method, route string) bool {
 	case http.MethodGet:
 		switch route {
 		case "/api/state", "/api/sites/traffic", "/api/sites/sizes", "/api/databases/sizes", "/api/files",
-			"/api/files/search", "/api/files/content", "/api/files/encodings",
+			"/api/files/search", "/api/files/content", "/api/files/encodings", "/api/files/home",
 			"/api/files/download", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/dns", "/api/sites/redis", "/api/sites/php-settings",
 			"/api/website-cron", "/api/website-ftp", "/api/website-backups",
