@@ -1,63 +1,215 @@
 package main
 
 import (
-	"mime"
+	"bytes"
+	"errors"
+	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
+const hostingHomePublicPath = "public_html"
+
+func usesHostingHome(r *http.Request) bool {
+	return hostingAccountFromRequest(r) != nil && !validExternalAPIGrant(r) && r.URL.Query().Get("scope") == "home"
+}
+
+func checkedHostingHome(site Site) (string, error) {
+	if !hostingRuntimeEligible(site) || checkHostingHomeParents(site) != nil {
+		return "", errors.New("website home is unavailable")
+	}
+	return siteHome(site), nil
+}
+
+func cleanHostingHomeRequestPath(value string) (string, error) {
+	if strings.ContainsAny(value, "\\\x00") || strings.HasPrefix(value, "/") {
+		return "", errors.New("invalid website path")
+	}
+	for _, component := range strings.Split(value, "/") {
+		if component == ".." {
+			return "", errors.New("parent path components are unavailable")
+		}
+	}
+	clean, err := cleanSecureRelative(value)
+	if clean == "." {
+		clean = ""
+	}
+	return filepath.ToSlash(clean), err
+}
+
+func listHostingHome(site Site, home, relative string) (FileListing, error) {
+	return listFileDirectory(FileListing{
+		Home: home, PublicPath: hostingHomePublicPath, HostingHome: true,
+		Path: relative, SiteID: site.ID, Domain: site.Domain,
+	}, func(child string) (*os.File, error) {
+		return openHostingHomeEntry(home, child, site.RuntimeUID)
+	})
+}
+
 func (a *App) hostingHomeFiles(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	account := hostingAccountFromRequest(r)
-	if account == nil || validExternalAPIGrant(r) || account.SiteID != r.URL.Query().Get("siteId") {
+	if hostingAccountFromRequest(r) == nil || validExternalAPIGrant(r) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	site := a.store.SiteByID(account.SiteID)
-	if site == nil || !hostingRuntimeEligible(*site) || checkHostingHomeParents(*site) != nil {
-		writeError(w, http.StatusNotFound, "Website home is unavailable.")
+	site := a.hostingFileSite(r, r.URL.Query().Get("siteId"))
+	if site == nil {
+		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
+	a.serveHostingHomeFiles(w, r, *site, r.URL.Query().Get("download") == "1")
+}
 
-	home := siteHome(*site)
-	path, err := cleanSecureRelative(r.URL.Query().Get("path"))
+func (a *App) serveHostingHomeFiles(w http.ResponseWriter, r *http.Request, site Site, download bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	home, err := checkedHostingHome(site)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "Path not found.")
+		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	path = filepath.ToSlash(path)
-	if path == "." {
-		path = ""
+	relative, err := cleanHostingHomeRequestPath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	open := func(path string) (*os.File, error) {
-		return openHostingHomeEntry(home, path, site.RuntimeUID)
-	}
-	if r.URL.Query().Get("download") == "1" {
-		file, err := open(path)
+	if download {
+		file, err := openHostingHomeEntry(home, relative, site.RuntimeUID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "File not found.")
 			return
 		}
 		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			writeError(w, http.StatusNotFound, "File not found.")
-			return
-		}
-		name := filepath.Base(path)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeContent(w, r, name, info.ModTime(), file)
+		// Keep the legacy home-download endpoint attachment-only.
+		serveFileDownload(w, r, file, path.Base(relative), false)
 		return
 	}
-	listing, err := listFileDirectory(FileListing{
-		Home: home, PublicPath: sitePublicPath(*site), Path: path, SiteID: site.ID, Domain: site.Domain,
-	}, open)
+	listing, err := listHostingHome(site, home, relative)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Directory not found.")
 		return
 	}
 	writeJSON(w, http.StatusOK, listing)
+}
+
+func openFileManagerEntry(r *http.Request, site Site, relative string) (*os.File, error) {
+	if !usesHostingHome(r) {
+		return secureOpenManaged(managedSiteRoot(site), relative, os.O_RDONLY, 0)
+	}
+	home, err := checkedHostingHome(site)
+	if err != nil {
+		return nil, err
+	}
+	relative, err = cleanHostingHomeRequestPath(relative)
+	if err != nil {
+		return nil, err
+	}
+	return openHostingHomeEntry(home, relative, site.RuntimeUID)
+}
+
+// Existing archive, move and trash operations keep their public-directory scope.
+func publicHostingFilePaths(w http.ResponseWriter, r *http.Request, site Site, destinationDirectory *string, files ...*string) bool {
+	if !usesHostingHome(r) {
+		return true
+	}
+	home, err := checkedHostingHome(site)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	dir, err := openHostingHomeEntry(home, hostingHomePublicPath, site.RuntimeUID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Public website directory is unavailable.")
+		return false
+	}
+	info, err := dir.Stat()
+	_ = dir.Close()
+	if err != nil || !info.IsDir() {
+		writeError(w, http.StatusBadRequest, "Public website directory is unavailable.")
+		return false
+	}
+	if destinationDirectory != nil {
+		*destinationDirectory, err = publicHostingFilePath(*destinationDirectory, true)
+	}
+	for _, file := range files {
+		if err == nil {
+			*file, err = publicHostingFilePath(*file, false)
+		}
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return true
+}
+
+func publicHostingFilePath(relative string, allowRoot bool) (string, error) {
+	clean, err := cleanHostingHomeRequestPath(relative)
+	if err != nil {
+		return "", err
+	}
+	if clean == hostingHomePublicPath && allowRoot {
+		return "", nil
+	}
+	if public, ok := strings.CutPrefix(clean, hostingHomePublicPath+"/"); ok {
+		return public, nil
+	}
+	return "", errors.New("this action is available inside public_html")
+}
+
+func hostingHomeDestination(directory, name string) (string, error) {
+	if err := validateFileName(name); err != nil {
+		return "", err
+	}
+	directory, err := cleanHostingHomeRequestPath(directory)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(directory, name), nil
+}
+
+func saveHostingHomeUpload(site Site, directory, name string, source io.Reader) (FileEntry, error) {
+	home, err := checkedHostingHome(site)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	relative, err := hostingHomeDestination(directory, name)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	size, err := uploadHostingHomeFile(home, relative, site.RuntimeUID, site.RuntimeGID, source, maxUploadSize)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	return FileEntry{Name: name, Path: relative, Type: "file", Size: size, Mode: "0640", Modified: time.Now().UTC()}, nil
+}
+
+func saveHostingHomeText(site Site, relative, content, encoding string) error {
+	home, err := checkedHostingHome(site)
+	if err != nil {
+		return err
+	}
+	relative, err = cleanHostingHomeRequestPath(relative)
+	if err != nil {
+		return err
+	}
+	converted, err := encodeFileManagerText(content, encoding)
+	if err != nil {
+		return err
+	}
+	return writeHostingHomeFile(home, relative, site.RuntimeUID, bytes.NewReader(converted), maxEditableFileSize)
+}
+
+func makeHostingHomeDirectory(site Site, directory, name string) error {
+	home, err := checkedHostingHome(site)
+	if err != nil {
+		return err
+	}
+	relative, err := hostingHomeDestination(directory, name)
+	if err != nil {
+		return err
+	}
+	return createHostingHomeDirectory(home, relative, site.RuntimeUID, site.RuntimeGID)
 }

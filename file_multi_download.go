@@ -57,7 +57,7 @@ func (a *App) downloadSelectedFiles(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "Invalid or duplicate selection")
 			return
 		}
-		f, e := secureOpenManaged(managedSiteRoot(*site), clean, os.O_RDONLY, 0)
+		f, e := openFileManagerEntry(r, *site, relative)
 		if e != nil {
 			writeError(w, 404, "A selected file is no longer available")
 			return

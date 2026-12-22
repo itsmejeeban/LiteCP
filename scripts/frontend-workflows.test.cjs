@@ -168,7 +168,7 @@ test('Documentation loads its manual through direct panel navigation', async () 
 });
 
 // Run the real app functions without its unrelated login/dashboard bootstrap.
-function editorWorkflow(api) {
+function editorWorkflow(api, role = 'admin') {
   const nodes = new Map();
   const element = selector => {
     if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', disabled: false,
@@ -179,10 +179,12 @@ function editorWorkflow(api) {
   const errors = [];
   const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
   const functions = app.slice(app.indexOf('  async function openEditor('), app.indexOf('  async function createDatabase('));
+  const requestURL = app.slice(app.indexOf('  function fileManagerURL('), app.indexOf('  async function loadFiles()'));
   const editor = vm.runInNewContext(`let editorFilePath='',editorSiteID='',editorRequest=0,editorSaving=false,editorOriginal='',editorEncoding='UTF-8';
+    ${requestURL}
     ${functions}
     ({openEditor,closeEditor,saveEditor,snapshot:()=>({path:editorFilePath,site:editorSiteID,saving:editorSaving})})`, {
-    $$:()=>[], $: element, api, window: {LiteCPDialogs:{confirm:async()=>true}}, encodeURIComponent,
+    $$:()=>[], $: element, api, window: {LiteCPDialogs:{confirm:async()=>true}}, URLSearchParams, currentState:{accessRole:role},
     loadFiles: async () => {}, showToast() {}, handleError: error => errors.push(error.message)
   });
   return { ...editor, element, errors };
@@ -200,13 +202,18 @@ test('file editor discards a response after the website selection changes', asyn
 });
 
 test('file editor saves to its captured website and stays open during the save', async () => {
-  const pending = deferred(), writes = [];
+  const pending = deferred(), writes = [], reads = [];
   const editor = editorWorkflow((url, options) => {
-    if (!options) return Promise.resolve({ content: 'original', encoding: 'UTF-16LE' });
+    if (!options) {
+      reads.push(new URL(url,'https://panel.test'));
+      return Promise.resolve({ content: 'original', encoding: 'UTF-16LE' });
+    }
     writes.push({ url, body: options.body });
     return pending.promise;
-  });
-  await editor.openEditor('config.php');
+  }, 'hosting');
+  await editor.openEditor('private/config.php');
+  assert.equal(reads[0].searchParams.get('scope'), 'home');
+  assert.equal(reads[0].searchParams.get('path'), 'private/config.php');
   editor.element('#fileSiteSelect').value = 'site2';
   editor.element('#editorContent').value = 'edited';
   const event = { preventDefault() {}, currentTarget: {} };
@@ -214,11 +221,12 @@ test('file editor saves to its captured website and stays open during the save',
   editor.closeEditor();
   await editor.saveEditor(event);
   assert.equal(writes.length, 1);
+  assert.equal(writes[0].url, '/api/files/content?scope=home');
   assert.equal(writes[0].body.siteId, 'site1');
-  assert.equal(writes[0].body.path, 'config.php');
+  assert.equal(writes[0].body.path, 'private/config.php');
   assert.equal(writes[0].body.content, 'edited');
   assert.equal(writes[0].body.encoding, 'UTF-16LE');
-  assert.equal(editor.snapshot().path, 'config.php');
+  assert.equal(editor.snapshot().path, 'private/config.php');
   assert.equal(editor.snapshot().saving, true);
   pending.resolve({});
   await saving;

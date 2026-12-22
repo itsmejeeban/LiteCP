@@ -93,6 +93,10 @@ func (s *System) ReadManagedText(site Site, relative, encoding string) (string, 
 		return "", nil, err
 	}
 	defer file.Close()
+	return readFileManagerText(file, encoding)
+}
+
+func readFileManagerText(file *os.File, encoding string) (string, os.FileInfo, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return "", nil, err
@@ -117,16 +121,20 @@ func (s *System) ReadManagedText(site Site, relative, encoding string) (string, 
 	return string(content), info, nil
 }
 func (s *System) WriteManagedText(site Site, relative, content, encoding string) error {
-	encoding, err := normalizeEditorEncoding(encoding)
-	if err != nil {
-		return err
-	}
-	if !utf8.ValidString(content) || strings.ContainsRune(content, 0) || len(content) > maxEditableFileSize {
-		return errors.New("invalid text or editor size limit exceeded")
-	}
-	converted, err := convertEditorText([]byte(content), "UTF-8", encoding)
+	converted, err := encodeFileManagerText(content, encoding)
 	if err != nil {
 		return err
 	}
 	return s.WriteManagedFile(site, relative, string(converted))
+}
+
+func encodeFileManagerText(content, encoding string) ([]byte, error) {
+	encoding, err := normalizeEditorEncoding(encoding)
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.ValidString(content) || strings.ContainsRune(content, 0) || len(content) > maxEditableFileSize {
+		return nil, errors.New("invalid text or editor size limit exceeded")
+	}
+	return convertEditorText([]byte(content), "UTF-8", encoding)
 }

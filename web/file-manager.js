@@ -23,6 +23,17 @@
   }
   const htmlFile=entry=>editableFile(entry)&&/\.html?$/i.test(entry.name);
   const extractableFile=entry=>entry?.type==="file"&&/\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?)$/i.test(entry.name);
+  const webRootActions = new Set(["copy","move","rename","chmod","delete","archive","extract"]);
+  function isWebRootPath(listing, path, includeRoot = false) {
+    return !listing?.hostingHome || Boolean(listing.publicPath && (
+      path.startsWith(listing.publicPath + "/") || (includeRoot && path === listing.publicPath)
+    ));
+  }
+  function allowsFileAction(listing, action, items) {
+    if (!listing?.hostingHome || !webRootActions.has(action)) return true;
+    if (items.some(item => !isWebRootPath(listing,item.path))) return false;
+    return action !== "archive" || isWebRootPath(listing, listing.path, true);
+  }
   function prepareEntries(entries, query, hidden, sort, descending) {
     return entries.filter(x => (hidden || !x.name.startsWith(".")) && x.name.toLowerCase().includes(query.toLowerCase())).sort((a,b) => {
       if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
@@ -30,7 +41,8 @@
       return (order || a.name.localeCompare(b.name)) * (descending ? -1 : 1);
     });
   }
-  function uploadBatches(files) {
+  function uploadBatches(files, streamEach = false) {
+    if (streamEach) return files.map(file => [file]);
     const limit = 8 * 1024 * 1024, batches = [];
     let batch = [], bytes = 0;
     for (const file of files) {
@@ -43,7 +55,7 @@
     if (batch.length) batches.push(batch);
     return batches;
   }
-  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches};
+  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction};
   if (typeof document === "undefined") return;
   const cp = window.LiteCP, $ = s => document.querySelector(s), esc = cp.escapeHTML;
   const page = $('[data-page-view="files"]'), panel = $(".file-manager-panel");
@@ -101,6 +113,11 @@
   let listing = null, selected = new Set(), folders = new Map(), expanded = new Set([""]), loadingFolders = new Set(), folderErrors = new Map(), site = "", view = "list", descending = false, history = [], historyIndex = -1, historyNavigation = false, lastIndex = -1;
   const displayPath = (path = "") => (listing?.home || "/public").replace(/\/$/, "") + (path ? "/" + path : "") || "/";
   const inputPath = value => normalizePath(value, listing?.home || "/public");
+  const webRootDestination = value => {
+    const path = inputPath(value);
+    if (!isWebRootPath(listing,path,true)) throw new Error("Choose a destination inside the web root (" + listing.publicPath + ").");
+    return path;
+  };
   let searchRequest = 0;
   const siteID = () => $("#fileSiteSelect").value;
   const rows = () => prepareEntries(listing?.entries || [], $("#fileSearch").value, $("#showHidden").checked, $("#fileSort").value, descending);
@@ -113,7 +130,6 @@
   fullscreen.setAttribute('aria-label','Toggle File Manager full screen');
   $(".cpfm-header").append(fullscreen);
   $(".file-breadcrumb").insertAdjacentHTML("beforebegin", `<div class="cpfm-navigation">${button("home","Home","home")}${button("up","Up One Level","up")}${button("back","Back","back")}${button("forward","Forward","next")}${button("refresh","Reload","refresh")}${button("select-all","Select All","select")}${button("unselect-all","Unselect All","unselect")}${button("trash","View Trash","trash")}</div><form class="fm-address" id="fmAddressForm"><button type="button" class="fm-home" data-fm-action="home" aria-label="Home">${icon("home")}</button><label><input id="fmAddress" aria-label="Folder path" placeholder="/public" autocomplete="off" spellcheck="false"></label><button class="button button-secondary" type="submit">Go</button></form><button type="button" class="cpfm-collapse" id="cpfmCollapse">Collapse All</button>`);
-  $(".cpfm-navigation").insertAdjacentHTML("beforeend", `<button type="button" class="fm-tool" data-file-manager-home data-hosting-customer-only>${icon("folder")}<span>Website home</span></button>`);
   const filters = $(".file-filters");
   filters.innerHTML = `<label class="fm-search">${icon("search")}<input id="fileSearch" type="search" placeholder="Search this folder…" aria-label="Search this folder"></label><label class="fm-hidden"><input type="checkbox" id="showHidden" ${preferences.hidden ? "checked" : ""}> Hidden files</label><select id="fileSort" aria-label="Sort files"><option value="name">Name</option><option value="type">Type</option><option value="modified">Modified</option><option value="size">Size</option><option value="mode">Permissions</option></select><button type="button" class="fm-order" id="fmOrder" aria-label="Reverse sort order">↑</button><div class="fm-view-switch" role="group" aria-label="File view">${button("list","List view","list")}${button("grid","Grid view","grid")}</div>`;
   const body = document.createElement("div"); body.className = "fm-body";
@@ -134,64 +150,6 @@
   // containers whose transforms/animations can create a different containing block.
   const menu = document.createElement("div"); menu.id = "fmContextMenu"; menu.className = "fm-context hidden"; menu.setAttribute("role","menu"); menu.setAttribute("aria-label","File actions"); document.body.append(menu);
   const dialog = document.createElement("dialog"); dialog.id="fmActionDialog"; dialog.className = "fm-dialog"; page.append(dialog);
-  $("[data-file-manager-home]").addEventListener("click", () => {
-    const state = cp.state();
-    const website = state?.sites?.[0];
-    if (state?.accessRole !== "hosting" || !website) return;
-    const browser = document.createElement("dialog");
-    browser.className = "fm-dialog fm-home-browser";
-    browser.setAttribute("aria-label", "Website home");
-    browser.innerHTML = `<header><h2>Website home</h2><button type="button" data-home-close aria-label="Close">${icon("close")}</button></header>
-      <div class="fm-dialog-body">
-        <div class="feature-actions"><button type="button" class="button button-secondary" data-home-up disabled>Up one level</button></div>
-        <p><code data-home-path></code></p>
-        <p data-home-status role="status"></p>
-        <div class="table-scroll" data-home-entries></div>
-      </div>`;
-    const entries = browser.querySelector("[data-home-entries]");
-    const status = browser.querySelector("[data-home-status]");
-    const up = browser.querySelector("[data-home-up]");
-    const address = browser.querySelector("[data-home-path]");
-    let path = "", request = 0;
-    const url = relative => "/api/files/home?" + new URLSearchParams({siteId:website.id, path:relative});
-    async function browse(relative) {
-      const token = ++request;
-      status.textContent = "Loading files…";
-      try {
-        const result = await cp.api(url(relative));
-        if (!browser.open || token !== request || cp.state()?.sites?.[0]?.id !== website.id) return;
-        path = result.path;
-        address.textContent = path ? result.home + "/" + path : result.home;
-        up.disabled = !path;
-        entries.innerHTML = result.entries.length ? `<table class="data-table"><thead><tr><th>Name</th><th>Size</th><th>Action</th></tr></thead><tbody>${result.entries.map(entry => {
-          const folder = entry.type === "directory";
-          const name = folder
-            ? `<button type="button" class="fm-name" data-home-folder="${esc(entry.path)}">${icon("folder")}<span>${esc(entry.name)}</span></button>`
-            : esc(entry.name);
-          const action = folder ? "" : `<a class="button button-secondary" href="${esc(url(entry.path) + "&download=1")}" download>Download</a>`;
-          return `<tr><td>${name}</td><td>${folder ? "—" : esc(cp.formatBytes(entry.size))}</td><td>${action}</td></tr>`;
-        }).join("")}</tbody></table>` : "<p>This folder is empty.</p>";
-        status.textContent = "";
-      } catch (error) {
-        if (browser.open && token === request) status.textContent = error.message;
-      }
-    }
-    entries.addEventListener("click", event => {
-      const folder = event.target.closest("[data-home-folder]");
-      if (folder) browse(folder.dataset.homeFolder);
-    });
-    up.onclick = () => browse(path.split("/").slice(0, -1).join("/"));
-    const close = () => browser.close();
-    browser.querySelector("[data-home-close]").onclick = close;
-    window.addEventListener("hashchange", close);
-    browser.addEventListener("close", () => {
-      window.removeEventListener("hashchange", close);
-      browser.remove();
-    }, {once:true});
-    page.append(browser);
-    browser.showModal();
-    browse("");
-  });
   // Keep the editor in viewport coordinates, outside the file page's layout.
   document.body.append($("#editorModal"));
   dialog.setAttribute("aria-labelledby","fmDialogTitle");
@@ -209,6 +167,7 @@
       if (["copy","move","archive","delete","purge-items","clear"].includes(a)) el.disabled = !items.length;
       if(a==="download")el.disabled=!items.length||items.some(item=>item.type!=="file")||items.length>250||(siteID()==="server-explorer"&&items.length>1);
       if (["rename","chmod","edit","html-edit","view","extract"].includes(a)) el.disabled = !one || (["view","download"].includes(a) && current?.type !== "file") || (a==="edit"&&!editableFile(current)) || (a==="html-edit"&&!htmlFile(current)) || (a === "extract" && !extractableFile(current));
+      if (listing?.hostingHome && !allowsFileAction(listing,a,items)) el.disabled = true;
     });
     if(listing?.trash)page.querySelectorAll('[data-fm-action]').forEach(el=>{if(!['home','up','back','forward','refresh','settings','select-all','unselect-all','list','grid','trash','clear','restore-items','purge-items'].includes(el.dataset.fmAction))el.disabled=true;});
     $("#fmInspector").innerHTML = one ? `<div class="fm-detail-icon ${current.type === "directory" ? "is-folder" : ""}">${icon(current.type === "directory" ? "folder" : kind(current)==="Archive" ? "archive" : "file")}</div><h3>${esc(current.name)}</h3><span class="fm-kind">${esc(kind(current))}</span><dl><dt>Location</dt><dd>${esc(displayPath(current.path))}</dd><dt>Size</dt><dd>${current.type === "directory" ? "Folder" : cp.formatBytes(current.size)}</dd><dt>Permissions</dt><dd><code>${esc(current.mode)}</code></dd><dt>Modified</dt><dd>${esc(cp.formatDateTime(current.modified))}</dd></dl><p>${siteID()==="server-explorer" ? "Read-only server explorer. Files cannot be changed here." : "Changes apply immediately to this website."}</p>` : `<div class="fm-detail-icon">${icon(items.length ? "copy" : "info")}</div><h3>${items.length ? `${items.length} items selected` : "File details"}</h3><p>${items.length ? siteID()==="server-explorer" ? "Read only. Select one file to view or download." : "Use the toolbar to copy, move, compress or move the selection to Trash." : "Select a file or folder to view its details and available actions."}</p>`;
@@ -244,6 +203,7 @@
     else localStorage.setItem(`litecpFileManagerLastPath:${value.siteId}:${value.home || "legacy"}`,value.path || "");
     const visible=rows(), count=(value.entries || []).length;
     $("#fmAddress").value=displayPath(value.path);
+    $("#fmAddress").title=displayPath(value.path);
     const parts=(value.path || "").split("/").filter(Boolean);
     $("#fileBreadcrumb").innerHTML=`<button data-file-path="">${icon("folder")}${esc(displayPath())}</button>`+parts.map((part,i)=>`<span>/</span><button data-file-path="${esc(parts.slice(0,i+1).join("/"))}">${esc(part)}</button>`).join("");
     page.querySelector('[data-fm-action="up"]').disabled=!value.path;
@@ -262,9 +222,19 @@
     if (!visible.length) $("#fileTable").innerHTML=`<div class="fm-empty">${icon($("#fileSearch").value ? "search" : "folder")}<h3>${count ? "No matching items" : "This folder is empty"}</h3><p>${count ? "Try another search or show hidden files." : "Upload files or create a new folder to get started."}</p></div>`;
     else if (view==="grid") $("#fileTable").innerHTML=`<div class="fm-cards">${visible.map(x=>`<article class="fm-card" data-fm-row="${esc(x.path)}" tabindex="0"><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}">${name(x)}<small>${x.type==="directory" ? "Folder" : cp.formatBytes(x.size)}</small><button class="fm-more" type="button" data-fm-menu="${esc(x.path)}" aria-label="Actions for ${esc(x.name)}">${icon("more")}</button></article>`).join("")}</div>`;
     else $("#fileTable").innerHTML=`<table class="fm-table"><thead><tr><th><input id="fmSelectAll" type="checkbox" aria-label="Select all visible items"></th>${[["name","Name"],["size","Size"],["modified","Last Modified"],["type","Type"],["mode","Permissions"]].map(([key,label])=>`<th aria-sort="${$("#fileSort").value===key ? (descending ? "descending" : "ascending") : "none"}"><button type="button" class="fm-sort-heading" data-fm-sort="${key}">${label}${$("#fileSort").value===key ? (descending ? " ▾" : " ▴") : ""}</button></th>`).join("")}</tr></thead><tbody>${visible.map(x=>`<tr data-fm-row="${esc(x.path)}" tabindex="0"><td><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}"></td><td>${name(x)}</td><td>${cp.formatBytes(x.size)}</td><td>${esc(cp.formatDateTime(x.modified))}</td><td>${esc(kind(x))}</td><td><button type="button" class="fm-mode" data-fm-permissions="${esc(x.path)}" ${serverMode ? 'disabled title="Permissions (read only)"' : 'title="Change permissions"'}>${esc(x.mode)}</button></td></tr>`).join("")}</tbody></table>`;
-    $("#fmStatus").textContent=`${visible.length} of ${count} items · ${(value.entries || []).filter(x=>x.type==="directory").length} folders · ${cp.formatBytes((value.entries || []).reduce((n,x)=>n+(x.type==="file" ? x.size : 0),0))} in files`;
+    const privateLocation = !value.trash && !isWebRootPath(value,value.path,true);
+    $("#fmStatus").textContent=`${visible.length} of ${count} items · ${(value.entries || []).filter(x=>x.type==="directory").length} folders · ${cp.formatBytes((value.entries || []).reduce((n,x)=>n+(x.type==="file" ? x.size : 0),0))} in files` +
+      (privateLocation ? " · Upload, create, edit and download files here. Other file operations are available in the web root." : "");
     $("#fmOrder").textContent=descending ? "↓" : "↑";
-    page.querySelectorAll('[data-fm-row]').forEach(row=>row.draggable=!listing?.trash&&siteID()!=="server-explorer");
+    page.querySelectorAll('[data-fm-row]').forEach(row=>row.draggable=!listing?.trash&&siteID()!=="server-explorer"&&isWebRootPath(value,row.dataset.fmRow));
+    if (value.hostingHome) {
+      page.querySelectorAll("[data-fm-permissions]").forEach(control => {
+        if (!isWebRootPath(value,control.dataset.fmPermissions)) {
+          control.disabled = true;
+          control.title = "Permissions (read only)";
+        }
+      });
+    }
     syncSelection(); renderTree();
     if (!folders.has("") && !loadingFolders.has("")) loadFolder("");
   }
@@ -280,7 +250,7 @@
   async function loadFolder(path) {
     if(siteID()!=="server-explorer" && /^\.trash(?:\/|$)/.test(path)){folders.set(path,[]);renderTree();return;}
     const expected=site; loadingFolders.add(path); folderErrors.delete(path);
-    try { const value=await cp.api(`/api/files?siteId=${encodeURIComponent(expected)}&path=${encodeURIComponent(path)}`); if (site!==expected) return; folders.set(path,value.entries.filter(x=>x.type==="directory")); }
+    try { const value=await cp.api(cp.fileManagerURL("/api/files",{siteId:expected,path})); if (site!==expected) return; folders.set(path,value.entries.filter(x=>x.type==="directory")); }
     catch(error) { if (site===expected) folderErrors.set(path,"Unable to load. Collapse and expand to retry."); }
     finally { if (site===expected) { loadingFolders.delete(path); renderTree(); } }
   }
@@ -353,14 +323,14 @@
     const root=scope==="current" ? cp.path() : scope==="root" ? (listing?.publicPath || "") : "";
     const expectedSite=siteID(), expectedPath=cp.path(), request=++searchRequest;
     const params=new URLSearchParams({siteId:expectedSite,root,query,hidden:$("#showHidden").checked ? "1" : "0"});
-    const result=await cp.api(`/api/files/search?${params}`);
+    const result=await cp.api(cp.fileManagerURL("/api/files/search",params));
     if(request!==searchRequest || siteID()!==expectedSite || cp.path()!==expectedPath) return;
     showSearchResults(result,query);
   }
   async function editFile(item,html=false) {
     const open=async form=>{await cp.openEditor(item.path,{encoding:form?.get("encoding")||"UTF-8",visual:html});};
     if(preferences.skipEncoding) { open().catch(cp.handleError); return; }
-    const expectedSite=siteID(), expectedPath=cp.path(), catalog=await cp.api("/api/files/encodings");
+    const expectedSite=siteID(), expectedPath=cp.path(), catalog=await cp.api(cp.fileManagerURL("/api/files/encodings"));
     if(siteID()!==expectedSite||cp.path()!==expectedPath)return;
     const encodings=catalog.encodings||["UTF-8"];
     openDialog({title:html ? "HTML Editor" : "Edit",description:"",fields:`<div class="fm-path-list"><strong>You will be editing:</strong><div>${esc(displayPath(item.path))}</div></div><label class="fm-field"><span>Character encoding:</span><select name="encoding">${encodings.map(value=>`<option>${value}</option>`).join("")}</select><small>Text files up to 64 MiB. Saving preserves the selected encoding.</small></label>`,submit:"Edit",perform:open});
@@ -426,7 +396,7 @@
       const restore=name==='restore-items';
       openDialog({title:restore?'Restore from Trash':'Permanently delete items?',description:restore?`Restore ${items.length} item(s) to their original locations. Existing files are never overwritten.`:`Permanently delete ${items.length} selected item(s)? This cannot be undone.`,fields:restore?'':field('Type DELETE to confirm','confirmation'),submit:restore?'Restore':'Delete permanently',danger:!restore,perform:async form=>{
         if(!restore&&form.get('confirmation')!=='DELETE')throw new Error('Type DELETE exactly to confirm.');
-        try{for(const entry of items)await cp.api('/api/files/trash',{method:restore?'POST':'DELETE',body:{siteId:activeSite,id:entry.trashId,destination:''}});}finally{if(siteID()===activeSite)await refresh();}
+        try{for(const entry of items)await cp.api(cp.fileManagerURL("/api/files/trash"),{method:restore?'POST':'DELETE',body:{siteId:activeSite,id:entry.trashId,destination:''}});}finally{if(siteID()===activeSite)await refresh();}
       }});return;
     }
     if(listing?.trash&&!['home','up','back','forward','refresh','settings','select-all','unselect-all','clear','list','grid','trash'].includes(name))return;
@@ -434,7 +404,8 @@
     if (!activeSite) { cp.showToast("Choose a website","Add or select a website before managing files.","error"); return; }
     if (["copy","move","archive","delete"].includes(name) && !items.length) return;
     if (["rename","chmod","edit","html-edit","view","extract"].includes(name) && items.length!==1) return;
-    const api = (url,method,body) => cp.api(url,{method,body:{siteId:activeSite,...body}});
+    if (listing?.hostingHome && !allowsFileAction(listing,name,items)) return;
+    const api = (url,method,body) => cp.api(cp.fileManagerURL(url),{method,body:{siteId:activeSite,...body}});
     if (name==="refresh") { folders.clear(); folderErrors.clear(); await refresh(); return; }
     if (name==="clear") { selected.clear(); syncSelection(); return; }
     if (name==="list" || name==="grid") { view=name; if (listing) render(listing); return; }
@@ -444,15 +415,15 @@
     if (name==="up") { await cp.goToFilePath(currentPath.split("/").slice(0,-1).join("/")); return; }
     if (name==="back" || name==="forward") { const next=historyIndex+(name==="back" ? -1 : 1); if (next<0 || next>=history.length) return; historyIndex=next; historyNavigation=true; await cp.goToFilePath(history[next]); return; }
     if (name==="edit" || name==="html-edit") { if (item.type==="file") await editFile(item,name==="html-edit"); return; }
-    if (name==="view") { if (!cp.demo && item.type==="file") window.open(`/api/files/download?preview=1&siteId=${encodeURIComponent(activeSite)}&path=${encodeURIComponent(item.path)}`,"_blank","noopener"); return; }
+    if (name==="view") { if (!cp.demo && item.type==="file") window.open(cp.fileManagerURL("/api/files/download",{preview:"1",siteId:activeSite,path:item.path}),"_blank","noopener"); return; }
     if (name==="download") {
       if(cp.demo)throw new Error('Downloads require the installed server.');
       if(!items.length||items.some(entry=>entry.type!=="file"))throw new Error('Select files to download. Use Compress for folders.');
-      if(items.length===1){window.location.assign(`/api/files/download?siteId=${encodeURIComponent(activeSite)}&path=${encodeURIComponent(item.path)}`);return;}
+      if(items.length===1){window.location.assign(cp.fileManagerURL("/api/files/download",{siteId:activeSite,path:item.path}));return;}
       if(items.length>250)throw new Error('Select at most 250 files per ZIP download.');
       const params=new URLSearchParams({siteId:activeSite});
       for(const entry of items)params.append('paths',entry.path);
-      const url='/api/files/download-selected?'+params.toString();
+      const url=cp.fileManagerURL("/api/files/download-selected",params);
       if(url.length>8000)throw new Error('Selected paths are too long for one download. Select fewer files or use Compress.');
       window.location.assign(url);return;
     }
@@ -466,7 +437,7 @@
         let completed=false;
         try{
           output.textContent='Connecting to download server…';progress.removeAttribute('value');
-          const response=await fetch('/api/files/upload-url',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({siteId:activeSite,path:currentPath,url:String(data.get('url')),name:String(data.get('filename')||'')})});
+          const response=await fetch(cp.fileManagerURL("/api/files/upload-url"),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({siteId:activeSite,path:currentPath,url:String(data.get('url')),name:String(data.get('filename')||'')})});
           if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.error||`Download failed (${response.status})`);}
           const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
           const update=line=>{if(!line.trim())return;const state=JSON.parse(line);if(state.status==='error')throw new Error(state.error);if(state.status==='complete')completed=true;if(state.total>0){progress.value=Math.min(100,state.bytes/state.total*100);}else progress.removeAttribute('value');output.textContent=state.status==='complete'?'Download complete.':`Downloaded ${cp.formatBytes(state.bytes)}${state.total>0?' of '+cp.formatBytes(state.total):''}`;};
@@ -499,7 +470,7 @@
       openDialog({title:isFolder ? "New Folder" : "New File",description:"",fields:field(isFolder ? "New Folder Name:" : "New File Name:","name","",isFolder ? "" : "(ex: file.txt, file.html, file.php)")+pathField(isFolder ? "New Folder will be created in:" : "New file will be created in:","destination",displayPath(currentPath)),submit:isFolder ? "Create New Folder" : "Create New File",perform:async form=>{const result=await api(isFolder ? "/api/files/directory" : "/api/files/create","POST",{path:inputPath(form.get("destination")),name:filename(form.get("name"))}); await refresh(); cp.showToast(isFolder ? "Folder created" : "File created",result.path || String(form.get("name")));}}); return;
     }
     if (name==="rename") { openDialog({title:"Rename",description:"",fields:pathList("Old file name:",[item])+field("New file name:","name",item.name),submit:"Rename File",perform:async form=>{await api("/api/files/rename","POST",{path:item.path,destination:join(item.path.split("/").slice(0,-1).join("/"),filename(form.get("name")))}); await refresh();}}); return; }
-    if (name==="copy" || name==="move") { openDialog({title:name==="copy" ? "Copy" : "Move",description:"Choose an existing destination folder. Filenames are kept; use Rename afterward to change them. Create the destination folder first if needed.",fields:pathList(name==="copy" ? "File path:" : "Current Path:",items)+pathField(`Destination folder to ${name} ${items.length===1 ? "this item" : "these items"} into:`,"destination",displayPath(currentPath)),submit:name==="copy" ? "Copy Files" : "Move Files",perform:async form=>{await api("/api/files/transfer","POST",{paths:items.map(x=>x.path),destination:inputPath(form.get("destination")),operation:name}); folders.clear(); await refresh();}}); return; }
+    if (name==="copy" || name==="move") { openDialog({title:name==="copy" ? "Copy" : "Move",description:"Choose an existing destination folder. Filenames are kept; use Rename afterward to change them. Create the destination folder first if needed.",fields:pathList(name==="copy" ? "File path:" : "Current Path:",items)+pathField(`Destination folder to ${name} ${items.length===1 ? "this item" : "these items"} into:`,"destination",displayPath(currentPath)),submit:name==="copy" ? "Copy Files" : "Move Files",perform:async form=>{await api("/api/files/transfer","POST",{paths:items.map(x=>x.path),destination:webRootDestination(form.get("destination")),operation:name}); folders.clear(); await refresh();}}); return; }
     if (name==="chmod") {
       openDialog({title:"Change Permissions",description:"",fields:pathList("File(s):",[item])+`<input type="hidden" name="mode" value="${esc(item.mode)}"><div class="fm-permission-grid"><strong>Mode</strong><strong>User</strong><strong>Group</strong><strong>World</strong>${[["Read",4],["Write",2],["Execute",1]].map(([label,bit])=>`<strong>${label}</strong>${["User","Group","World"].map((owner,index)=>`<input type="checkbox" data-mode-bit="${bit << ((2-index)*3)}" aria-label="${owner} ${label.toLowerCase()}">`).join("")}`).join("")}<strong>Permission</strong>${[0,1,2].map(index=>`<input type="text" inputmode="numeric" maxlength="1" pattern="[0-7]" data-mode-digit="${index}" aria-label="${["User","Group","World"][index]} permission">`).join("")}</div>`,submit:"Change Permissions",perform:async form=>{const digits=[...dialog.querySelectorAll("[data-mode-digit]")].map(input=>input.value).join("");const mode="0"+digits;if (!/^0?[0-7]{3}$/.test(mode) || (parseInt(mode,8)&2)) throw new Error("Use three octal digits without write permission for World.");await api("/api/files/permissions","PUT",{path:item.path,mode});await refresh();}});
       const modeInput=dialog.querySelector('[name="mode"]'), boxes=[...dialog.querySelectorAll("[data-mode-bit]")];
@@ -507,8 +478,8 @@
       dialog.querySelectorAll("[data-mode-digit]").forEach(input=>input.oninput=()=>{const digits=[...dialog.querySelectorAll("[data-mode-digit]")].map(input=>input.value).join("");if(/^[0-7]{3}$/.test(digits)){modeInput.value="0"+digits;boxes.forEach(box=>box.checked=Boolean(parseInt(modeInput.value,8)&Number(box.dataset.modeBit)));}});
       boxes.forEach(box=>box.onchange=()=>{modeInput.value="0"+boxes.reduce((mode,b)=>mode+(b.checked ? Number(b.dataset.modeBit) : 0),0).toString(8).padStart(3,"0");update();}); return;
     }
-    if (name==="archive") { const work=archiveProgress(),extensions={zip:".zip",tar:".tar","tar.gz":".tar.gz","tar.bz2":".tar.bz2"};openDialog({title:"Compress",description:"",fields:`<div class="fm-path-list"><strong>Compression Type:</strong>${[["zip","Zip Archive"],["tar","Tar Archive"],["tar.gz","GZiped Tar Archive"],["tar.bz2","Bzip2ed Tar Archive"]].map(([value,label])=>`<label><input type="radio" name="compression" value="${value}" ${value==="zip" ? "checked" : ""}> ${label}</label>`).join("")}</div>`+pathList("Files to compress:",items)+field("Archive name:","name","archive.zip")+work.fields,onCancel:()=>work.cancel(),submit:"Compress Files",perform:async form=>{let target=filename(form.get("name")),suffix=extensions[form.get("compression")];if(!suffix)throw new Error("Choose an archive format.");target=target.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+suffix;await work.run("/api/files/archive",{siteId:activeSite,paths:items.map(x=>x.path),destination:join(currentPath,target)});await refresh();}});dialog.querySelectorAll('[name="compression"]').forEach(input=>input.onchange=()=>{const name=dialog.querySelector('[name="name"]');name.value=name.value.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+extensions[input.value];});return; }
-    if (name==="extract") { const work=archiveProgress();openDialog({title:"Extract",description:"Existing files are replaced only after your confirmation.",fields:pathList("File to extract:",[item])+pathField("Enter the path you wish to extract the files to:","destination",displayPath(currentPath))+work.fields,onCancel:()=>work.cancel(),submit:"Extract Files",perform:async form=>{const destination=inputPath(form.get("destination"));try{await work.run("/api/files/extract",{siteId:activeSite,path:item.path,destination,overwriteConfirmed:form.get("confirmReplacement")===destination});}catch(error){if(error.message.startsWith("Replacement confirmation required.")){const body=dialog.querySelector(".fm-dialog-body");body.querySelector("[data-extract-confirm]")?.remove();const label=document.createElement("label");label.dataset.extractConfirm="";label.className="fm-field";const checkbox=document.createElement("input");checkbox.type="checkbox";checkbox.name="confirmReplacement";checkbox.value=destination;label.append(checkbox,document.createTextNode(" I confirm replacement of the existing files listed below. Click Extract Files again to continue."));body.insertBefore(label,body.querySelector(".fm-error"));}throw error;}folders.clear();await refresh();}}); return; }
+    if (name==="archive") { const work=archiveProgress(),extensions={zip:".zip",tar:".tar","tar.gz":".tar.gz","tar.bz2":".tar.bz2"};openDialog({title:"Compress",description:"",fields:`<div class="fm-path-list"><strong>Compression Type:</strong>${[["zip","Zip Archive"],["tar","Tar Archive"],["tar.gz","GZiped Tar Archive"],["tar.bz2","Bzip2ed Tar Archive"]].map(([value,label])=>`<label><input type="radio" name="compression" value="${value}" ${value==="zip" ? "checked" : ""}> ${label}</label>`).join("")}</div>`+pathList("Files to compress:",items)+field("Archive name:","name","archive.zip")+work.fields,onCancel:()=>work.cancel(),submit:"Compress Files",perform:async form=>{let target=filename(form.get("name")),suffix=extensions[form.get("compression")];if(!suffix)throw new Error("Choose an archive format.");target=target.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+suffix;await work.run(cp.fileManagerURL("/api/files/archive"),{siteId:activeSite,paths:items.map(x=>x.path),destination:join(currentPath,target)});await refresh();}});dialog.querySelectorAll('[name="compression"]').forEach(input=>input.onchange=()=>{const name=dialog.querySelector('[name="name"]');name.value=name.value.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+extensions[input.value];});return; }
+    if (name==="extract") { const work=archiveProgress();openDialog({title:"Extract",description:"Existing files are replaced only after your confirmation.",fields:pathList("File to extract:",[item])+pathField("Enter the path you wish to extract the files to:","destination",displayPath(currentPath))+work.fields,onCancel:()=>work.cancel(),submit:"Extract Files",perform:async form=>{const destination=webRootDestination(form.get("destination"));try{await work.run(cp.fileManagerURL("/api/files/extract"),{siteId:activeSite,path:item.path,destination,overwriteConfirmed:form.get("confirmReplacement")===destination});}catch(error){if(error.message.startsWith("Replacement confirmation required.")){const body=dialog.querySelector(".fm-dialog-body");body.querySelector("[data-extract-confirm]")?.remove();const label=document.createElement("label");label.dataset.extractConfirm="";label.className="fm-field";const checkbox=document.createElement("input");checkbox.type="checkbox";checkbox.name="confirmReplacement";checkbox.value=destination;label.append(checkbox,document.createTextNode(" I confirm replacement of the existing files listed below. Click Extract Files again to continue."));body.insertBefore(label,body.querySelector(".fm-error"));}throw error;}folders.clear();await refresh();}}); return; }
     if (name==="delete") { openDialog({title:"Trash",description:"Are you sure you want to move the following files to the trash?",fields:pathList("",items),submit:"Confirm",danger:true,perform:async()=>{try {for(const entry of items)await api("/api/files","DELETE",{path:entry.path});} finally {folders.clear();await refresh();}}}); return; }
     if (name==="empty-trash") openDialog({title:"Permanently empty Trash?",description:"Every item in this website’s Trash will be permanently removed. This cannot be undone.",fields:field("Type EMPTY to confirm","confirmation"),submit:"Delete permanently",danger:true,perform:async form=>{if(form.get("confirmation")!=="EMPTY")throw new Error("Type EMPTY exactly to confirm.");await api("/api/files/trash","DELETE",{id:""});await showTrash();}});
   }
@@ -523,6 +494,8 @@
     if(new Set(files.map(file=>file.name)).size!==files.length){cp.showToast("Duplicate filenames","Choose files with unique names.","error");return;}
     const current=cp.path(), activeSite=siteID();
     if (!activeSite) return;
+    const uploadURL = cp.fileManagerURL("/api/files/upload");
+    const singleFileRequests = listing?.hostingHome === true;
     if(dialog.open)return;
     let activeXHR=null,cancelled=false,running=false,uploadProgress,uploadStatus;
     const cancelUpload=()=>{
@@ -540,14 +513,14 @@
       const totalBytes=files.reduce((sum,file)=>sum+file.size,0);
       try {
         if(cp.demo)throw new Error("Uploads are unavailable in demo mode.");
-        for(const batch of uploadBatches(files)){
+        for(const batch of uploadBatches(files,singleFileRequests)){
           if(cancelled)throw new Error("Upload cancelled. Completed files were retained.");
           const batchBytes=batch.reduce((sum,file)=>sum+file.size,0);
           const label=batch.length===1?batch[0].name:`${batch.length} files`;
           uploadStatus.textContent=`Sending ${label}…`;
           await new Promise((resolve,reject)=>{
             const xhr=new XMLHttpRequest();activeXHR=xhr;
-            xhr.open("POST","/api/files/upload");
+            xhr.open("POST",uploadURL);
             xhr.responseType="json";
             xhr.onabort=()=>reject(new Error("Upload cancelled. Refresh to check which files were saved."));
             xhr.onerror=()=>reject(new Error(`Connection interrupted. ${filesDone} file(s) confirmed. Refresh before retrying.`));
@@ -608,7 +581,7 @@
     const sort=event.target.closest("[data-fm-sort]");if(sort){const key=sort.dataset.fmSort;descending=$("#fileSort").value===key ? !descending : false;$("#fileSort").value=key;if(listing)render(listing);return;}
     const row=event.target.closest("[data-fm-row]");if(row){choose(row.dataset.fmRow,event);return;}
     const restore=event.target.closest("[data-fm-restore]"), purge=event.target.closest("[data-fm-purge]");
-    if(restore || purge){const activeSite=siteID();openDialog({title:restore ? "Restore from Trash" : "Permanently delete item?",description:restore ? "Restore to its original location, or enter a new path. The parent folder must exist; existing files are not overwritten." : "This item will be permanently removed and cannot be recovered.",fields:restore ? field("Restore path (optional)","destination") : field("Type DELETE to confirm","confirmation"),submit:restore ? "Restore item" : "Delete permanently",danger:!restore,perform:async form=>{if(purge && form.get("confirmation")!=="DELETE")throw new Error("Type DELETE exactly to confirm.");await cp.api("/api/files/trash",{method:restore ? "POST" : "DELETE",body:{siteId:activeSite,id:(restore || purge).dataset[restore ? "fmRestore" : "fmPurge"],destination:restore ? inputPath(form.get("destination")) : ""}});await showTrash();await refresh();}});}
+    if(restore || purge){const activeSite=siteID();openDialog({title:restore ? "Restore from Trash" : "Permanently delete item?",description:restore ? "Restore to its original location, or enter a new path. The parent folder must exist; existing files are not overwritten." : "This item will be permanently removed and cannot be recovered.",fields:restore ? field("Restore path (optional)","destination") : field("Type DELETE to confirm","confirmation"),submit:restore ? "Restore item" : "Delete permanently",danger:!restore,perform:async form=>{if(purge && form.get("confirmation")!=="DELETE")throw new Error("Type DELETE exactly to confirm.");const destination=restore && form.get("destination") ? webRootDestination(form.get("destination")) : "";await cp.api(cp.fileManagerURL("/api/files/trash"),{method:restore ? "POST" : "DELETE",body:{siteId:activeSite,id:(restore || purge).dataset[restore ? "fmRestore" : "fmPurge"],destination}});await showTrash();await refresh();}});}
   },true);
   menu.addEventListener("click",event=>{const b=event.target.closest("[data-fm-action]");if(b)run(b.dataset.fmAction);});
   menu.addEventListener("keydown",event=>{if(event.key==="Escape"){closeMenu();$(".fm-content").focus();}else if(event.key==="ArrowDown" || event.key==="ArrowUp"){event.preventDefault();const buttons=[...menu.querySelectorAll("button:not(:disabled)")],index=buttons.indexOf(document.activeElement);buttons[(index+(event.key==="ArrowDown" ? 1 : buttons.length-1))%buttons.length]?.focus();}});
@@ -633,13 +606,15 @@
     return entry?.type==='directory'?{path:entry.path,node:row}:null;
   }
   function validMoveTarget(paths,destination){
-    return paths.length>0&&paths.every(path=>destination!==path&&!destination.startsWith(path+'/')&&destination!==path.split('/').slice(0,-1).join(''));
+    return isWebRootPath(listing,destination,true)&&paths.length>0&&paths.every(path=>isWebRootPath(listing,path)&&destination!==path&&!destination.startsWith(path+'/')&&destination!==path.split('/').slice(0,-1).join(''));
   }
   function clearDropHighlight(){page.querySelectorAll('.fm-drop-target').forEach(node=>node.classList.remove('fm-drop-target'));}
   page.addEventListener('dragstart',event=>{
     const row=event.target.closest('[data-fm-row]');if(!row||listing?.trash||siteID()==='server-explorer'||movePending)return;
     if(!selected.has(row.dataset.fmRow))selectOne(row.dataset.fmRow);
-    internalDrag={site:siteID(),source:cp.path(),paths:picked().map(item=>item.path)};
+    const items=picked();
+    if(!allowsFileAction(listing,"move",items)){event.preventDefault();return;}
+    internalDrag={site:siteID(),source:cp.path(),paths:items.map(item=>item.path)};
     event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('application/x-litecp-files',JSON.stringify(internalDrag));
   });
   page.addEventListener('dragend',()=>{internalDrag=null;clearDropHighlight();});
@@ -656,7 +631,7 @@
     try{
       if(!await window.LiteCPDialogs.confirm(`Move ${drag.paths.length} selected item(s) into ${displayPath(target.path)}?`))return;
       if(siteID()!==drag.site||cp.path()!==drag.source)throw new Error('Website or folder changed. Drag the items again.');
-      await cp.api('/api/files/transfer',{method:'POST',body:{siteId:drag.site,paths:drag.paths,destination:target.path,operation:'move'}});
+      await cp.api(cp.fileManagerURL("/api/files/transfer"),{method:'POST',body:{siteId:drag.site,paths:drag.paths,destination:target.path,operation:'move'}});
       selected.clear();folders.clear();folderErrors.clear();await refresh();cp.showToast('Items moved',`Moved ${drag.paths.length} item(s) into ${displayPath(target.path)}.`);
     }catch(error){cp.handleError(error);}finally{movePending=false;}
   },true);

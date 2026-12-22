@@ -250,6 +250,18 @@ class SnapshotTests(unittest.TestCase):
   path=s.BASE/'test.zip'
   with self.assertRaises(ValueError):s.create(path)
   self.assertFalse(path.exists())
+ def test_snapshot_omits_in_progress_hosting_uploads(self):
+  site = pathlib.Path(s.ROOTS['websites'], 'example.com')
+  staging = site/'.litecp-write-abcdef1234567890'
+  staging.mkdir(parents=True)
+  (staging/'upload-part').write_text('unfinished')
+  (site/'private.env').write_text('include this')
+  path = s.BASE/'no-upload-staging.zip'
+  s.create(path)
+  with zipfile.ZipFile(path) as archive:
+   self.assertIn('data/websites/example.com/private.env', archive.namelist())
+   self.assertFalse(any(staging.name in name for name in archive.namelist()))
+  self.assertTrue((staging/'upload-part').exists())
  def test_snapshot_omits_installer_recovery_and_preserves_local_symlinks(self):
   backups = self.root/'backups'
   s.ROOTS['backups'] = str(backups)

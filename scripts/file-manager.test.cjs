@@ -1,6 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizePath, kind, prepareEntries,editableFile,htmlFile,extractableFile } = require('../web/file-manager.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { normalizePath, kind, prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction } = require('../web/file-manager.js');
+
+function fileManagerURLFor(role) {
+  const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
+  const code = app.slice(app.indexOf('  function fileManagerURL('),app.indexOf('  async function loadFiles()'));
+  return vm.runInNewContext(code+';fileManagerURL',{URLSearchParams,currentState:{accessRole:role}});
+}
 
 test('address and destination paths stay relative to the website root', () => {
   assert.equal(normalizePath('/public/wp-content/uploads/'), 'wp-content/uploads');
@@ -49,9 +58,44 @@ test('right-click edit targets text files while media stays view-only',()=>{
 test('home-based paths reject other accounts and retain public_html', () => {
   const home='/home/litecp/example.test';
   assert.equal(normalizePath(home+'/public_html/index.php',home),'public_html/index.php');
+  assert.equal(normalizePath(home+'/private/settings.php',home),'private/settings.php');
   assert.equal(normalizePath(home,home),'');
   assert.equal(normalizePath('public_html',home),'public_html');
   for(const value of ['/etc/passwd','/home/litecp/other.test',home+'2/public_html',home+'/../other.test'])assert.throws(()=>normalizePath(value,home));
+});
+
+test('hosting file operations use home scope while administrator requests keep their paths', () => {
+  const homeURL = fileManagerURLFor('hosting'), adminURL = fileManagerURLFor('admin');
+  assert.equal(homeURL('/api/files/upload'),'/api/files/upload?scope=home');
+  assert.equal(adminURL('/api/files/upload'),'/api/files/upload');
+  const request = new URL(homeURL('/api/files/content',{siteId:'my site',path:'private/config & env.php'}),'https://panel.test');
+  assert.equal(request.searchParams.get('siteId'),'my site');
+  assert.equal(request.searchParams.get('path'),'private/config & env.php');
+  assert.equal(request.searchParams.get('scope'),'home');
+});
+
+test('private file actions support upload, editing and download with public-only mutations disabled', () => {
+  const home = {hostingHome:true,publicPath:'public_html',path:''};
+  const privateFile = {path:'settings.php'};
+  const publicFile = {path:'public_html/index.php'};
+  assert.equal(isWebRootPath(home,'public_html',true),true);
+  assert.equal(isWebRootPath(home,'public_html'),false);
+  assert.equal(isWebRootPath(home,'public_html_extra/main.php'),false);
+  for (const action of ['upload','new-folder','new-file','edit','download']) {
+    assert.equal(allowsFileAction(home,action,[privateFile]),true,action);
+  }
+  for (const action of ['move','copy','rename','chmod','delete','archive','extract']) {
+    const publicFolder = {...home,path:'public_html'};
+    assert.equal(allowsFileAction(publicFolder,action,[privateFile,publicFile]),false,action);
+    assert.equal(allowsFileAction(publicFolder,action,[publicFile]),true,action);
+    assert.equal(allowsFileAction({},action,[privateFile]),true,action);
+  }
+});
+
+test('a scoped hosting upload streams one request per file', () => {
+  const files = [{name:'one.txt',size:10},{name:'two.txt',size:20}];
+  assert.deepEqual(uploadBatches(files,true),[[files[0]],[files[1]]]);
+  assert.deepEqual(uploadBatches(files),[files]);
 });
 
 test('permission sorting compares octal modes in both directions', () => {
@@ -67,12 +111,13 @@ test('combined download navigates directly with encoded selection and bounds URL
   const end=source.indexOf('    if(name==="upload-url")',start);
   const code=source.slice(start,end).replace(/\n    }\s*$/, '');
   let assigned;
-  const sandbox={URLSearchParams,activeSite:'site id',items:[{path:'folder/a & ü.txt'},{path:'folder/b.txt'}],window:{location:{assign:url=>{assigned=url;}}}};
+  const sandbox={URLSearchParams,cp:{fileManagerURL:fileManagerURLFor('hosting')},activeSite:'site id',items:[{path:'folder/a & ü.txt'},{path:'folder/b.txt'}],window:{location:{assign:url=>{assigned=url;}}}};
   const run=()=>vm.runInNewContext('(function(){'+code+'})()',sandbox);
   run();
   const url=new URL(assigned,'https://panel.test');
   assert.equal(url.pathname,'/api/files/download-selected');
   assert.equal(url.searchParams.get('siteId'),'site id');
+  assert.equal(url.searchParams.get('scope'),'home');
   assert.deepEqual(url.searchParams.getAll('paths'),['folder/a & ü.txt','folder/b.txt']);
   assigned=undefined;sandbox.items=[{path:'a'.repeat(8100)},{path:'b'}];
   assert.throws(run,/Select fewer files/);assert.equal(assigned,undefined);
@@ -85,7 +130,7 @@ test('full download action accepts multiple files and keeps single-item actions 
   const code=source.slice(start,source.indexOf('  async function showTrash()',start));
   let assigned;
   let items=[{path:'folder/a.txt',type:'file'},{path:'folder/b.txt',type:'file'}];
-  const sandbox={URLSearchParams,encodeURIComponent,listing:{trash:false},closeMenu(){},picked:()=>items,siteID:()=> 'test-site',cp:{path:()=> 'folder',demo:false},window:{location:{assign:url=>{assigned=url;}}}};
+  const sandbox={URLSearchParams,encodeURIComponent,listing:{trash:false},closeMenu(){},picked:()=>items,siteID:()=> 'test-site',cp:{path:()=> 'folder',demo:false,fileManagerURL:fileManagerURLFor('admin')},window:{location:{assign:url=>{assigned=url;}}}};
   const action=vm.runInNewContext(code+';action',sandbox);
   await action('download');
   assert.deepEqual(new URL(assigned,'https://panel.test').searchParams.getAll('paths'),['folder/a.txt','folder/b.txt']);
@@ -130,7 +175,7 @@ test('search discards responses from a previous website and older request', asyn
   const code=source.slice(source.indexOf('  async function searchFiles()'),source.indexOf('  async function editFile('));
   const pending=[],shown=[],controls={'#cpfmSearchInput':{value:'one'},'#cpfmSearchScope':{value:'all'},'#showHidden':{checked:false}};
   let current='site1';
-  const search=vm.runInNewContext('let searchRequest=0;'+code+';searchFiles',{listing:null,URLSearchParams,$:key=>controls[key],siteID:()=>current,cp:{path:()=>'',api:()=>new Promise(resolve=>pending.push(resolve))},showSearchResults:result=>shown.push(result)});
+  const search=vm.runInNewContext('let searchRequest=0;'+code+';searchFiles',{listing:null,URLSearchParams,$:key=>controls[key],siteID:()=>current,cp:{path:()=>'',fileManagerURL:fileManagerURLFor('hosting'),api:()=>new Promise(resolve=>pending.push(resolve))},showSearchResults:result=>shown.push(result)});
   const first=search();current='site2';pending.shift()({entries:['wrong site']});await first;assert.equal(shown.length,0);
   const older=search();controls['#cpfmSearchInput'].value='two';const latest=search();
   pending[1]({entries:['latest']});await latest;pending[0]({entries:['stale']});await older;

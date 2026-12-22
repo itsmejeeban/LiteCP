@@ -129,6 +129,7 @@ func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 		"application/config.ini":                 private,
 		"backups/scheduled/previous.tar.gz":      "previous archive",
 		".auto-migration-abc-previous/index.php": "previous restore",
+		".litecp-write-abcdef1234567890/part":    "partial upload",
 		".trash/old.txt":                         "trash",
 		"logs/large.log":                         "log",
 	} {
@@ -144,7 +145,7 @@ func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	extras, err := writeNativeBackupTree(ctx, home, filepath.Join(parts, "home.tar.gz"), excludedNativeHomeBackupPath)
+	extras, err := writeNativeBackupTree(ctx, home, filepath.Join(parts, "home.tar.gz"), excludedNativeHomeCapturePath)
 	if err != nil || files != int64(len(body)) || extras != int64(len(private)) {
 		t.Fatalf("source counts are wrong: %d + %d, %v", files, extras, err)
 	}

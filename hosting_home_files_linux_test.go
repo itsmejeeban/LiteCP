@@ -3,10 +3,13 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -66,5 +69,153 @@ func TestHostingHomeBrowserListsEligibleFiles(t *testing.T) {
 			file.Close()
 			t.Errorf("opened excluded path %q", path)
 		}
+	}
+}
+
+const hostingHomeFixtureUID = 1900123456
+const hostingHomeFixtureGID = 1900123457
+
+func newHostingHomeMutationFixture(t *testing.T) string {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("root-owned website home fixture requires Linux root")
+	}
+	home := t.TempDir()
+	for _, dir := range []string{"private", "public_html"} {
+		path := filepath.Join(home, dir)
+		if err := os.Mkdir(path, 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(path, hostingHomeFixtureUID, hostingHomeFixtureGID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home
+}
+
+func TestHostingHomePrivateFileWrites(t *testing.T) {
+	home := newHostingHomeMutationFixture(t)
+	const size = 10
+	if err := createHostingHomeDirectory(home, "new-private", hostingHomeFixtureUID, hostingHomeFixtureGID); err != nil {
+		t.Fatal(err)
+	}
+	if err := createHostingHomeDirectory(home, "new-private", hostingHomeFixtureUID, hostingHomeFixtureGID); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("create existing directory = %v, want existence conflict", err)
+	}
+	for _, relative := range []string{".env", "new-private/config.php", "public_html/index.php"} {
+		n, err := uploadHostingHomeFile(home, relative, hostingHomeFixtureUID, hostingHomeFixtureGID, strings.NewReader("original"), size)
+		if err != nil || n != 8 {
+			t.Fatalf("upload %q = %d, %v", relative, n, err)
+		}
+		if _, err := uploadHostingHomeFile(home, relative, hostingHomeFixtureUID, hostingHomeFixtureGID, strings.NewReader("collision"), size); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("overwrite %q = %v, want existence conflict", relative, err)
+		}
+		file := filepath.Join(home, relative)
+		const replacementMode = 0700
+		if err := os.Chmod(file, replacementMode); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeHostingHomeFile(home, relative, hostingHomeFixtureUID, strings.NewReader("updated"), size); err != nil {
+			t.Fatalf("edit %q: %v", relative, err)
+		}
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		if info.Mode().Perm() != replacementMode || stat.Uid != hostingHomeFixtureUID || stat.Gid != hostingHomeFixtureGID {
+			t.Fatalf("edit %q changed owner or permissions: mode=%o uid=%d gid=%d", relative, info.Mode().Perm(), stat.Uid, stat.Gid)
+		}
+		content, err := os.ReadFile(file)
+		if err != nil || string(content) != "updated" {
+			t.Fatalf("read %q = %q, %v", relative, content, err)
+		}
+	}
+}
+
+func TestHostingHomeWritesRespectSiteBoundary(t *testing.T) {
+	home := newHostingHomeMutationFixture(t)
+	for _, dir := range []string{"etc", "ssl", ".trash", "backups", "logs", "other"} {
+		if err := os.Mkdir(filepath.Join(home, dir), 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := t.TempDir()
+	externalFile := filepath.Join(outside, "fixture")
+	if err := os.WriteFile(externalFile, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(externalFile, hostingHomeFixtureUID, hostingHomeFixtureGID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalFile, filepath.Join(home, "linked-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(externalFile, filepath.Join(home, "hard-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "root-file"), []byte("root owned"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, relative := range []string{"../new", "etc/new", "ssl/new", ".trash/new", "backups/new", "logs/new", "other/new", "linked/new", ".litecp-staging"} {
+		if _, err := uploadHostingHomeFile(home, relative, hostingHomeFixtureUID, hostingHomeFixtureGID, strings.NewReader("data"), 100); err == nil {
+			t.Errorf("uploaded to restricted path %q", relative)
+		}
+		if err := createHostingHomeDirectory(home, relative, hostingHomeFixtureUID, hostingHomeFixtureGID); err == nil {
+			t.Errorf("created a directory at restricted path %q", relative)
+		}
+	}
+	for _, relative := range []string{"linked/fixture", "linked-file", "hard-link", "root-file"} {
+		if err := writeHostingHomeFile(home, relative, hostingHomeFixtureUID, strings.NewReader("changed"), 100); err == nil {
+			t.Errorf("edited restricted path %q", relative)
+		}
+	}
+	if content, err := os.ReadFile(externalFile); err != nil || string(content) != "untouched" {
+		t.Fatalf("external file = %q, %v", content, err)
+	}
+}
+
+type hostingHomeFixtureReader func([]byte) (int, error)
+
+func (read hostingHomeFixtureReader) Read(p []byte) (int, error) { return read(p) }
+
+func TestHostingHomeWritesDoNotPublishOnFailure(t *testing.T) {
+	home := newHostingHomeMutationFixture(t)
+	if _, err := uploadHostingHomeFile(home, ".env", hostingHomeFixtureUID, hostingHomeFixtureGID, strings.NewReader("too large"), 2); err == nil {
+		t.Fatal("oversized upload was accepted")
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".env")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed upload left destination behind: %v", err)
+	}
+
+	const path = "private/config.php"
+	if _, err := uploadHostingHomeFile(home, path, hostingHomeFixtureUID, hostingHomeFixtureGID, strings.NewReader("original"), 100); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, path)
+	original := filepath.Join(home, "private", "moved.php")
+	read := hostingHomeFixtureReader(func(p []byte) (int, error) {
+		if err := os.Rename(target, original); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("replacement"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return copy(p, "edited"), io.EOF
+	})
+	if err := writeHostingHomeFile(home, path, hostingHomeFixtureUID, read, 100); !errors.Is(err, errHostingHomeEntryChanged) {
+		t.Fatalf("edit concurrent replacement = %v, want conflict", err)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "replacement" {
+		t.Fatalf("replacement = %q, %v", content, err)
+	}
+	staging, err := filepath.Glob(filepath.Join(home, ".litecp-write-*"))
+	if err != nil || len(staging) > 0 {
+		t.Fatalf("staging artifacts = %v, %v", staging, err)
 	}
 }

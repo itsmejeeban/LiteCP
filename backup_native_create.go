@@ -66,6 +66,11 @@ func excludedNativeHomeBackupPath(relative string) bool {
 	return false
 }
 
+func excludedNativeHomeCapturePath(relative string) bool {
+	return excludedNativeHomeBackupPath(relative) ||
+		(!strings.Contains(relative, "/") && strings.HasPrefix(relative, ".litecp-write-"))
+}
+
 // Write only the regular files and directories the native restore can read.
 // Open files through the same confined path helper used by Website Backups.
 func writeNativeBackupTree(ctx context.Context, root, destination string, exclude func(string) bool) (int64, error) {
@@ -185,7 +190,7 @@ func createNativeBackupParts(ctx context.Context, site Site, databases []Managed
 	}
 	scope = "document-root"
 	if home != "" {
-		extras, e := writeNativeBackupTree(ctx, home, filepath.Join(staging, "home.tar.gz"), excludedNativeHomeBackupPath)
+		extras, e := writeNativeBackupTree(ctx, home, filepath.Join(staging, "home.tar.gz"), excludedNativeHomeCapturePath)
 		if e != nil {
 			return 0, 0, "", fmt.Errorf("archive private website files: %w", e)
 		}

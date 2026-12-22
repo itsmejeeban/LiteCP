@@ -164,9 +164,11 @@ def add_tree(archive, key, root, manifest, scratch, panel_config):
         for directory, dirs, files, parent in os.fwalk('.', dir_fd=fd, follow_symlinks=False, onerror=walk_error):
             for name in list(dirs)+files:
                 rel = (pathlib.Path(directory)/name).as_posix()
+                staged_upload = (key == 'websites' and name in dirs
+                                 and re.fullmatch(r'[^/]+/\.litecp-write-[a-zA-Z0-9_]{16}', rel))
                 # Installer rollback copies are host-specific and can contain
                 # links to system paths. Preserve them locally outside the ZIP.
-                if (excluded(key, rel) or installer_recovery_folder(key, rel)
+                if (staged_upload or excluded(key, rel) or installer_recovery_folder(key, rel)
                         or key == 'webmail' and rel in ('roundcube.db-journal','roundcube.db-wal','roundcube.db-shm')):
                     if name in dirs:
                         dirs.remove(name)

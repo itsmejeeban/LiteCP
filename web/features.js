@@ -144,22 +144,22 @@
   $(".file-breadcrumb").insertAdjacentHTML("afterend", '<div class="file-filters"><input id="fileSearch" type="search" placeholder="Filter current folder" aria-label="Filter files"><label><input type="checkbox" id="showHidden" checked> Show dotfiles</label><select id="fileSort" aria-label="Sort files"><option value="name">Name</option><option value="modified">Newest modified</option><option value="size">Largest first</option></select></div>');
   $(".file-manager-panel").insertAdjacentHTML("afterend", '<article class="panel hidden" id="trashPanel"><div class="panel-head"><div><h2>Trash / Bin</h2><p>Stored outside the public website. Nothing is automatically purged.</p></div><div class="feature-actions"><button class="button button-ghost" id="closeTrash">Close</button><button class="button button-secondary" id="emptyTrash">Empty trash permanently</button></div></div><div id="trashTable"></div></article>');
   ["fileSearch", "fileSort", "showHidden"].forEach(id => $(`#${id}`).addEventListener(id === "fileSearch" ? "input" : "change", () => { if (listing) cp.renderFileListing(listing); }));
-  $("#newFileButton").addEventListener("click", async () => { const name = await window.LiteCPDialogs.prompt("New file name:", "index.php"); if (!name) return; try { const result = await cp.api("/api/files/create",{method:"POST",body:{siteId:siteID(),path:cp.path(),name}}); await cp.loadFiles(); await cp.openEditor(result.path); } catch(error){notifyError(error);} });
+  $("#newFileButton").addEventListener("click", async () => { const name = await window.LiteCPDialogs.prompt("New file name:", "index.php"); if (!name) return; try { const result = await cp.api(cp.fileManagerURL("/api/files/create"),{method:"POST",body:{siteId:siteID(),path:cp.path(),name}}); await cp.loadFiles(); await cp.openEditor(result.path); } catch(error){notifyError(error);} });
   $$('[data-transfer]').forEach(button => button.addEventListener("click", async () => {
     const paths = selectedPaths(); if (!paths.length) { cp.showToast("Select files", "Choose files or folders first.","error"); return; }
     const destination = await window.LiteCPDialogs.prompt("Destination folder relative to the website root (empty = root). Existing names are not overwritten:", ""); if (destination === null) return;
-    try { button.disabled = true; await cp.api("/api/files/transfer", {method:"POST",body:{siteId:siteID(),paths,destination,operation:button.dataset.transfer}}); await cp.loadFiles(); } catch(error){notifyError(error);} finally{button.disabled=false;}
+    try { button.disabled = true; await cp.api(cp.fileManagerURL("/api/files/transfer"), {method:"POST",body:{siteId:siteID(),paths,destination,operation:button.dataset.transfer}}); await cp.loadFiles(); } catch(error){notifyError(error);} finally{button.disabled=false;}
   }));
   $("#trashSelected").addEventListener("click",async()=>{
     const paths=selectedPaths();if(!paths.length || !await window.LiteCPDialogs.confirm(`Move ${paths.length} selected item(s) to Trash?`))return;
-    try{for(const path of paths)await cp.api("/api/files",{method:"DELETE",body:{siteId:siteID(),path}});await cp.loadFiles();cp.showToast("Moved to Trash","Items can be restored from the Trash view.");}catch(error){notifyError(error);await cp.loadFiles();}
+    try{for(const path of paths)await cp.api(cp.fileManagerURL("/api/files"),{method:"DELETE",body:{siteId:siteID(),path}});await cp.loadFiles();cp.showToast("Moved to Trash","Items can be restored from the Trash view.");}catch(error){notifyError(error);await cp.loadFiles();}
   });
   $("#openTrash").addEventListener("click",loadTrash); $("#closeTrash").addEventListener("click",()=>$("#trashPanel").classList.add("hidden"));
   $("#fileSiteSelect").addEventListener("change",()=>$("#trashPanel").classList.add("hidden"));
   async function loadTrash(){
     if(window.LiteCPFileManager){await cp.goToFilePath(".trash");return;}
     if(!siteID())return;$("#trashPanel").classList.remove("hidden");
-    try{const result=cp.demo?{entries:[]}:await cp.api(`/api/files/trash?siteId=${encodeURIComponent(siteID())}`);
+    try{const result=cp.demo?{entries:[]}:await cp.api(cp.fileManagerURL("/api/files/trash",{siteId:siteID()}));
       $("#trashTable").innerHTML=result.entries.length?`<table class="data-table"><thead><tr><th>ORIGINAL PATH</th><th>SIZE</th><th>DELETED</th><th>ACTIONS</th></tr></thead><tbody>${result.entries.map(item=>`<tr><td><code>${esc(item.originalPath)}</code></td><td>${cp.formatBytes(item.size)}</td><td>${cp.formatDateTime(item.deletedAt)}</td><td><span class="row-actions"><button class="text-action" data-trash="restore" data-id="${esc(item.id)}">Restore</button><button class="text-action danger" data-trash="delete" data-id="${esc(item.id)}">Delete permanently</button></span></td></tr>`).join("")}</tbody></table>`:'<div class="empty-state"><p>Trash is empty.</p></div>';
     }catch(error){notifyError(error);}
   }
@@ -168,9 +168,9 @@
     const restore=button.dataset.trash==="restore";let destination="";
     if(restore){destination=await window.LiteCPDialogs.prompt("Restore path (leave empty for the original location; its parent folder must exist):","");if(destination===null)return;}
     else if(!await window.LiteCPDialogs.confirm("Permanently delete this trash item? It cannot be recovered by LiteCP."))return;
-    try{await cp.api("/api/files/trash",{method:restore?"POST":"DELETE",body:{siteId:siteID(),id:button.dataset.id,destination}});await loadTrash();await cp.loadFiles();}catch(error){notifyError(error);}
+    try{await cp.api(cp.fileManagerURL("/api/files/trash"),{method:restore?"POST":"DELETE",body:{siteId:siteID(),id:button.dataset.id,destination}});await loadTrash();await cp.loadFiles();}catch(error){notifyError(error);}
   });
-  $("#emptyTrash").addEventListener("click",async()=>{if(!await window.LiteCPDialogs.confirm("Permanently empty this website's Trash? Every item in it will be irrecoverable."))return;try{await cp.api("/api/files/trash",{method:"DELETE",body:{siteId:siteID(),id:""}});await loadTrash();}catch(error){notifyError(error);}});
+  $("#emptyTrash").addEventListener("click",async()=>{if(!await window.LiteCPDialogs.confirm("Permanently empty this website's Trash? Every item in it will be irrecoverable."))return;try{await cp.api(cp.fileManagerURL("/api/files/trash"),{method:"DELETE",body:{siteId:siteID(),id:""}});await loadTrash();}catch(error){notifyError(error);}});
 
   // Ace loads from the embedded asset bundle only when editing a file.
   $("#editorForm .modal-body").insertAdjacentHTML("afterbegin", '<div class="editor-tools"><label>Language <select id="editorLanguage"><option value="text">Plain text</option><option value="php">PHP</option><option value="html">HTML</option><option value="css">CSS</option><option value="javascript">JavaScript</option><option value="json">JSON</option><option value="sql">SQL</option><option value="yaml">YAML</option><option value="ini">INI</option><option value="sh">Shell</option><option value="markdown">Markdown</option></select></label><button type="button" class="button button-ghost" id="editorFind">Find / replace</button><button type="button" class="button button-ghost" id="editorWrap">Word wrap</button><button type="button" class="button button-ghost" id="editorFullscreen">Expand</button><span id="editorPosition">UTF-8</span></div><div id="aceEditor" class="hidden" aria-label="Website code editor"></div>');

@@ -1446,6 +1446,13 @@
     } catch (error) { handleError(error); } finally { button.disabled = false; }
   });
 
+  function fileManagerURL(path, params) {
+    const query = new URLSearchParams(params);
+    if (currentState?.accessRole === "hosting") query.set("scope", "home");
+    const search = query.toString();
+    return search ? `${path}?${search}` : path;
+  }
+
   async function loadFiles() {
     const request = ++fileListingRequest;
     const siteId = $("#fileSiteSelect").value;
@@ -1455,10 +1462,10 @@
     try {
       let listing;
       if(siteId!=="server-explorer" && /^\.trash(?:\/|$)/.test(currentFilePath)) {
-        const base=lastFileListing?.siteId===siteId ? lastFileListing : await api(`/api/files?siteId=${encodeURIComponent(siteId)}&path=`);
-        const trash=await api(`/api/files/trash?siteId=${encodeURIComponent(siteId)}`);
+        const base=lastFileListing?.siteId===siteId ? lastFileListing : await api(fileManagerURL("/api/files", {siteId,path:""}));
+        const trash=await api(fileManagerURL("/api/files/trash", {siteId}));
         listing={...base,path:'.trash',trash:true,entries:trash.entries.map(item=>({name:item.name,path:'.trash/'+item.id,type:item.type,size:item.size,mode:'—',modified:item.deletedAt,trashId:item.id,originalPath:item.originalPath}))};
-      } else listing = await api(`/api/files?siteId=${encodeURIComponent(siteId)}&path=${encodeURIComponent(currentFilePath)}`);
+      } else listing = await api(fileManagerURL("/api/files", {siteId,path:currentFilePath}));
       if (request !== fileListingRequest || siteId !== $("#fileSiteSelect").value) return;
       currentFilePath = listing.path || "";
       lastFileListing = listing;
@@ -1497,7 +1504,7 @@
   async function createFolder() {
     const name = await window.LiteCPDialogs.prompt("New folder name:", "new-folder");
     if (!name) return;
-    try { await api("/api/files/directory", { method: "POST", body: { siteId: $("#fileSiteSelect").value, path: currentFilePath, name } }); await loadFiles(); showToast("Folder created", name); }
+    try { await api(fileManagerURL("/api/files/directory"), { method: "POST", body: { siteId: $("#fileSiteSelect").value, path: currentFilePath, name } }); await loadFiles(); showToast("Folder created", name); }
     catch (error) { handleError(error); }
   }
 
@@ -1508,7 +1515,7 @@
     body.append("siteId", $("#fileSiteSelect").value); body.append("path", currentFilePath);
     files.forEach(file => body.append("files", file, file.name));
     showToast("Upload started", `${files.length} file(s) are being transferred.`, "info");
-    try { await api("/api/files/upload", { method: "POST", body }); await loadFiles(); showToast("Upload completed", `${files.length} file(s) uploaded.`); }
+    try { await api(fileManagerURL("/api/files/upload"), { method: "POST", body }); await loadFiles(); showToast("Upload completed", `${files.length} file(s) uploaded.`); }
     catch (error) { handleError(error); }
     finally { event.target.value = ""; }
   }
@@ -1519,7 +1526,7 @@
     const name = await window.LiteCPDialogs.prompt("Archive name:", "archive.zip");
     if (!name) return;
     const destination = currentFilePath ? `${currentFilePath}/${name}` : name;
-    try { await api("/api/files/archive", { method: "POST", body: { siteId: $("#fileSiteSelect").value, paths, destination } }); await loadFiles(); showToast("ZIP created", destination); }
+    try { await api(fileManagerURL("/api/files/archive"), { method: "POST", body: { siteId: $("#fileSiteSelect").value, paths, destination } }); await loadFiles(); showToast("ZIP created", destination); }
     catch (error) { handleError(error); }
   }
 
@@ -1529,22 +1536,22 @@
     const action = button.dataset.fileAction;
     const path = button.dataset.path;
     if (action === "open") { currentFilePath = path; loadFiles(); return; }
-    if (action === "download") { if (demoMode) showToast("Preview", "Downloads are disabled in demo mode.", "info"); else location.href = `/api/files/download?siteId=${encodeURIComponent($("#fileSiteSelect").value)}&path=${encodeURIComponent(path)}`; return; }
+    if (action === "download") { if (demoMode) showToast("Preview", "Downloads are disabled in demo mode.", "info"); else location.href = fileManagerURL("/api/files/download", {siteId:$("#fileSiteSelect").value,path}); return; }
     if (action === "edit") { openEditor(path); return; }
     try {
       if (action === "extract") {
         if (!await window.LiteCPDialogs.confirm(`Extract ${path} into the current directory? Existing files with matching names will be overwritten.`)) return;
-        await api("/api/files/extract", { method: "POST", body: { siteId: $("#fileSiteSelect").value, path, destination: currentFilePath } });
+        await api(fileManagerURL("/api/files/extract"), { method: "POST", body: { siteId: $("#fileSiteSelect").value, path, destination: currentFilePath } });
       } else if (action === "rename") {
         const oldName = path.split("/").pop(); const next = await window.LiteCPDialogs.prompt("New name:", oldName); if (!next || next === oldName) return;
         const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-        await api("/api/files/rename", { method: "POST", body: { siteId: $("#fileSiteSelect").value, path, destination: parent ? `${parent}/${next}` : next } });
+        await api(fileManagerURL("/api/files/rename"), { method: "POST", body: { siteId: $("#fileSiteSelect").value, path, destination: parent ? `${parent}/${next}` : next } });
       } else if (action === "chmod") {
         const mode = await window.LiteCPDialogs.prompt("Octal permissions (world-writable and special modes are blocked):", button.dataset.mode); if (!mode) return;
-        await api("/api/files/permissions", { method: "PUT", body: { siteId: $("#fileSiteSelect").value, path, mode } });
+        await api(fileManagerURL("/api/files/permissions"), { method: "PUT", body: { siteId: $("#fileSiteSelect").value, path, mode } });
       } else if (action === "delete") {
         if (!await window.LiteCPDialogs.confirm(`Move ${path} to Trash? You can restore it from the Trash view.`)) return;
-        await api("/api/files", { method: "DELETE", body: { siteId: $("#fileSiteSelect").value, path } });
+        await api(fileManagerURL("/api/files"), { method: "DELETE", body: { siteId: $("#fileSiteSelect").value, path } });
       }
       await loadFiles(); showToast("File operation completed", path);
     } catch (error) { handleError(error); }
@@ -1554,7 +1561,7 @@
     if (editorSaving) return;
     const request = ++editorRequest, siteId = $("#fileSiteSelect").value;
     try {
-      const result = await api(`/api/files/content?siteId=${encodeURIComponent(siteId)}&path=${encodeURIComponent(path)}&encoding=${encodeURIComponent(options.encoding || "UTF-8")}`);
+      const result = await api(fileManagerURL("/api/files/content", {siteId,path,encoding:options.encoding || "UTF-8"}));
       if (request !== editorRequest || siteId !== $("#fileSiteSelect").value) return;
       editorSiteID = siteId;
       editorEncoding = result.encoding || options.encoding || "UTF-8";
@@ -1575,7 +1582,7 @@
     event.preventDefault(); if (!editorFilePath || !editorSiteID || editorSaving) return;
     editorSaving = true;
     const saveButtons = $$("#editorModal [data-editor-save]"); saveButtons.forEach(button => { button.disabled = true; button.setAttribute("aria-busy", "true"); if (!button.classList.contains("editor-save")) button.textContent = "Saving..."; });
-    try { const content = window.LiteCPVisualEditor?.value() ?? window.LiteCPFeatures?.editorValue() ?? $("#editorContent").value; await api("/api/files/content", { method: "PUT", body: { siteId: editorSiteID, path: editorFilePath, content, encoding:editorEncoding } }); editorOriginal = content; await loadFiles(); showToast("File saved", "Changes are live on the website."); }
+    try { const content = window.LiteCPVisualEditor?.value() ?? window.LiteCPFeatures?.editorValue() ?? $("#editorContent").value; await api(fileManagerURL("/api/files/content"), { method: "PUT", body: { siteId: editorSiteID, path: editorFilePath, content, encoding:editorEncoding } }); editorOriginal = content; await loadFiles(); showToast("File saved", editorFilePath); }
     catch (error) { handleError(error); }
     finally { editorSaving = false; saveButtons.forEach(button => { button.disabled = false; button.removeAttribute("aria-busy"); if (!button.classList.contains("editor-save")) button.textContent = "Save file"; }); }
   }
@@ -1997,7 +2004,7 @@
   }
   setInterval(()=>{for(const node of document.querySelectorAll('[data-activity-relative]'))node.textContent=relativeTime(Number(node.dataset.activityRelative));},30000);
 
-  window.LiteCP = { api, escapeHTML, showToast, handleError, navigate, renderAll, loadFiles, renderFileListing, openEditor,
+  window.LiteCP = { api, escapeHTML, showToast, handleError, navigate, renderAll, loadFiles, renderFileListing, openEditor, fileManagerURL,
     hostingTools: Object.create(null),
     goToFilePath: path => { currentFilePath = path; return loadFiles(); },
     state: () => currentState, path: () => currentFilePath, demo: demoMode,

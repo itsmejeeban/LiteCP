@@ -33,12 +33,13 @@ type FileEntry struct {
 }
 
 type FileListing struct {
-	Home       string      `json:"home"`
-	PublicPath string      `json:"publicPath"`
-	SiteID     string      `json:"siteId"`
-	Domain     string      `json:"domain"`
-	Path       string      `json:"path"`
-	Entries    []FileEntry `json:"entries"`
+	HostingHome bool        `json:"hostingHome,omitempty"`
+	Home        string      `json:"home"`
+	PublicPath  string      `json:"publicPath"`
+	SiteID      string      `json:"siteId"`
+	Domain      string      `json:"domain"`
+	Path        string      `json:"path"`
+	Entries     []FileEntry `json:"entries"`
 }
 
 type FileSearchResult struct {
@@ -139,16 +140,22 @@ func listFileDirectory(listing FileListing, open func(string) (*os.File, error))
 // directory through secureOpenManaged, so symlinks and concurrent path swaps
 // receive the same protection as normal File Manager navigation.
 func (s *System) SearchManagedFiles(site Site, root, query string, includeHidden bool) (FileSearchResult, error) {
+	_, cleanRoot, err := resolveManagedPath(managedSiteRoot(site), root, false)
+	if err != nil {
+		return FileSearchResult{}, err
+	}
+	return searchFileDirectories(site, cleanRoot, query, includeHidden, func(relative string) (FileListing, error) {
+		return s.ListFiles(site, relative)
+	})
+}
+
+func searchFileDirectories(site Site, cleanRoot, query string, includeHidden bool, list func(string) (FileListing, error)) (FileSearchResult, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return FileSearchResult{}, errors.New("enter a file or folder name to search")
 	}
 	if len(query) > 200 {
 		return FileSearchResult{}, errors.New("search text is too long")
-	}
-	_, cleanRoot, err := resolveManagedPath(managedSiteRoot(site), root, false)
-	if err != nil {
-		return FileSearchResult{}, err
 	}
 	result := FileSearchResult{SiteID: site.ID, Domain: site.Domain, Root: cleanRoot, Entries: []FileEntry{}}
 	queue := []string{cleanRoot}
@@ -162,7 +169,7 @@ func (s *System) SearchManagedFiles(site Site, root, query string, includeHidden
 		current := queue[0]
 		queue = queue[1:]
 		visited++
-		listing, listErr := s.ListFiles(site, current)
+		listing, listErr := list(current)
 		if listErr != nil {
 			if current == cleanRoot {
 				return FileSearchResult{}, listErr

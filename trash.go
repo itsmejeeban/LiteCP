@@ -448,12 +448,18 @@ func (a *App) trash(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodPost:
+			if input.Destination != "" && !publicHostingFilePaths(w, r, *site, nil, &input.Destination) {
+				return
+			}
 			path, err := a.system.RestoreTrashEntry(*site, input.ID, input.Destination)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 			a.store.AddActivity("File restored", site.Domain+": "+path, "success")
+			if usesHostingHome(r) {
+				path = hostingHomePublicPath + "/" + path
+			}
 			writeJSON(w, http.StatusOK, map[string]string{"path": path})
 		case http.MethodDelete:
 			if input.ID == "" {
@@ -483,6 +489,11 @@ func (a *App) trash(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if usesHostingHome(r) {
+		for i := range entries {
+			entries[i].OriginalPath = hostingHomePublicPath + "/" + entries[i].OriginalPath
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
@@ -497,7 +508,13 @@ func (a *App) createFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	entry, err := a.system.CreateManagedFile(*site, input.Path, input.Name)
+	var entry FileEntry
+	var err error
+	if usesHostingHome(r) {
+		entry, err = saveHostingHomeUpload(*site, input.Path, input.Name, strings.NewReader(""))
+	} else {
+		entry, err = a.system.CreateManagedFile(*site, input.Path, input.Name)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -518,6 +535,13 @@ func (a *App) transferFiles(w http.ResponseWriter, r *http.Request) {
 	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
+		return
+	}
+	var paths []*string
+	for index := range input.Paths {
+		paths = append(paths, &input.Paths[index])
+	}
+	if !publicHostingFilePaths(w, r, *site, &input.Destination, paths...) {
 		return
 	}
 	var err error

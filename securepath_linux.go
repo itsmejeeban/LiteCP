@@ -111,12 +111,18 @@ func secureWriteManagedMode(root, relative string, source io.Reader, maximum int
 		return 0, err
 	}
 	defer unix.Close(parentFD)
+	return secureWriteManagedAt(parentFD, parentFD, name, source, maximum, mode, uid, gid, noReplace, nil)
+}
+
+// The staging descriptor can point to a protected directory on the same mount
+// when the destination directory is writable by an untrusted website user.
+func secureWriteManagedAt(stagingFD, parentFD int, name string, source io.Reader, maximum int64, mode os.FileMode, uid, gid int, noReplace bool, beforeCommit func() error) (int64, error) {
 	token, err := randomToken(8)
 	if err != nil {
 		return 0, err
 	}
 	temporaryName := ".litecp-write-" + safeSiteID(token)
-	fd, err := unix.Openat(parentFD, temporaryName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, uint32(mode.Perm()))
+	fd, err := unix.Openat(stagingFD, temporaryName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return 0, err
 	}
@@ -125,7 +131,7 @@ func secureWriteManagedMode(root, relative string, source io.Reader, maximum int
 	defer func() {
 		_ = temporary.Close()
 		if !keep {
-			_ = unix.Unlinkat(parentFD, temporaryName, 0)
+			_ = unix.Unlinkat(stagingFD, temporaryName, 0)
 		}
 	}()
 	written, copyErr := io.Copy(temporary, managedWriteReader(source, maximum))
@@ -147,10 +153,15 @@ func secureWriteManagedMode(root, relative string, source io.Reader, maximum int
 	if err := temporary.Close(); err != nil {
 		return written, err
 	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return written, err
+		}
+	}
 	if noReplace {
-		err = unix.Renameat2(parentFD, temporaryName, parentFD, name, unix.RENAME_NOREPLACE)
+		err = unix.Renameat2(stagingFD, temporaryName, parentFD, name, unix.RENAME_NOREPLACE)
 	} else {
-		err = unix.Renameat(parentFD, temporaryName, parentFD, name)
+		err = unix.Renameat(stagingFD, temporaryName, parentFD, name)
 	}
 	if err != nil {
 		return written, err

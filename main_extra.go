@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -68,6 +69,10 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
+		if usesHostingHome(r) {
+			a.serveHostingHomeFiles(w, r, *site, false)
+			return
+		}
 		listing, err := a.system.ListFiles(*site, r.URL.Query().Get("path"))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -91,12 +96,18 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
 		}
+		if !publicHostingFilePaths(w, r, *site, nil, &input.Path) {
+			return
+		}
 		entry, err := a.system.MoveManagedPathToTrash(*site, input.Path)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		a.store.AddActivity("File moved to trash", site.Domain+": "+input.Path, "warning")
+		if usesHostingHome(r) {
+			entry.OriginalPath = hostingHomePublicPath + "/" + entry.OriginalPath
+		}
 		writeJSON(w, http.StatusOK, entry)
 	default:
 		w.Header().Set("Allow", "GET, DELETE")
@@ -110,12 +121,30 @@ func (a *App) searchFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	result, err := a.system.SearchManagedFiles(
-		*site,
-		r.URL.Query().Get("root"),
-		r.URL.Query().Get("query"),
-		r.URL.Query().Get("hidden") == "1",
-	)
+	q := r.URL.Query()
+	var result FileSearchResult
+	if usesHostingHome(r) {
+		w.Header().Set("Cache-Control", "no-store")
+		home, err := checkedHostingHome(*site)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		root, err := cleanHostingHomeRequestPath(q.Get("root"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		result, err = searchFileDirectories(*site, root, q.Get("query"), q.Get("hidden") == "1", func(relative string) (FileListing, error) {
+			return listHostingHome(*site, home, relative)
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else {
+		result, err = a.system.SearchManagedFiles(*site, q.Get("root"), q.Get("query"), q.Get("hidden") == "1")
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -136,7 +165,16 @@ func (a *App) fileContent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, err.Error())
 			return
 		}
-		content, info, err := a.system.ReadManagedText(*site, r.URL.Query().Get("path"), encoding)
+		if usesHostingHome(r) {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		file, err := openFileManagerEntry(r, *site, r.URL.Query().Get("path"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "File is unavailable.")
+			return
+		}
+		defer file.Close()
+		content, info, err := readFileManagerText(file, encoding)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -158,7 +196,13 @@ func (a *App) fileContent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
 		}
-		if err := a.system.WriteManagedText(*site, input.Path, input.Content, input.Encoding); err != nil {
+		var err error
+		if usesHostingHome(r) {
+			err = saveHostingHomeText(*site, input.Path, input.Content, input.Encoding)
+		} else {
+			err = a.system.WriteManagedText(*site, input.Path, input.Content, input.Encoding)
+		}
+		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -190,6 +234,20 @@ func (a *App) uploadFiles(w http.ResponseWriter, r *http.Request) {
 	files := r.MultipartForm.File["files"]
 	if len(files) == 0 {
 		writeError(w, http.StatusBadRequest, "Choose at least one file to upload.")
+		return
+	}
+	if usesHostingHome(r) {
+		if len(files) != 1 {
+			writeError(w, http.StatusBadRequest, "Upload each website home file in a separate request.")
+			return
+		}
+		file, err := files[0].Open()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Could not read uploaded file.")
+			return
+		}
+		defer file.Close()
+		a.finishFileUpload(w, r, *site, r.FormValue("path"), files[0].Filename, file)
 		return
 	}
 	cleanNames := make([]string, len(files))
@@ -264,8 +322,18 @@ func (a *App) uploadFileStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid upload destination or filename.")
 		return
 	}
-	// Stage once in the destination directory and publish atomically without replacing existing files.
-	entry, err := a.system.SaveNewUpload(*site, directory, name, archiveContextReader{ctx: r.Context(), source: r.Body})
+	a.finishFileUpload(w, r, *site, directory, name, r.Body)
+}
+
+func (a *App) finishFileUpload(w http.ResponseWriter, r *http.Request, site Site, directory, name string, body io.Reader) {
+	source := archiveContextReader{ctx: r.Context(), source: body}
+	var entry FileEntry
+	var err error
+	if usesHostingHome(r) {
+		entry, err = saveHostingHomeUpload(site, directory, name, source)
+	} else {
+		entry, err = a.system.SaveNewUpload(site, directory, name, source)
+	}
 	if errors.Is(err, os.ErrExist) {
 		writeError(w, http.StatusConflict, "A file with this name already exists. Rename or remove it before uploading.")
 		return
@@ -293,7 +361,13 @@ func (a *App) createDirectory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if err := a.system.CreateManagedDirectory(*site, input.Path, input.Name); err != nil {
+	var err error
+	if usesHostingHome(r) {
+		err = makeHostingHomeDirectory(*site, input.Path, input.Name)
+	} else {
+		err = a.system.CreateManagedDirectory(*site, input.Path, input.Name)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -314,6 +388,9 @@ func (a *App) renameFile(w http.ResponseWriter, r *http.Request) {
 	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
+		return
+	}
+	if !publicHostingFilePaths(w, r, *site, nil, &input.Path, &input.Destination) {
 		return
 	}
 	if err := a.system.RenameManagedPath(*site, input.Path, input.Destination); err != nil {
@@ -339,6 +416,9 @@ func (a *App) changeFilePermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
+	if !publicHostingFilePaths(w, r, *site, nil, &input.Path) {
+		return
+	}
 	if err := a.system.ChmodManagedPath(*site, input.Path, input.Mode); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -361,6 +441,13 @@ func (a *App) archiveFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
+	paths := []*string{&input.Destination}
+	for index := range input.Paths {
+		paths = append(paths, &input.Paths[index])
+	}
+	if !publicHostingFilePaths(w, r, *site, nil, paths...) {
+		return
+	}
 	ctx, cancel, finish := fileOperationResponse(w, r)
 	defer cancel()
 	entry, err := a.system.ArchiveManagedPaths(ctx, *site, input.Paths, input.Destination)
@@ -369,6 +456,9 @@ func (a *App) archiveFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.store.AddActivity("Archive created", site.Domain+": "+entry.Path, "success")
+	if usesHostingHome(r) {
+		entry.Path = hostingHomePublicPath + "/" + entry.Path
+	}
 	finish(http.StatusCreated, entry, nil)
 }
 
@@ -388,6 +478,9 @@ func (a *App) extractArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
+	if !publicHostingFilePaths(w, r, *site, &input.Destination, &input.Path) {
+		return
+	}
 	ctx, cancel, finish := fileOperationResponse(w, r)
 	defer cancel()
 	if err := a.system.ExtractManagedArchive(ctx, *site, input.Path, input.Destination, input.OverwriteConfirmed); err != nil {
@@ -404,12 +497,20 @@ func (a *App) downloadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	file, err := secureOpenManaged(managedSiteRoot(*site), r.URL.Query().Get("path"), os.O_RDONLY, 0)
+	relative := r.URL.Query().Get("path")
+	if usesHostingHome(r) {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	file, err := openFileManagerEntry(r, *site, relative)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "File not found.")
 		return
 	}
 	defer file.Close()
+	serveFileDownload(w, r, file, filepath.Base(relative), r.URL.Query().Get("preview") == "1")
+}
+
+func serveFileDownload(w http.ResponseWriter, r *http.Request, file *os.File, name string, preview bool) {
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		writeError(w, http.StatusBadRequest, "Only regular files can be downloaded.")
@@ -417,9 +518,10 @@ func (a *App) downloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	dispositionType := "attachment"
 	contentType := "application/octet-stream"
-	if r.URL.Query().Get("preview") == "1" {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if preview {
 		dispositionType = "inline"
-		contentType = mime.TypeByExtension(strings.ToLower(filepath.Ext(info.Name())))
+		contentType = mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
 		// Browsers download PHP/source MIME types instead of displaying them.
 		// Only passive media keeps its native type; source documents stay text.
 		passive := strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "video/") || contentType == "application/pdf"
@@ -432,12 +534,11 @@ func (a *App) downloadFile(w http.ResponseWriter, r *http.Request) {
 			contentType = "text/plain; charset=utf-8"
 		}
 		w.Header().Set("Content-Security-Policy", "sandbox")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
-	disposition := mime.FormatMediaType(dispositionType, map[string]string{"filename": info.Name()})
+	disposition := mime.FormatMediaType(dispositionType, map[string]string{"filename": name})
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("Content-Type", contentType)
-	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
 func (a *App) createManagedDatabase(w http.ResponseWriter, r *http.Request) {

@@ -31,7 +31,7 @@
       try{
         const url=new URL(source,"https://litecp.invalid/"+path);if(url.origin!=="https://litecp.invalid")continue;
         let target=decodeURIComponent(url.pathname).replace(/^\//,"");if(source.startsWith("/")&&publicRoot)target=publicRoot+"/"+target;
-        const response=await fetch(`/api/files/download?preview=1&siteId=${encodeURIComponent(siteID)}&path=${encodeURIComponent(target)}`,{credentials:"same-origin"});
+        const response=await fetch(cp.fileManagerURL("/api/files/download",{preview:"1",siteId:siteID,path:target}),{credentials:"same-origin"});
         const size=Number(response.headers.get("Content-Length"));if(!response.ok||!/^image\/(png|jpeg|gif|webp|avif|x-icon|vnd.microsoft.icon)(;|$)/i.test(response.headers.get("Content-Type")||"")||!size||size>10*1024*1024||bytes+size>20*1024*1024)continue;
         const blob=await response.blob();bytes+=blob.size;if(generation!==loadGeneration)return;
         const preview=await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.readAsDataURL(blob);});if(generation!==loadGeneration)return;
