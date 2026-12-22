@@ -6,7 +6,7 @@ function setup(requestFullscreen){
   let resized=0,focused=0;
   const document={fullscreenElement:null,addEventListener:(name,fn)=>listeners[name]=fn};
   const code=source.slice(source.indexOf('function toggleExpandedTerminal()'),source.indexOf("document.addEventListener('fullscreenchange'"));
-  vm.runInNewContext(code,{document,panel,feedback,status,fullscreen:button,resize:()=>resized++,terminal:{focus:()=>focused++}});
+  vm.runInNewContext(code,{document,panel,feedback,status,fullscreen:button,closeMenu(){},resize:()=>resized++,terminal:{focus:()=>focused++}});
   return {button,feedback,status,classes,listeners,counts:()=>({resized,focused})};
 }
 test('denied native fullscreen falls back without overwriting connection status',async()=>{
@@ -22,6 +22,50 @@ test('expanded mode exits with its button',async()=>{
 });
 test('native fullscreen success does not enable fallback',async()=>{
   const h=setup(async()=>{});await h.button.onclick();assert.equal(h.classes.size,0);assert.equal(h.status.textContent,'Use SSH');
+});
+
+test("the terminal menu escapes the panel in page mode and stays visible at viewport edges", () => {
+  const copy = {}, paste = {};
+  let focusedWithoutScrolling = false;
+  const menu = {
+    style: {}, hidden: true,
+    querySelector(selector) {
+      if (selector.includes("copy")) return copy;
+      if (selector.includes("paste")) return paste;
+      return {focus: ({preventScroll}) => { focusedWithoutScrolling = preventScroll; }};
+    },
+    getBoundingClientRect() {
+      return {
+        width: Math.min(205, parseInt(this.style.maxWidth, 10)),
+        height: Math.min(125, parseInt(this.style.maxHeight, 10))
+      };
+    }
+  };
+  const panel = {append(element) { element.parentElement = this; }};
+  const body = {append(element) { element.parentElement = this; }};
+  const document = {body, fullscreenElement: null, documentElement: {clientWidth: 800, clientHeight: 600}};
+  const code = source.slice(source.indexOf("function openMenu("), source.indexOf("async function copySelection"));
+  const openMenu = vm.runInNewContext(code + "\nopenMenu", {
+    document, panel, menu, terminal: {hasSelection: () => false}, id: null
+  });
+
+  openMenu({clientX: 798, clientY: 598, preventDefault() {}});
+  assert.equal(menu.parentElement, body);
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.style.left, "587px");
+  assert.equal(menu.style.top, "467px");
+  assert.equal(copy.disabled, true);
+  assert.equal(paste.disabled, true);
+  assert.equal(focusedWithoutScrolling, true);
+
+  document.fullscreenElement = panel;
+  Object.assign(document.documentElement, {clientWidth: 190, clientHeight: 90});
+  openMenu({clientX: 188, clientY: 88, preventDefault() {}});
+  assert.equal(menu.parentElement, panel);
+  assert.equal(menu.style.left, "8px");
+  assert.equal(menu.style.top, "8px");
+  assert.equal(menu.style.maxWidth, "174px");
+  assert.equal(menu.style.maxHeight, "74px");
 });
 
 function terminalSessions(role, hash, availability = {available: true}) {

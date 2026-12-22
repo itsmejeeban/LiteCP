@@ -62,6 +62,8 @@ bash "$source_dir/scripts/check-web-sandbox.sh" "$source_dir/deploy/litecp.servi
 if (( prepare_only )); then
   bash "$source_dir/scripts/prepare-hosting-terminal.sh" ||
     printf 'Warning: Hosting terminal setup failed. The panel update can continue.\n' >&2
+  bash "$source_dir/scripts/install-missing-php-sodium.sh" ||
+    printf 'Warning: PHP Sodium setup was incomplete. The panel update can continue.\n' >&2
 fi
 [[ $prepare_only == 0 ]] || exit 0
 recovery=${LITECP_SERVICE_BACKUP_DIR:-}

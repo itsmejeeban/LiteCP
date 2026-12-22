@@ -48,8 +48,28 @@
     }
     const menu=document.createElement('div');menu.className='terminal-context-menu';menu.hidden=true;menu.setAttribute('role','menu');
     menu.innerHTML='<button type="button" role="menuitem" data-terminal-menu="select">Select All</button><button type="button" role="menuitem" data-terminal-menu="copy">Copy <small>Ctrl+C</small></button><button type="button" role="menuitem" data-terminal-menu="paste">Paste <small>Ctrl+V</small></button>';
-    panel.append(menu);
     function closeMenu(){menu.hidden=true;}
+    function openMenu(event) {
+      event.preventDefault();
+      menu.querySelector('[data-terminal-menu="copy"]').disabled = !terminal.hasSelection();
+      menu.querySelector('[data-terminal-menu="paste"]').disabled = !id;
+
+      // A transformed page or the terminal panel's overflow can clip a fixed menu.
+      const container = document.fullscreenElement === panel ? panel : document.body;
+      if (menu.parentElement !== container) container.append(menu);
+      const gap = 8;
+      const { clientWidth, clientHeight } = document.documentElement;
+      menu.style.maxWidth = Math.max(1, clientWidth - gap * 2) + "px";
+      menu.style.maxHeight = Math.max(1, clientHeight - gap * 2) + "px";
+      menu.hidden = false;
+
+      const { width, height } = menu.getBoundingClientRect();
+      const left = event.clientX + width <= clientWidth - gap ? event.clientX : event.clientX - width;
+      const top = event.clientY + height <= clientHeight - gap ? event.clientY : event.clientY - height;
+      menu.style.left = Math.max(gap, Math.min(left, clientWidth - width - gap)) + "px";
+      menu.style.top = Math.max(gap, Math.min(top, clientHeight - height - gap)) + "px";
+      menu.querySelector('button:not(:disabled)').focus({ preventScroll: true });
+    }
     async function copySelection(){
       const text=terminal.getSelection();if(!text){feedback.textContent='Select terminal text to copy.';return;}
       try{
@@ -79,15 +99,13 @@
       // selection to the shell's interrupt handler. This avoids duplicate input.
       return true;
     });
-    host.addEventListener('contextmenu',event=>{
-      event.preventDefault();menu.querySelector('[data-terminal-menu="copy"]').disabled=!terminal.hasSelection();menu.querySelector('[data-terminal-menu="paste"]').disabled=!id;
-      menu.hidden=false;const bounds=menu.getBoundingClientRect();menu.style.left=Math.max(4,Math.min(event.clientX,window.innerWidth-bounds.width-4))+'px';menu.style.top=Math.max(4,Math.min(event.clientY,window.innerHeight-bounds.height-4))+'px';
-      menu.querySelector('button:not(:disabled)').focus();
-    });
+    host.addEventListener('contextmenu', openMenu);
     menu.addEventListener('pointerdown',event=>event.stopPropagation());
     menu.addEventListener('click',event=>{const action=event.target.closest('[data-terminal-menu]')?.dataset.terminalMenu;if(!action)return;closeMenu();if(action==='select'){terminal.selectAll();terminal.focus();}else if(action==='copy')copySelection();else pasteClipboard();});
-    menu.addEventListener('keydown',event=>{if(event.key==='Escape'){closeMenu();terminal.focus();}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const items=[...menu.querySelectorAll('button:not(:disabled)')],index=items.indexOf(document.activeElement);items[(index+(event.key==='ArrowDown'?1:items.length-1))%items.length]?.focus();}});
-    document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))closeMenu();});window.addEventListener('resize',closeMenu);document.addEventListener('scroll',closeMenu,true);
+    menu.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeMenu();terminal.focus();}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const items=[...menu.querySelectorAll('button:not(:disabled)')],index=items.indexOf(document.activeElement);items[(index+(event.key==='ArrowDown'?1:items.length-1))%items.length]?.focus();}});
+    document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))closeMenu();});
+    window.addEventListener('resize',closeMenu);
+    document.addEventListener('scroll',event=>{if(event.target!==menu)closeMenu();},true);
 
     const encode=text=>{const bytes=new TextEncoder().encode(text);let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);return btoa(binary);};
     async function api(method, body, query = "") {
@@ -187,6 +205,7 @@
     };
     panel.querySelector('[data-terminal-clear]').onclick=()=>{terminal.clear();terminal.focus();};
     function toggleExpandedTerminal() {
+      closeMenu();
       const expanded=panel.classList.toggle('terminal-expanded');
       fullscreen.textContent=expanded?'Exit full screen':'Full screen';
       feedback.textContent=expanded?'Expanded within this browser window. Press Escape to exit.':'';
@@ -200,7 +219,7 @@
       }catch(error){toggleExpandedTerminal();}
     };
     document.addEventListener('keydown',event=>{if(event.key==='Escape'&&panel.classList.contains('terminal-expanded'))toggleExpandedTerminal();});
-    document.addEventListener('fullscreenchange',()=>{fullscreen.textContent=document.fullscreenElement===panel?'Exit full screen':'Full screen';resize();});
+    document.addEventListener('fullscreenchange',()=>{closeMenu();fullscreen.textContent=document.fullscreenElement===panel?'Exit full screen':'Full screen';resize();});
 
     function closeSession(session) {
       if (session && canUse()) fetch(sessionURL + "?id=" + encodeURIComponent(session), {
@@ -228,6 +247,7 @@
     return {
       reset,
       navigate(page) {
+        if (page !== pageName) closeMenu();
         if (!canUse() || hosting && page !== pageName) {
           if (id || available || checking || connecting) reset();
         } else if (page === pageName && !id && !available) {

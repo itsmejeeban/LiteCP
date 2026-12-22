@@ -89,7 +89,7 @@
  install?.addEventListener('click',async()=>{
   if(!latest||updateState==='running'||starting)return;
   const selected=latest;
-  if(!await window.LiteCPDialogs.confirm(`Install LiteCP ${selected}? The panel will restart and you may need to sign in again. Hosted websites remain online. Recovery copies from verified updates follow the retention limit in Restore Points.`,{title:'Update LiteCP',confirmText:'Update LiteCP'}))return;
+  if(!await window.LiteCPDialogs.confirm(`Install LiteCP ${selected}? The panel will restart and you may need to sign in again. Installing a missing PHP extension may reload the affected PHP-FPM service. Recovery copies from verified updates follow the retention limit in Restore Points.`,{title:'Update LiteCP',confirmText:'Update LiteCP'}))return;
   if(selected!==latest||updateState==='running'||starting)return;
   starting=true;installRequest++;syncInstall();
   try{

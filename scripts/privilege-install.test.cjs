@@ -50,6 +50,12 @@ test('hosting terminal image is prepared on install and during update preflight'
  const image=read('hosting_terminal.go').match(/hostingTerminalImage\s*=\s*"([^"]+)"/)[1];
  assert.ok(prepare.split(/\r?\n/).includes('image='+image));
 });
+test("older panel updaters can invoke Sodium setup from the downloaded release", () => {
+ const services = read("scripts/install-privilege-services.sh");
+ const preflight = services.slice(services.indexOf("if (( prepare_only )); then"), services.indexOf("[[ $prepare_only == 0 ]] || exit 0"));
+ assert.match(preflight, /bash "\$source_dir\/scripts\/install-missing-php-sodium\.sh" \|\|\s+printf 'Warning:/);
+ assert.ok(read("scripts/install-missing-php-sodium.sh").includes("remi-safe"));
+});
 test('broker routes are explicit and only the authenticated terminal session is included',()=>{
  const policy=JSON.parse(read('deploy/broker-operations.json'));
  const routes=[...read('main.go').matchAll(/mux\.HandleFunc\("([^"]+)"/g)].map(match=>match[1]).filter(path=>path!=='/api/terminal');

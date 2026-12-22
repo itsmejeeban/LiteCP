@@ -6,6 +6,8 @@ The list combines actual loaded modules with extension packages from configured 
 
 LiteCP enables and checks Sodium for CLI and PHP-FPM when it installs a PHP version. Ubuntu provides it in its standard PHP packages. AlmaLinux uses Remi's versioned Sodium package, and the PHP 7.3 compatibility image includes Sodium from its base image.
 
+Panel updates on AlmaLinux also install missing Sodium packages for existing Remi PHP runtimes. DNF may update packages in the same runtime to match the installed extension. LiteCP checks and reloads each affected active PHP-FPM service. If Sodium setup fails, the panel update continues and records a warning in the update journal.
+
 Installed baseline packages and core/runtime modules are protected from removal in this catalogue. PHP 7.3 container modules remain image-managed. Native runtime extension packages can be installed individually with confirmation; removing optional packages uses the package manager's non-cascading removal command. PHP-FPM restarts for that version, affecting all sites that use it. Package actions verify package state; the loaded module inventory is refreshed separately. A package providing a disabled module may require configuration before it appears loaded.
 
 Availability is restricted to configured repositories and installed PHP versions, not every third-party or source-only PHP extension. Repository metadata must already be available (DNF uses its cache); refresh host repository metadata if the catalogue is stale. Runtime, developer/debug, and embedded-server packages are excluded. Package names are validated against the exact runtime prefix and rechecked against the catalogue on mutation.
