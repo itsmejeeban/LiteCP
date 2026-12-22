@@ -485,12 +485,30 @@ func (a *App) extractArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if !publicHostingFilePaths(w, r, *site, &input.Destination, &input.Path) {
-		return
+	home := ""
+	if usesHostingHome(r) {
+		_, sourceErr := publicHostingFilePath(input.Path, false)
+		_, destinationErr := publicHostingFilePath(input.Destination, true)
+		if sourceErr != nil || destinationErr != nil {
+			var err error
+			home, err = checkedHostingHome(*site)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		} else if !publicHostingFilePaths(w, r, *site, &input.Destination, &input.Path) {
+			return
+		}
 	}
 	ctx, cancel, finish := fileOperationResponse(w, r)
 	defer cancel()
-	if err := a.system.ExtractManagedArchive(ctx, *site, input.Path, input.Destination, input.OverwriteConfirmed); err != nil {
+	var err error
+	if home != "" {
+		err = extractHostingHomeArchive(ctx, *site, home, input.Path, input.Destination)
+	} else {
+		err = a.system.ExtractManagedArchive(ctx, *site, input.Path, input.Destination, input.OverwriteConfirmed)
+	}
+	if err != nil {
 		finish(0, nil, err)
 		return
 	}

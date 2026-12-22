@@ -23,8 +23,7 @@
   }
   const htmlFile=entry=>editableFile(entry)&&/\.html?$/i.test(entry.name);
   const extractableFile=entry=>entry?.type==="file"&&/\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?)$/i.test(entry.name);
-  const webRootActions = new Set(["copy","chmod","extract"]);
-  const homeFileActions = new Set(["move","rename","delete","archive"]);
+  const homeFileActions = new Set(["copy","move","rename","delete","archive"]);
   const protectedHomePaths = new Set(["","public_html","public_ftp","tmp"]);
   function isWebRootPath(listing, path, includeRoot = false) {
     return !listing?.hostingHome || Boolean(listing.publicPath && (
@@ -33,14 +32,17 @@
   }
   function allowsFileAction(listing, action, items) {
     if (!listing?.hostingHome) return true;
-    if (webRootActions.has(action)) return items.every(item => isWebRootPath(listing,item.path));
+    if (action === "chmod") return items.every(item => isWebRootPath(listing,item.path));
     if (homeFileActions.has(action)) return items.every(item => !protectedHomePaths.has(item.path));
     return true;
   }
-  function canMoveFiles(listing, paths, destination) {
+  function canTransferFiles(listing, paths, destination, action = "move") {
     return paths.length > 0 &&
       paths.every(path => destination !== path && !destination.startsWith(path + "/") && destination !== path.split("/").slice(0,-1).join("/")) &&
-      allowsFileAction(listing,"move",paths.map(path=>({path})));
+      allowsFileAction(listing,action,paths.map(path=>({path})));
+  }
+  function canReplaceArchiveFiles(listing, source, destination) {
+    return isWebRootPath(listing,source) && isWebRootPath(listing,destination,true);
   }
   function restorePath(listing, entry, value) {
     if (!String(value || "").trim()) return "";
@@ -72,7 +74,7 @@
     if (batch.length) batches.push(batch);
     return batches;
   }
-  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction,canMoveFiles,restorePath};
+  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction,canTransferFiles,canReplaceArchiveFiles,restorePath};
   if (typeof document === "undefined") return;
   const cp = window.LiteCP, $ = s => document.querySelector(s), esc = cp.escapeHTML;
   const page = $('[data-page-view="files"]'), panel = $(".file-manager-panel");
@@ -130,11 +132,6 @@
   let listing = null, selected = new Set(), folders = new Map(), expanded = new Set([""]), loadingFolders = new Set(), folderErrors = new Map(), site = "", view = "list", descending = false, history = [], historyIndex = -1, historyNavigation = false, lastIndex = -1;
   const displayPath = (path = "") => (listing?.home || "/public").replace(/\/$/, "") + (path ? "/" + path : "") || "/";
   const inputPath = value => normalizePath(value, listing?.home || "/public");
-  const webRootDestination = value => {
-    const path = inputPath(value);
-    if (!isWebRootPath(listing,path,true)) throw new Error("Choose a destination inside the web root (" + listing.publicPath + ").");
-    return path;
-  };
   let searchRequest = 0;
   const siteID = () => $("#fileSiteSelect").value;
   const rows = () => prepareEntries(listing?.entries || [], $("#fileSearch").value, $("#showHidden").checked, $("#fileSort").value, descending);
@@ -496,8 +493,8 @@
       const copying=name==="copy";
       openDialog({title:copying ? "Copy" : "Move",description:"Choose an existing destination folder. Items keep their names.",fields:pathList("Selected items",items)+pathField("Destination folder","destination",displayPath(currentPath)),submit:copying ? "Copy Files" : "Move Files",perform:async form=>{
         const paths=items.map(item=>item.path);
-        const destination=copying ? webRootDestination(form.get("destination")) : inputPath(form.get("destination"));
-        if (!copying && listing?.hostingHome && !canMoveFiles(listing,paths,destination)) {
+        const destination=inputPath(form.get("destination"));
+        if (listing?.hostingHome && !canTransferFiles(listing,paths,destination,name)) {
           throw new Error("Choose a different folder outside the selected items.");
         }
         await api("/api/files/transfer","POST",{paths,destination,operation:name});
@@ -512,7 +509,44 @@
       boxes.forEach(box=>box.onchange=()=>{modeInput.value="0"+boxes.reduce((mode,b)=>mode+(b.checked ? Number(b.dataset.modeBit) : 0),0).toString(8).padStart(3,"0");update();}); return;
     }
     if (name==="archive") { const work=archiveProgress(),extensions={zip:".zip",tar:".tar","tar.gz":".tar.gz","tar.bz2":".tar.bz2"};openDialog({title:"Compress",description:"",fields:`<div class="fm-path-list"><strong>Compression Type:</strong>${[["zip","Zip Archive"],["tar","Tar Archive"],["tar.gz","GZiped Tar Archive"],["tar.bz2","Bzip2ed Tar Archive"]].map(([value,label])=>`<label><input type="radio" name="compression" value="${value}" ${value==="zip" ? "checked" : ""}> ${label}</label>`).join("")}</div>`+pathList("Files to compress:",items)+field("Archive name:","name","archive.zip")+work.fields,onCancel:()=>work.cancel(),submit:"Compress Files",perform:async form=>{let target=filename(form.get("name")),suffix=extensions[form.get("compression")];if(!suffix)throw new Error("Choose an archive format.");target=target.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+suffix;await work.run(cp.fileManagerURL("/api/files/archive"),{siteId:activeSite,paths:items.map(x=>x.path),destination:join(currentPath,target)});await refresh();}});dialog.querySelectorAll('[name="compression"]').forEach(input=>input.onchange=()=>{const name=dialog.querySelector('[name="name"]');name.value=name.value.replace(/\.(tar\.bz2|tar\.gz|tbz2?|tgz|zip|tar)$/i,"")+extensions[input.value];});return; }
-    if (name==="extract") { const work=archiveProgress();openDialog({title:"Extract",description:"Existing files are replaced only after your confirmation.",fields:pathList("File to extract:",[item])+pathField("Enter the path you wish to extract the files to:","destination",displayPath(currentPath))+work.fields,onCancel:()=>work.cancel(),submit:"Extract Files",perform:async form=>{const destination=webRootDestination(form.get("destination"));try{await work.run(cp.fileManagerURL("/api/files/extract"),{siteId:activeSite,path:item.path,destination,overwriteConfirmed:form.get("confirmReplacement")===destination});}catch(error){if(error.message.startsWith("Replacement confirmation required.")){const body=dialog.querySelector(".fm-dialog-body");body.querySelector("[data-extract-confirm]")?.remove();const label=document.createElement("label");label.dataset.extractConfirm="";label.className="fm-field";const checkbox=document.createElement("input");checkbox.type="checkbox";checkbox.name="confirmReplacement";checkbox.value=destination;label.append(checkbox,document.createTextNode(" I confirm replacement of the existing files listed below. Click Extract Files again to continue."));body.insertBefore(label,body.querySelector(".fm-error"));}throw error;}folders.clear();await refresh();}}); return; }
+    if (name==="extract") {
+      if (!extractableFile(item)) return;
+      const work=archiveProgress(), archiveListing=listing;
+      const replacementHint = archiveListing?.hostingHome
+        ? "Choose an existing folder. Extraction involving private folders stops if a file or folder with the same name already exists at the destination."
+        : "Existing files are replaced only after your confirmation.";
+      openDialog({
+        title:"Extract",description:replacementHint,
+        fields:pathList("Archive",[item])+pathField("Destination folder","destination",displayPath(currentPath))+work.fields,
+        onCancel:()=>work.cancel(),submit:"Extract Files",perform:async form=>{
+          const destination=normalizePath(form.get("destination"),archiveListing?.home || "/public");
+          const allowReplacement=canReplaceArchiveFiles(archiveListing,item.path,destination);
+          try {
+            await work.run(cp.fileManagerURL("/api/files/extract"),{
+              siteId:activeSite,path:item.path,destination,
+              overwriteConfirmed:allowReplacement && form.get("confirmReplacement")===destination
+            });
+          } catch (error) {
+            if (allowReplacement && error.message.startsWith("Replacement confirmation required.")) {
+              const body=dialog.querySelector(".fm-dialog-body");
+              body.querySelector("[data-extract-confirm]")?.remove();
+              const label=document.createElement("label");
+              label.dataset.extractConfirm="";label.className="fm-field";
+              const checkbox=document.createElement("input");
+              checkbox.type="checkbox";checkbox.name="confirmReplacement";checkbox.value=destination;
+              label.append(checkbox,document.createTextNode(" Replace the existing files listed below."));
+              body.insertBefore(label,body.querySelector(".fm-error"));
+            }
+            throw error;
+          }
+          folders.clear();folderErrors.clear();await refresh();
+        }
+      });
+      dialog.querySelector('[name="destination"]').addEventListener("input",()=>{
+        dialog.querySelector("[data-extract-confirm]")?.remove();
+      });
+      return;
+    }
     if (name==="delete") { openDialog({title:"Trash",description:"Are you sure you want to move the following files to the trash?",fields:pathList("",items),submit:"Confirm",danger:true,perform:async()=>{try {for(const entry of items)await api("/api/files","DELETE",{path:entry.path});} finally {folders.clear();await refresh();}}}); return; }
     if (name==="empty-trash") openDialog({title:"Permanently empty Trash?",description:"Every item in this website’s Trash will be permanently removed. This cannot be undone.",fields:field("Type EMPTY to confirm","confirmation"),submit:"Delete permanently",danger:true,perform:async form=>{if(form.get("confirmation")!=="EMPTY")throw new Error("Type EMPTY exactly to confirm.");await api("/api/files/trash","DELETE",{id:""});await showTrash();}});
   }
@@ -648,13 +682,13 @@
   page.addEventListener('dragend',()=>{internalDrag=null;clearDropHighlight();});
   page.addEventListener('dragover',event=>{
     if(!internalDrag)return;const target=dropDirectory(event.target);clearDropHighlight();
-    if(target&&siteID()===internalDrag.site&&canMoveFiles(listing,internalDrag.paths,target.path)){event.preventDefault();event.dataTransfer.dropEffect='move';target.node.classList.add('fm-drop-target');}
+    if(target&&siteID()===internalDrag.site&&canTransferFiles(listing,internalDrag.paths,target.path)){event.preventDefault();event.dataTransfer.dropEffect='move';target.node.classList.add('fm-drop-target');}
     else event.dataTransfer.dropEffect='none';
   });
   page.addEventListener('drop',async event=>{
     if(!internalDrag)return;event.preventDefault();event.stopPropagation();
     const drag=internalDrag,target=dropDirectory(event.target);internalDrag=null;clearDropHighlight();
-    if(movePending||!target||siteID()!==drag.site||cp.path()!==drag.source||!canMoveFiles(listing,drag.paths,target.path))return;
+    if(movePending||!target||siteID()!==drag.site||cp.path()!==drag.source||!canTransferFiles(listing,drag.paths,target.path))return;
     movePending=true;
     try{
       if(!await window.LiteCPDialogs.confirm(`Move ${drag.paths.length} selected item(s) into ${displayPath(target.path)}?`))return;

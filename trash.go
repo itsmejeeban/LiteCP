@@ -587,24 +587,25 @@ func (a *App) transferFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
+	home := ""
+	if usesHostingHome(r) {
+		var err error
+		home, err = checkedHostingHome(*site)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	var err error
 	switch input.Operation {
 	case "copy":
-		paths := make([]*string, len(input.Paths))
-		for index := range input.Paths {
-			paths[index] = &input.Paths[index]
+		if home != "" {
+			err = copyHostingHomePaths(r.Context(), home, *site, input.Paths, input.Destination)
+		} else {
+			err = a.system.CopyManagedPaths(r.Context(), *site, input.Paths, input.Destination)
 		}
-		if !publicHostingFilePaths(w, r, *site, &input.Destination, paths...) {
-			return
-		}
-		err = a.system.CopyManagedPaths(r.Context(), *site, input.Paths, input.Destination)
 	case "move":
-		if usesHostingHome(r) {
-			home, homeErr := checkedHostingHome(*site)
-			if homeErr != nil {
-				writeError(w, http.StatusBadRequest, homeErr.Error())
-				return
-			}
+		if home != "" {
 			err = moveHostingHomePaths(home, input.Paths, input.Destination, site.RuntimeUID)
 		} else {
 			err = a.system.MoveManagedPaths(*site, input.Paths, input.Destination)

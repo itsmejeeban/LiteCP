@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { normalizePath, kind, prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction,canMoveFiles,restorePath } = require('../web/file-manager.js');
+const { normalizePath, kind, prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction,canTransferFiles,canReplaceArchiveFiles,restorePath } = require('../web/file-manager.js');
 
 function fileManagerURLFor(role) {
   const app = fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
@@ -74,41 +74,53 @@ test('hosting file operations use home scope while administrator requests keep t
   assert.equal(request.searchParams.get('scope'),'home');
 });
 
-test('private file actions enable requested operations while preserving structural folders and public-only actions', () => {
+test('private file actions include copy and extract while structural folders stay protected', () => {
   const home = {hostingHome:true,publicPath:'public_html',path:''};
   const privateFile = {path:'settings.php'};
   const publicFile = {path:'public_html/index.php'};
   assert.equal(isWebRootPath(home,'public_html',true),true);
   assert.equal(isWebRootPath(home,'public_html'),false);
   assert.equal(isWebRootPath(home,'public_html_extra/main.php'),false);
-  for (const action of ['upload','new-folder','new-file','edit','download','move','rename','delete','archive']) {
+  for (const action of ['upload','new-folder','new-file','edit','download','copy','move','rename','delete','archive','extract']) {
     assert.equal(allowsFileAction(home,action,[privateFile]),true,action);
     assert.equal(allowsFileAction(home,action,[publicFile]),true,action);
   }
-  for (const action of ['move','rename','delete','archive']) {
+  for (const action of ['copy','move','rename','delete','archive']) {
     for (const path of ['','public_html','public_ftp','tmp']) {
       assert.equal(allowsFileAction(home,action,[privateFile,{path}]),false,action+' '+path);
     }
     assert.equal(allowsFileAction(home,action,[{path:'tmp/own.txt'}]),true,action);
   }
-  for (const action of ['copy','chmod','extract']) {
-    assert.equal(allowsFileAction(home,action,[privateFile,publicFile]),false,action);
-    assert.equal(allowsFileAction(home,action,[publicFile]),true,action);
-    assert.equal(allowsFileAction({},action,[privateFile]),true,action);
+  assert.equal(allowsFileAction(home,'copy',[privateFile,publicFile]),true);
+  assert.equal(allowsFileAction(home,'chmod',[privateFile,publicFile]),false);
+  assert.equal(allowsFileAction(home,'chmod',[publicFile]),true);
+  assert.equal(allowsFileAction({},'chmod',[privateFile]),true);
+});
+
+test('copy and move destinations accept private folders, public folders and the website home', () => {
+  const home={hostingHome:true,publicPath:'public_html'};
+  for (const action of ['copy','move']) {
+    assert.equal(canTransferFiles(home,['private/folder'],'public_html',action),true);
+    assert.equal(canTransferFiles(home,['public_html/site.txt','private/settings.txt'],'',action),true);
+    assert.equal(canTransferFiles(home,['public_html/site.txt'],'private',action),true);
+    assert.equal(canTransferFiles(home,['private/folder'],'private',action),false);
+    assert.equal(canTransferFiles(home,['private/nested/report.txt'],'private/nested',action),false);
+    assert.equal(canTransferFiles(home,['private/folder'],'private/folder',action),false);
+    assert.equal(canTransferFiles(home,['private/folder'],'private/folder/subfolder',action),false);
+    assert.equal(canTransferFiles(home,['tmp'],'private',action),false);
+    assert.equal(canTransferFiles(home,[],'private',action),false);
   }
 });
 
-test('drag-to-move allows private folders, public folders and the website home', () => {
+test('scoped archive replacement requires a public source and public destination', () => {
   const home={hostingHome:true,publicPath:'public_html'};
-  assert.equal(canMoveFiles(home,['private/folder'],'public_html'),true);
-  assert.equal(canMoveFiles(home,['public_html/site.txt','private/settings.txt'],''),true);
-  assert.equal(canMoveFiles(home,['public_html/site.txt'],'private'),true);
-  assert.equal(canMoveFiles(home,['private/folder'],'private'),false);
-  assert.equal(canMoveFiles(home,['private/nested/report.txt'],'private/nested'),false);
-  assert.equal(canMoveFiles(home,['private/folder'],'private/folder'),false);
-  assert.equal(canMoveFiles(home,['private/folder'],'private/folder/subfolder'),false);
-  assert.equal(canMoveFiles(home,['tmp'],'private'),false);
-  assert.equal(canMoveFiles(home,[],'private'),false);
+  assert.equal(canReplaceArchiveFiles(home,'public_html/files.zip','public_html'),true);
+  assert.equal(canReplaceArchiveFiles(home,'public_html/files.zip','public_html/uploads'),true);
+  assert.equal(canReplaceArchiveFiles(home,'private/files.zip','public_html'),false);
+  assert.equal(canReplaceArchiveFiles(home,'public_html/files.zip','private'),false);
+  assert.equal(canReplaceArchiveFiles(home,'private/files.zip',''),false);
+  assert.equal(canReplaceArchiveFiles(home,'public_html_backup/files.zip','public_html'),false);
+  assert.equal(canReplaceArchiveFiles({},'files.zip','extract'),true);
 });
 
 test('a hosting Trash restore path supports private records and retains legacy public scope', () => {

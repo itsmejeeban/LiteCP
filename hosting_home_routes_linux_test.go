@@ -138,6 +138,29 @@ func TestHostingHomeFileManagerRoutes(t *testing.T) {
 		}
 	}
 
+	request("POST", "/transfer"+scope, `{"siteId":"home-fixture","operation":"copy","paths":["moved/renamed.txt"],"destination":"private"}`, nil, http.StatusOK)
+	request("GET", "/content"+query+"&path=private/renamed.txt", "", nil, http.StatusOK)
+	request("GET", "/content"+query+"&path=moved/renamed.txt", "", nil, http.StatusOK)
+	request("POST", "/transfer"+scope, `{"siteId":"home-fixture","operation":"copy","paths":["moved/renamed.txt"],"destination":"ssl"}`, nil, http.StatusBadRequest)
+	request("POST", "/transfer"+scope, `{"siteId":"another-website","operation":"copy","paths":["moved/renamed.txt"],"destination":"private"}`, nil, http.StatusNotFound)
+	request("POST", "/directory"+scope, `{"siteId":"home-fixture","path":"private","name":"unpacked"}`, nil, http.StatusCreated)
+	request("POST", "/extract"+scope, `{"siteId":"home-fixture","path":"home-copy.zip","destination":"private/unpacked"}`, nil, http.StatusOK)
+	extracted := request("GET", "/download"+query+"&path=private/unpacked/moved/renamed.txt", "", nil, http.StatusOK)
+	if extracted.Body.String() != "updated" {
+		t.Fatalf("unexpected private extracted content: %s", extracted.Body)
+	}
+	request("POST", "/extract"+scope, `{"siteId":"home-fixture","path":"home-copy.zip","destination":"private/unpacked","overwriteConfirmed":true}`, nil, http.StatusBadRequest)
+	request("POST", "/extract"+scope, `{"siteId":"home-fixture","path":"home-copy.zip","destination":"ssl"}`, nil, http.StatusBadRequest)
+	request("POST", "/extract"+scope, `{"siteId":"another-website","path":"home-copy.zip","destination":"private"}`, nil, http.StatusNotFound)
+
+	// Public-to-public extraction still supports the existing overwrite confirmation.
+	request("POST", "/archive", `{"siteId":"home-fixture","paths":["index.txt"],"destination":"public-copy.zip"}`, nil, http.StatusCreated)
+	conflict := request("POST", "/extract"+scope, `{"siteId":"home-fixture","path":"public_html/public-copy.zip","destination":"public_html"}`, nil, http.StatusBadRequest)
+	if !strings.Contains(conflict.Body.String(), "Replacement confirmation required.") {
+		t.Fatalf("expected public extraction confirmation: %s", conflict.Body)
+	}
+	request("POST", "/extract"+scope, `{"siteId":"home-fixture","path":"public_html/public-copy.zip","destination":"public_html","overwriteConfirmed":true}`, nil, http.StatusOK)
+
 	request("DELETE", scope, `{"siteId":"home-fixture","path":"ssl"}`, nil, http.StatusBadRequest)
 	request("DELETE", scope, `{"siteId":"another-website","path":"moved"}`, nil, http.StatusNotFound)
 	privateRemove := request("DELETE", scope, `{"siteId":"home-fixture","path":"moved/renamed.txt"}`, nil, http.StatusOK)

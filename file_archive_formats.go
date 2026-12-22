@@ -127,6 +127,10 @@ func (reader archiveContextReader) Read(data []byte) (int, error) {
 // TAR formats are converted to a bounded private ZIP for the existing
 // transactional extractor. Validation/rollback and no-follow writes stay shared.
 func openManagedArchiveReader(ctx context.Context, file *os.File, size int64, name, dataDir string) (*zip.Reader, func(), error) {
+	return openManagedArchiveReaderWithValidation(ctx, file, size, name, dataDir, nil)
+}
+
+func openManagedArchiveReaderWithValidation(ctx context.Context, file *os.File, size int64, name, dataDir string, validateTarPath func(string) error) (*zip.Reader, func(), error) {
 	noop := func() {}
 	format := managedArchiveFormat(name)
 	if format == "zip" || format == "" {
@@ -170,6 +174,11 @@ func openManagedArchiveReader(ctx context.Context, file *os.File, size int64, na
 		}
 		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA && header.Typeflag != tar.TypeDir {
 			return fail(errors.New("archive links and special files are not supported"))
+		}
+		if validateTarPath != nil {
+			if err := validateTarPath(header.Name); err != nil {
+				return fail(err)
+			}
 		}
 		clean := path.Clean(header.Name)
 		if clean == "." && header.Typeflag == tar.TypeDir {
