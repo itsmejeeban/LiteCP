@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.30"
+LITECP_VERSION="8.0.31"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -296,6 +296,13 @@ exec /usr/bin/podman exec --user ${WEB_UID}:${WEB_GID} litecp-php73 php "\$@"
 EOF
   chmod 0755 /usr/local/bin/litecp-php73
   PHP_UNITS=("litecp-php73-fpm" "${PHP_UNITS[@]}")
+fi
+
+info "Preparing the hosting account terminal"
+if bash "${SCRIPT_DIR}/prepare-hosting-terminal.sh"; then
+  success "Hosting terminal image is available."
+else
+  warn "Hosting terminal setup failed. Installation will continue. Review the console output before retrying."
 fi
 
 info "Building the LiteCP single-binary service"

@@ -44,11 +44,14 @@ Existing Makefile and update.bat remain the build/update entry points.
 
 Hosting accounts open **Terminal** in their own sidebar and connect with their current HTTPS session. The isolated shell starts in `/site`, which contains the assigned website's public document root. The shell runs under that website's UID and GID. Its container has a read-only root filesystem, temporary scratch space, and networking disabled. PHP runtimes and tools installed on the host are outside the container.
 
-To enable hosting terminals, install Podman 4.9 or newer on the Linux server. As root, provision a trusted local shell image for LiteCP. For example:
+Starting with LiteCP 8.0.31, new installs and panel updates automatically provision the hosting terminal image. They install Podman from the system package repositories when it is missing and reuse an existing image tagged `localhost/litecp-hosting-terminal:1`. A setup failure leaves the terminal unavailable and the panel installation or update continues. Check the installer console or `journalctl -u litecp-panel-update` for the setup error.
+
+The terminal requires Podman 4.9 or newer. Ubuntu 22.04's stock Podman package is older than this minimum. With a compatible Podman installed, an administrator can also provision or refresh the image manually as root:
 
 ```sh
-podman pull docker.io/library/alpine:3.23
-podman tag docker.io/library/alpine:3.23 localhost/litecp-hosting-terminal:1
+env HOME=/root CONTAINERS_CONF=/dev/null /usr/bin/podman --remote=false pull docker.io/library/alpine:3.23
+env HOME=/root CONTAINERS_CONF=/dev/null /usr/bin/podman --remote=false tag \
+  docker.io/library/alpine:3.23 localhost/litecp-hosting-terminal:1
 ```
 
 The website needs a working hosting account runtime, a dedicated site UID and GID, and a document root that passes LiteCP's file isolation checks. On systems with SELinux, the active policy must allow the container's normal label to access the managed document root. The terminal leaves existing file labels in place. If the isolation checks or container startup fail, LiteCP returns an error. Review the LiteCP broker journal and the `litecp-tenant-terminal-*.service` journal entries.

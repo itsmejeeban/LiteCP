@@ -57,6 +57,12 @@ if [[ ! -e /etc/litecp/frontend.env ]]; then
 fi
 echo 'Checking the candidate unprivileged web sandbox before replacing service units...'
 bash "$source_dir/scripts/check-web-sandbox.sh" "$source_dir/deploy/litecp.service"
+# The running version's updater invokes this preflight from the candidate
+# release before stopping the panel, including when upgrading from 8.0.29.
+if (( prepare_only )); then
+  bash "$source_dir/scripts/prepare-hosting-terminal.sh" ||
+    printf 'Warning: Hosting terminal setup failed. The panel update can continue.\n' >&2
+fi
 [[ $prepare_only == 0 ]] || exit 0
 recovery=${LITECP_SERVICE_BACKUP_DIR:-}
 if [[ -z $recovery ]]; then

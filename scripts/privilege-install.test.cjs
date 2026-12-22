@@ -40,6 +40,16 @@ test('all installation and update entry points install the split and preserve ro
  const check=read('scripts/check-privilege-services.sh');
  for(const signal of ['MainPID','Uid:','CapEff:','NoNewPrivs:','/api/version'])assert.ok(check.includes(signal),signal);
 });
+test('hosting terminal image is prepared on install and during update preflight',()=>{
+ const install=read('scripts/install.sh');
+ assert.match(install,/if bash "\$\{SCRIPT_DIR\}\/prepare-hosting-terminal\.sh"; then[\s\S]*?else\s+warn /);
+ const services=read('scripts/install-privilege-services.sh');
+ assert.match(services,/if \(\( prepare_only \)\); then\s+bash "\$source_dir\/scripts\/prepare-hosting-terminal\.sh" \|\|\s+printf 'Warning:/);
+ assert.ok(services.indexOf('/scripts/prepare-hosting-terminal.sh')<services.indexOf('[[ $prepare_only == 0 ]] || exit 0'));
+ const prepare=read('scripts/prepare-hosting-terminal.sh');
+ const image=read('hosting_terminal.go').match(/hostingTerminalImage\s*=\s*"([^"]+)"/)[1];
+ assert.ok(prepare.split(/\r?\n/).includes('image='+image));
+});
 test('broker routes are explicit and only the authenticated terminal session is included',()=>{
  const policy=JSON.parse(read('deploy/broker-operations.json'));
  const routes=[...read('main.go').matchAll(/mux\.HandleFunc\("([^"]+)"/g)].map(match=>match[1]).filter(path=>path!=='/api/terminal');
