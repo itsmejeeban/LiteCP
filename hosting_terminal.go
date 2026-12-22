@@ -127,15 +127,17 @@ func (a *App) hostingTerminalCapabilities(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"available": reason == "", "reason": reason})
 }
 
-func hostingTerminalArgs(socket, name string, site Site) []string {
+func hostingTerminalArgs(socket, name string, site Site, privateEntries []string) []string {
+	entries, _ := json.Marshal(privateEntries)
 	return []string{"--quiet", "--collect", "--service-type=exec",
 		"--unit=" + name, "--property=RuntimeMaxSec=1800", "--property=TimeoutStopSec=10",
 		"--property=ExecStopPost=-/usr/bin/podman --remote=false rm --force --ignore " + name,
 		"--", "/usr/bin/python3", "-I", "-u", "-c", hostingTerminalPTY, socket, name,
-		site.Root, strconv.Itoa(site.RuntimeUID), strconv.Itoa(site.RuntimeGID), hostingTerminalImage}
+		site.Root, strconv.Itoa(site.RuntimeUID), strconv.Itoa(site.RuntimeGID), hostingTerminalImage,
+		base64.StdEncoding.EncodeToString(entries)}
 }
 
-func startHostingTerminalBridge(ctx context.Context, id string, site Site) (*net.UnixConn, error) {
+func startHostingTerminalBridge(ctx context.Context, id string, site Site, privateEntries []string) (*net.UnixConn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp("/run/litecp", "hosting-terminal-")
@@ -154,7 +156,7 @@ func startHostingTerminalBridge(ctx context.Context, id string, site Site) (*net
 	stopListening := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stopListening()
 	name := "litecp-tenant-terminal-" + hex.EncodeToString([]byte(id))
-	if _, err := runCommand(ctx, 8*time.Second, "systemd-run", hostingTerminalArgs(socket, name, site)...); err != nil {
+	if _, err := runCommand(ctx, 8*time.Second, "systemd-run", hostingTerminalArgs(socket, name, site, privateEntries)...); err != nil {
 		return nil, err
 	}
 	bridge, err := listener.AcceptUnix()
@@ -307,14 +309,24 @@ func (a *App) openHostingTerminal(w http.ResponseWriter, r *http.Request, accoun
 		closeHostingTerminals(func(_ string, current *hostingTerminal) bool { return current == session })
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	if err := checkHostingFilesystem(ctx, site); err != nil {
+	err = checkHostingFilesystem(ctx, site)
+	cancel()
+	if err != nil {
 		closeSession()
 		log.Printf("Hosting terminal filesystem preflight rejected: %v", err)
 		writeError(w, http.StatusConflict, "The website did not pass the terminal filesystem checks. Ask the administrator to review the LiteCP broker log.")
 		return
 	}
-	bridge, err := startHostingTerminalBridge(r.Context(), id, site)
+	ctx, cancel = context.WithTimeout(r.Context(), 10*time.Second)
+	privateEntries, err := hostingTerminalPrivateEntries(ctx, siteHome(site), site.RuntimeUID)
+	cancel()
+	if err != nil {
+		closeSession()
+		log.Printf("Hosting terminal private filesystem preflight rejected: %v", err)
+		writeError(w, http.StatusConflict, "The private website files could not be checked. Ask the administrator to review the LiteCP broker log.")
+		return
+	}
+	bridge, err := startHostingTerminalBridge(r.Context(), id, site, privateEntries)
 	if err != nil {
 		closeSession()
 		log.Printf("Hosting terminal startup failed: %v", err)

@@ -13,15 +13,24 @@ import termios
 import time
 
 
-def container_command(path, name, root, uid, gid, image):
+def container_command(path, name, root, uid, gid, image, encoded_private_entries):
+    home = os.path.dirname(root)
+    private_entries = json.loads(base64.b64decode(encoded_private_entries, validate=True)) or []
+    mounts = [(root, "/site"), (root, root)]
+    for name_in_home in private_entries:
+        entry = os.path.join(home, name_in_home)
+        mounts.append((entry, entry))
     # Construct shell expansions here so systemd does not expand them in Python's argv.
     dollar = chr(36)
     preflight = (
         f'test "{dollar}(id -u)" = "{dollar}1" && test "{dollar}(id -g)" = "{dollar}2" && '
-        f'test "{dollar}(pwd -P)" = /site && test -r . && test -w . && test -x . && '
-        f"""awk '{dollar}5 == "/site" {{mounted = 1}}
-                 index({dollar}5, "/site/") == 1 {{nested = 1}}
-                 END {{exit !(mounted && !nested)}}' /proc/self/mountinfo"""
+        f'test "{dollar}(pwd -P)" = "{dollar}3" && test -r . && test -w . && test -x . && '
+        f'test -r "{dollar}HOME" && test -x "{dollar}HOME" && test ! -w "{dollar}HOME" || exit 1; shift 3; '
+        f"""awk -v home="{dollar}HOME" '
+          BEGIN {{for (i = 1; i < ARGC; i++) {{needed[ARGV[i]] = 1; delete ARGV[i]}}}}
+          {dollar}5 in needed {{delete needed[{dollar}5]; next}}
+          {dollar}5 == home || index({dollar}5, home "/") == 1 || index({dollar}5, "/site/") == 1 {{unexpected = 1}}
+          END {{for (path in needed) exit 1; exit unexpected}}' "{dollar}@" < /proc/self/mountinfo"""
         " || exit 1; echo LITECP_HOSTING_SHELL_READY; exec /bin/sh -i"
     )
     return [
@@ -38,9 +47,14 @@ def container_command(path, name, root, uid, gid, image):
         "--image-volume=ignore", "--no-hosts", "--http-proxy=false",
         "--no-healthcheck", "--systemd=false", "--log-driver=none",
         "--pids-limit=64", "--memory=128m", "--cpus=0.5",
-        "--mount=type=bind,source=" + root + ",target=/site,bind-nonrecursive,bind-propagation=private",
-        "--workdir=/site", "--env=HOME=/tmp", "--env=TERM=xterm-256color", "--entrypoint=/bin/sh",
-        image, "-c", preflight, "litecp-hosting-terminal", uid, gid,
+        *[
+            f"--mount=type=bind,source={source},target={target},bind-nonrecursive,bind-propagation=private"
+            for source, target in mounts
+        ],
+        "--workdir=" + root, "--env=HOME=" + home, "--env=TERM=xterm-256color", "--entrypoint=/bin/sh",
+        image, "-c", preflight, "litecp-hosting-terminal", uid, gid, root,
+        # Linux escapes spaces in mountinfo's pathname fields.
+        *[target.replace(" ", "\\040") for _, target in mounts],
     ]
 
 
@@ -66,8 +80,8 @@ def wait_for_shell(master):
     raise RuntimeError("The isolated website shell did not start")
 
 
-def run(path, name, root, uid, gid, image):
-    command = container_command(path, name, root, uid, gid, image)
+def run(path, name, root, uid, gid, image, encoded_private_entries):
+    command = container_command(path, name, root, uid, gid, image, encoded_private_entries)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
         bridge.connect(path)
         pid, master = pty.fork()

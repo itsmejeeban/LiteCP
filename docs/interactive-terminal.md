@@ -42,7 +42,9 @@ Existing Makefile and update.bat remain the build/update entry points.
 
 ## Hosting account terminal
 
-Hosting accounts open **Terminal** in their own sidebar and connect with their current HTTPS session. The isolated shell starts in `/site`, which contains the assigned website's public document root. The shell runs under that website's UID and GID. Its container has a read-only root filesystem, temporary scratch space, and networking disabled. PHP runtimes and tools installed on the host are outside the container.
+Hosting accounts open **Terminal** in their own sidebar and connect with their current HTTPS session. The shell starts in `/home/litecp/<domain>/public_html`, which is also available at `/site`. Use `cd ..` or `cd ~` to reach the assigned website's private application files and folders. The shell runs under the website's UID and GID and keeps the site's existing file permissions.
+
+LiteCP mounts eligible site-owned files and directories individually inside a read-only home directory. Backups, logs, SSL, managed configuration, trash, and migration staging directories stay outside the terminal. Linked or special files and filesystem trees that fail the safety checks are excluded. Its container has a read-only root filesystem, temporary scratch space in `/tmp`, and networking disabled. PHP runtimes and tools installed on the host are outside the container.
 
 Starting with LiteCP 8.0.31, new installs and panel updates automatically provision the hosting terminal image. They install Podman from the system package repositories when it is missing and reuse an existing image tagged `localhost/litecp-hosting-terminal:1`. A setup failure leaves the terminal unavailable and the panel installation or update continues. Check the installer console or `journalctl -u litecp-panel-update` for the setup error.
 
@@ -54,6 +56,6 @@ env HOME=/root CONTAINERS_CONF=/dev/null /usr/bin/podman --remote=false tag \
   docker.io/library/alpine:3.23 localhost/litecp-hosting-terminal:1
 ```
 
-The website needs a working hosting account runtime, a dedicated site UID and GID, and a document root that passes LiteCP's file isolation checks. On systems with SELinux, the active policy must allow the container's normal label to access the managed document root. The terminal leaves existing file labels in place. If the isolation checks or container startup fail, LiteCP returns an error. Review the LiteCP broker journal and the `litecp-tenant-terminal-*.service` journal entries.
+The website needs a working hosting account runtime, a dedicated site UID and GID, and a document root that passes LiteCP's file isolation checks. On systems with SELinux, the active policy must allow the container's normal label to access the managed document root and eligible private paths under their existing labels. If the isolation checks or container startup fail, LiteCP returns an error. Review the LiteCP broker journal and the `litecp-tenant-terminal-*.service` journal entries.
 
 An account can open one terminal at a time. Sessions close on disconnect, sign-out, account disablement, password reset, or removal. Each session has a 30-minute maximum lifetime. Keep the local image current with security updates.
