@@ -161,6 +161,10 @@ func (s *System) ListTrash(site Site) ([]TrashEntry, error) {
 			result = append(result, entry)
 		}
 	}
+	return nameTrashEntries(result), nil
+}
+
+func nameTrashEntries(result []TrashEntry) []TrashEntry {
 	// Assign recognizable versions oldest first, including legacy payload entries.
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].DeletedAt.Equal(result[j].DeletedAt) {
@@ -181,8 +185,8 @@ func (s *System) ListTrash(site Site) ([]TrashEntry, error) {
 			result[i].Name = fmt.Sprintf("%s (v%d)%s", strings.TrimSuffix(name, ext), counts[name], ext)
 		}
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].DeletedAt.After(result[j].DeletedAt) })
-	return result, nil
+	sort.SliceStable(result, func(i, j int) bool { return result[i].DeletedAt.After(result[j].DeletedAt) })
+	return result
 }
 
 func (s *System) RestoreTrashEntry(site Site, id, destination string) (string, error) {
@@ -432,69 +436,115 @@ func validateBulkSelection(paths []string) error {
 	return nil
 }
 
+func (a *App) trashFileManagerPath(r *http.Request, site Site, relative string) (TrashEntry, error) {
+	if !usesHostingHome(r) {
+		return a.system.MoveManagedPathToTrash(site, relative)
+	}
+	home, err := checkedHostingHome(site)
+	if err != nil {
+		return TrashEntry{}, err
+	}
+	return trashHostingHomePath(home, site, relative)
+}
+
+const hostingHomeTrashPrefix = "home_"
+
+func isHostingHomeTrashID(id string) bool {
+	return len(id) == len(hostingHomeTrashPrefix)+16 && strings.HasPrefix(id, hostingHomeTrashPrefix) && safeSiteID(id) == id
+}
+
 func (a *App) trash(w http.ResponseWriter, r *http.Request) {
-	siteID := r.URL.Query().Get("siteId")
-	if r.Method != http.MethodGet {
-		var input struct{ SiteID, ID, Destination string }
+	var input struct{ SiteID, ID, Destination string }
+	switch r.Method {
+	case http.MethodGet:
+		input.SiteID = r.URL.Query().Get("siteId")
+	case http.MethodPost, http.MethodDelete:
 		if err := decodeJSON(r, &input); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		siteID = input.SiteID
-		site := a.hostingFileSite(r, siteID)
-		if site == nil {
-			writeError(w, http.StatusNotFound, "Website not found.")
-			return
-		}
-		switch r.Method {
-		case http.MethodPost:
-			if input.Destination != "" && !publicHostingFilePaths(w, r, *site, nil, &input.Destination) {
-				return
-			}
-			path, err := a.system.RestoreTrashEntry(*site, input.ID, input.Destination)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			a.store.AddActivity("File restored", site.Domain+": "+path, "success")
-			if usesHostingHome(r) {
-				path = hostingHomePublicPath + "/" + path
-			}
-			writeJSON(w, http.StatusOK, map[string]string{"path": path})
-		case http.MethodDelete:
-			if input.ID == "" {
-				if err := a.system.EmptyTrash(*site); err != nil {
-					writeError(w, http.StatusBadRequest, err.Error())
-					return
-				}
-				a.store.AddActivity("Trash emptied", site.Domain, "warning")
-			} else if err := a.system.DeleteTrashEntry(*site, input.ID); err != nil {
-				writeError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-		default:
-			w.Header().Set("Allow", "GET, POST, DELETE")
-			writeError(w, http.StatusMethodNotAllowed, "Method not allowed.")
-		}
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed.")
 		return
 	}
-	site := a.hostingFileSite(r, siteID)
+	site := a.hostingFileSite(r, input.SiteID)
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	entries, err := a.system.ListTrash(*site)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	home := ""
 	if usesHostingHome(r) {
-		for i := range entries {
-			entries[i].OriginalPath = hostingHomePublicPath + "/" + entries[i].OriginalPath
+		var err error
+		home, err = checkedHostingHome(*site)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	privateEntry := home != "" && isHostingHomeTrashID(input.ID)
+
+	switch r.Method {
+	case http.MethodGet:
+		entries, err := a.system.ListTrash(*site)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if home != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			for i := range entries {
+				entries[i].OriginalPath = hostingHomePublicPath + "/" + entries[i].OriginalPath
+			}
+			privateEntries, err := listHostingHomeTrash(home, *site)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			entries = nameTrashEntries(append(entries, privateEntries...))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	case http.MethodPost:
+		var restoredPath string
+		var err error
+		if privateEntry {
+			restoredPath, err = restoreHostingHomeTrash(home, *site, input.ID, input.Destination)
+		} else {
+			if input.Destination != "" && !publicHostingFilePaths(w, r, *site, nil, &input.Destination) {
+				return
+			}
+			restoredPath, err = a.system.RestoreTrashEntry(*site, input.ID, input.Destination)
+			if err == nil && home != "" {
+				restoredPath = hostingHomePublicPath + "/" + restoredPath
+			}
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		a.store.AddActivity("File restored", site.Domain+": "+restoredPath, "success")
+		writeJSON(w, http.StatusOK, map[string]string{"path": restoredPath})
+	case http.MethodDelete:
+		if home != "" && (privateEntry || input.ID == "") {
+			if err := purgeHostingHomeTrash(home, *site, input.ID); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		if input.ID == "" {
+			if err := a.system.EmptyTrash(*site); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			a.store.AddActivity("Trash emptied", site.Domain, "warning")
+		} else if !privateEntry {
+			if err := a.system.DeleteTrashEntry(*site, input.ID); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
 }
 
 func (a *App) createFile(w http.ResponseWriter, r *http.Request) {
@@ -537,19 +587,28 @@ func (a *App) transferFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	var paths []*string
-	for index := range input.Paths {
-		paths = append(paths, &input.Paths[index])
-	}
-	if !publicHostingFilePaths(w, r, *site, &input.Destination, paths...) {
-		return
-	}
 	var err error
 	switch input.Operation {
 	case "copy":
+		paths := make([]*string, len(input.Paths))
+		for index := range input.Paths {
+			paths[index] = &input.Paths[index]
+		}
+		if !publicHostingFilePaths(w, r, *site, &input.Destination, paths...) {
+			return
+		}
 		err = a.system.CopyManagedPaths(r.Context(), *site, input.Paths, input.Destination)
 	case "move":
-		err = a.system.MoveManagedPaths(*site, input.Paths, input.Destination)
+		if usesHostingHome(r) {
+			home, homeErr := checkedHostingHome(*site)
+			if homeErr != nil {
+				writeError(w, http.StatusBadRequest, homeErr.Error())
+				return
+			}
+			err = moveHostingHomePaths(home, input.Paths, input.Destination, site.RuntimeUID)
+		} else {
+			err = a.system.MoveManagedPaths(*site, input.Paths, input.Destination)
+		}
 	default:
 		writeError(w, http.StatusBadRequest, "Operation must be copy or move.")
 		return

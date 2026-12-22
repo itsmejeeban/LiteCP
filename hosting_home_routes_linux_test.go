@@ -114,7 +114,37 @@ func TestHostingHomeFileManagerRoutes(t *testing.T) {
 		t.Fatalf("unexpected selection ZIP: %v", err)
 	}
 
-	request("DELETE", scope, "{\"siteId\":\"home-fixture\",\"path\":\"private/settings.txt\"}", nil, http.StatusBadRequest)
+	request("POST", "/rename"+scope, `{"siteId":"home-fixture","path":"private/settings.txt","destination":"private/renamed.txt"}`, nil, http.StatusOK)
+	request("POST", "/rename"+scope, `{"siteId":"home-fixture","path":"public_html","destination":"new-root"}`, nil, http.StatusBadRequest)
+	request("POST", "/rename"+scope, `{"siteId":"home-fixture","path":"private/renamed.txt","destination":"ssl/restricted.txt"}`, nil, http.StatusBadRequest)
+	request("POST", "/directory"+scope, `{"siteId":"home-fixture","path":"","name":"moved"}`, nil, http.StatusCreated)
+	upload("public_html", "move-also.txt", "public content for the mixed move", http.StatusCreated)
+	request("POST", "/transfer"+scope, `{"siteId":"home-fixture","operation":"move","paths":["private/renamed.txt","public_html/move-also.txt"],"destination":"moved"}`, nil, http.StatusOK)
+	request("GET", "/content"+query+"&path=moved/renamed.txt", "", nil, http.StatusOK)
+	request("GET", "/content"+query+"&path=moved/move-also.txt", "", nil, http.StatusOK)
+	request("POST", "/archive"+scope, `{"siteId":"home-fixture","paths":["moved","public_html/index.txt"],"destination":"home-copy.zip"}`, nil, http.StatusCreated)
+	archive := request("GET", "/download"+query+"&path=home-copy.zip", "", nil, http.StatusOK)
+	backup, err := zip.NewReader(bytes.NewReader(archive.Body.Bytes()), int64(archive.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := map[string]bool{}
+	for _, entry := range backup.File {
+		members[entry.Name] = true
+	}
+	for _, expected := range []string{"moved/renamed.txt", "moved/move-also.txt", "public_html/index.txt"} {
+		if !members[expected] {
+			t.Errorf("private archive is missing %q: %v", expected, members)
+		}
+	}
+
+	request("DELETE", scope, `{"siteId":"home-fixture","path":"ssl"}`, nil, http.StatusBadRequest)
+	request("DELETE", scope, `{"siteId":"another-website","path":"moved"}`, nil, http.StatusNotFound)
+	privateRemove := request("DELETE", scope, `{"siteId":"home-fixture","path":"moved/renamed.txt"}`, nil, http.StatusOK)
+	var privateItem TrashEntry
+	if err := json.Unmarshal(privateRemove.Body.Bytes(), &privateItem); err != nil || !isHostingHomeTrashID(privateItem.ID) || privateItem.OriginalPath != "moved/renamed.txt" {
+		t.Fatalf("unexpected private Trash item: %s (%v)", privateRemove.Body, err)
+	}
 	// A public file trashed using the original API remains restorable in the home view.
 	removed := request("DELETE", "", "{\"siteId\":\"home-fixture\",\"path\":\"index.txt\"}", nil, http.StatusOK)
 	var item TrashEntry
@@ -122,9 +152,16 @@ func TestHostingHomeFileManagerRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	trash := request("GET", "/trash"+query, "", nil, http.StatusOK)
-	if !strings.Contains(trash.Body.String(), "\"originalPath\":\"public_html/index.txt\"") {
+	if !strings.Contains(trash.Body.String(), `"originalPath":"public_html/index.txt"`) ||
+		!strings.Contains(trash.Body.String(), `"originalPath":"moved/renamed.txt"`) {
 		t.Fatalf("unexpected Trash listing: %s", trash.Body)
 	}
+	privatePayload, err := json.Marshal(map[string]string{"siteId": site.ID, "id": privateItem.ID, "destination": "private/restored.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("POST", "/trash"+scope, string(privatePayload), nil, http.StatusOK)
+	request("GET", "/download"+query+"&path=private/restored.txt", "", nil, http.StatusOK)
 	payload, err := json.Marshal(map[string]string{"siteId": site.ID, "id": item.ID, "destination": "public_html/new-index.txt"})
 	if err != nil {
 		t.Fatal(err)

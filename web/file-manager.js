@@ -23,16 +23,33 @@
   }
   const htmlFile=entry=>editableFile(entry)&&/\.html?$/i.test(entry.name);
   const extractableFile=entry=>entry?.type==="file"&&/\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?)$/i.test(entry.name);
-  const webRootActions = new Set(["copy","move","rename","chmod","delete","archive","extract"]);
+  const webRootActions = new Set(["copy","chmod","extract"]);
+  const homeFileActions = new Set(["move","rename","delete","archive"]);
+  const protectedHomePaths = new Set(["","public_html","public_ftp","tmp"]);
   function isWebRootPath(listing, path, includeRoot = false) {
     return !listing?.hostingHome || Boolean(listing.publicPath && (
       path.startsWith(listing.publicPath + "/") || (includeRoot && path === listing.publicPath)
     ));
   }
   function allowsFileAction(listing, action, items) {
-    if (!listing?.hostingHome || !webRootActions.has(action)) return true;
-    if (items.some(item => !isWebRootPath(listing,item.path))) return false;
-    return action !== "archive" || isWebRootPath(listing, listing.path, true);
+    if (!listing?.hostingHome) return true;
+    if (webRootActions.has(action)) return items.every(item => isWebRootPath(listing,item.path));
+    if (homeFileActions.has(action)) return items.every(item => !protectedHomePaths.has(item.path));
+    return true;
+  }
+  function canMoveFiles(listing, paths, destination) {
+    return paths.length > 0 &&
+      paths.every(path => destination !== path && !destination.startsWith(path + "/") && destination !== path.split("/").slice(0,-1).join("/")) &&
+      allowsFileAction(listing,"move",paths.map(path=>({path})));
+  }
+  function restorePath(listing, entry, value) {
+    if (!String(value || "").trim()) return "";
+    const destination = normalizePath(value, listing?.home || "/public");
+    if (!destination) throw new Error("Enter a restore path including the file or folder name.");
+    if (listing?.hostingHome && !/^home_[a-zA-Z0-9_]{16}$/.test(entry.trashId) && !isWebRootPath(listing,destination)) {
+      throw new Error("Choose a restore path inside " + listing.publicPath + ".");
+    }
+    return destination;
   }
   function prepareEntries(entries, query, hidden, sort, descending) {
     return entries.filter(x => (hidden || !x.name.startsWith(".")) && x.name.toLowerCase().includes(query.toLowerCase())).sort((a,b) => {
@@ -55,7 +72,7 @@
     if (batch.length) batches.push(batch);
     return batches;
   }
-  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction};
+  if (typeof module !== "undefined" && module.exports) module.exports = {normalizePath,kind,prepareEntries,editableFile,htmlFile,extractableFile,uploadBatches,isWebRootPath,allowsFileAction,canMoveFiles,restorePath};
   if (typeof document === "undefined") return;
   const cp = window.LiteCP, $ = s => document.querySelector(s), esc = cp.escapeHTML;
   const page = $('[data-page-view="files"]'), panel = $(".file-manager-panel");
@@ -222,11 +239,9 @@
     if (!visible.length) $("#fileTable").innerHTML=`<div class="fm-empty">${icon($("#fileSearch").value ? "search" : "folder")}<h3>${count ? "No matching items" : "This folder is empty"}</h3><p>${count ? "Try another search or show hidden files." : "Upload files or create a new folder to get started."}</p></div>`;
     else if (view==="grid") $("#fileTable").innerHTML=`<div class="fm-cards">${visible.map(x=>`<article class="fm-card" data-fm-row="${esc(x.path)}" tabindex="0"><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}">${name(x)}<small>${x.type==="directory" ? "Folder" : cp.formatBytes(x.size)}</small><button class="fm-more" type="button" data-fm-menu="${esc(x.path)}" aria-label="Actions for ${esc(x.name)}">${icon("more")}</button></article>`).join("")}</div>`;
     else $("#fileTable").innerHTML=`<table class="fm-table"><thead><tr><th><input id="fmSelectAll" type="checkbox" aria-label="Select all visible items"></th>${[["name","Name"],["size","Size"],["modified","Last Modified"],["type","Type"],["mode","Permissions"]].map(([key,label])=>`<th aria-sort="${$("#fileSort").value===key ? (descending ? "descending" : "ascending") : "none"}"><button type="button" class="fm-sort-heading" data-fm-sort="${key}">${label}${$("#fileSort").value===key ? (descending ? " ▾" : " ▴") : ""}</button></th>`).join("")}</tr></thead><tbody>${visible.map(x=>`<tr data-fm-row="${esc(x.path)}" tabindex="0"><td><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}"></td><td>${name(x)}</td><td>${cp.formatBytes(x.size)}</td><td>${esc(cp.formatDateTime(x.modified))}</td><td>${esc(kind(x))}</td><td><button type="button" class="fm-mode" data-fm-permissions="${esc(x.path)}" ${serverMode ? 'disabled title="Permissions (read only)"' : 'title="Change permissions"'}>${esc(x.mode)}</button></td></tr>`).join("")}</tbody></table>`;
-    const privateLocation = !value.trash && !isWebRootPath(value,value.path,true);
-    $("#fmStatus").textContent=`${visible.length} of ${count} items · ${(value.entries || []).filter(x=>x.type==="directory").length} folders · ${cp.formatBytes((value.entries || []).reduce((n,x)=>n+(x.type==="file" ? x.size : 0),0))} in files` +
-      (privateLocation ? " · Upload, create, edit and download files here. Other file operations are available in the web root." : "");
+    $("#fmStatus").textContent=`${visible.length} of ${count} items · ${(value.entries || []).filter(x=>x.type==="directory").length} folders · ${cp.formatBytes((value.entries || []).reduce((n,x)=>n+(x.type==="file" ? x.size : 0),0))} in files`;
     $("#fmOrder").textContent=descending ? "↓" : "↑";
-    page.querySelectorAll('[data-fm-row]').forEach(row=>row.draggable=!listing?.trash&&siteID()!=="server-explorer"&&isWebRootPath(value,row.dataset.fmRow));
+    page.querySelectorAll('[data-fm-row]').forEach(row=>row.draggable=!listing?.trash&&siteID()!=="server-explorer"&&allowsFileAction(value,"move",[{path:row.dataset.fmRow}]));
     if (value.hostingHome) {
       page.querySelectorAll("[data-fm-permissions]").forEach(control => {
         if (!isWebRootPath(value,control.dataset.fmPermissions)) {
@@ -393,10 +408,17 @@
     closeMenu(); const items=picked(), item=items[0], activeSite=siteID(), currentPath=cp.path();
     if(listing?.trash && ['restore-items','purge-items'].includes(name)) {
       if(!items.length)return;
-      const restore=name==='restore-items';
-      openDialog({title:restore?'Restore from Trash':'Permanently delete items?',description:restore?`Restore ${items.length} item(s) to their original locations. Existing files are never overwritten.`:`Permanently delete ${items.length} selected item(s)? This cannot be undone.`,fields:restore?'':field('Type DELETE to confirm','confirmation'),submit:restore?'Restore':'Delete permanently',danger:!restore,perform:async form=>{
+      const restore=name==='restore-items', chooseDestination=restore && items.length===1 && listing.hostingHome;
+      const description=chooseDestination
+        ? "Leave the restore path empty to use the original location. The destination folder must exist. Existing files are never overwritten."
+        : restore ? `Restore ${items.length} item(s) to their original locations. Existing files are never overwritten.`
+        : `Permanently delete ${items.length} selected item(s)? This cannot be undone.`;
+      const fields=chooseDestination ? pathList("Original location",[{path:item.originalPath}])+field("Restore path (optional)","destination")
+        : restore ? "" : field("Type DELETE to confirm","confirmation");
+      openDialog({title:restore?'Restore from Trash':'Permanently delete items?',description,fields,submit:restore?'Restore':'Delete permanently',danger:!restore,perform:async form=>{
         if(!restore&&form.get('confirmation')!=='DELETE')throw new Error('Type DELETE exactly to confirm.');
-        try{for(const entry of items)await cp.api(cp.fileManagerURL("/api/files/trash"),{method:restore?'POST':'DELETE',body:{siteId:activeSite,id:entry.trashId,destination:''}});}finally{if(siteID()===activeSite)await refresh();}
+        const destination=chooseDestination ? restorePath(listing,item,form.get("destination")) : "";
+        try{for(const entry of items)await cp.api(cp.fileManagerURL("/api/files/trash"),{method:restore?'POST':'DELETE',body:{siteId:activeSite,id:entry.trashId,destination}});}finally{if(siteID()===activeSite)await refresh();}
       }});return;
     }
     if(listing?.trash&&!['home','up','back','forward','refresh','settings','select-all','unselect-all','clear','list','grid','trash'].includes(name))return;
@@ -469,8 +491,19 @@
       const isFolder=name==="new-folder";
       openDialog({title:isFolder ? "New Folder" : "New File",description:"",fields:field(isFolder ? "New Folder Name:" : "New File Name:","name","",isFolder ? "" : "(ex: file.txt, file.html, file.php)")+pathField(isFolder ? "New Folder will be created in:" : "New file will be created in:","destination",displayPath(currentPath)),submit:isFolder ? "Create New Folder" : "Create New File",perform:async form=>{const result=await api(isFolder ? "/api/files/directory" : "/api/files/create","POST",{path:inputPath(form.get("destination")),name:filename(form.get("name"))}); await refresh(); cp.showToast(isFolder ? "Folder created" : "File created",result.path || String(form.get("name")));}}); return;
     }
-    if (name==="rename") { openDialog({title:"Rename",description:"",fields:pathList("Old file name:",[item])+field("New file name:","name",item.name),submit:"Rename File",perform:async form=>{await api("/api/files/rename","POST",{path:item.path,destination:join(item.path.split("/").slice(0,-1).join("/"),filename(form.get("name")))}); await refresh();}}); return; }
-    if (name==="copy" || name==="move") { openDialog({title:name==="copy" ? "Copy" : "Move",description:"Choose an existing destination folder. Filenames are kept; use Rename afterward to change them. Create the destination folder first if needed.",fields:pathList(name==="copy" ? "File path:" : "Current Path:",items)+pathField(`Destination folder to ${name} ${items.length===1 ? "this item" : "these items"} into:`,"destination",displayPath(currentPath)),submit:name==="copy" ? "Copy Files" : "Move Files",perform:async form=>{await api("/api/files/transfer","POST",{paths:items.map(x=>x.path),destination:webRootDestination(form.get("destination")),operation:name}); folders.clear(); await refresh();}}); return; }
+    if (name==="rename") { openDialog({title:"Rename",description:"",fields:pathList("Current name",[item])+field("New name","name",item.name),submit:"Rename",perform:async form=>{await api("/api/files/rename","POST",{path:item.path,destination:join(item.path.split("/").slice(0,-1).join("/"),filename(form.get("name")))});folders.clear();folderErrors.clear();await refresh();}});return; }
+    if (name==="copy" || name==="move") {
+      const copying=name==="copy";
+      openDialog({title:copying ? "Copy" : "Move",description:"Choose an existing destination folder. Items keep their names.",fields:pathList("Selected items",items)+pathField("Destination folder","destination",displayPath(currentPath)),submit:copying ? "Copy Files" : "Move Files",perform:async form=>{
+        const paths=items.map(item=>item.path);
+        const destination=copying ? webRootDestination(form.get("destination")) : inputPath(form.get("destination"));
+        if (!copying && listing?.hostingHome && !canMoveFiles(listing,paths,destination)) {
+          throw new Error("Choose a different folder outside the selected items.");
+        }
+        await api("/api/files/transfer","POST",{paths,destination,operation:name});
+        folders.clear();folderErrors.clear();await refresh();
+      }});return;
+    }
     if (name==="chmod") {
       openDialog({title:"Change Permissions",description:"",fields:pathList("File(s):",[item])+`<input type="hidden" name="mode" value="${esc(item.mode)}"><div class="fm-permission-grid"><strong>Mode</strong><strong>User</strong><strong>Group</strong><strong>World</strong>${[["Read",4],["Write",2],["Execute",1]].map(([label,bit])=>`<strong>${label}</strong>${["User","Group","World"].map((owner,index)=>`<input type="checkbox" data-mode-bit="${bit << ((2-index)*3)}" aria-label="${owner} ${label.toLowerCase()}">`).join("")}`).join("")}<strong>Permission</strong>${[0,1,2].map(index=>`<input type="text" inputmode="numeric" maxlength="1" pattern="[0-7]" data-mode-digit="${index}" aria-label="${["User","Group","World"][index]} permission">`).join("")}</div>`,submit:"Change Permissions",perform:async form=>{const digits=[...dialog.querySelectorAll("[data-mode-digit]")].map(input=>input.value).join("");const mode="0"+digits;if (!/^0?[0-7]{3}$/.test(mode) || (parseInt(mode,8)&2)) throw new Error("Use three octal digits without write permission for World.");await api("/api/files/permissions","PUT",{path:item.path,mode});await refresh();}});
       const modeInput=dialog.querySelector('[name="mode"]'), boxes=[...dialog.querySelectorAll("[data-mode-bit]")];
@@ -580,8 +613,6 @@
     const permissions=event.target.closest("[data-fm-permissions]");if(permissions){selectOne(permissions.dataset.fmPermissions);run("chmod");return;}
     const sort=event.target.closest("[data-fm-sort]");if(sort){const key=sort.dataset.fmSort;descending=$("#fileSort").value===key ? !descending : false;$("#fileSort").value=key;if(listing)render(listing);return;}
     const row=event.target.closest("[data-fm-row]");if(row){choose(row.dataset.fmRow,event);return;}
-    const restore=event.target.closest("[data-fm-restore]"), purge=event.target.closest("[data-fm-purge]");
-    if(restore || purge){const activeSite=siteID();openDialog({title:restore ? "Restore from Trash" : "Permanently delete item?",description:restore ? "Restore to its original location, or enter a new path. The parent folder must exist; existing files are not overwritten." : "This item will be permanently removed and cannot be recovered.",fields:restore ? field("Restore path (optional)","destination") : field("Type DELETE to confirm","confirmation"),submit:restore ? "Restore item" : "Delete permanently",danger:!restore,perform:async form=>{if(purge && form.get("confirmation")!=="DELETE")throw new Error("Type DELETE exactly to confirm.");const destination=restore && form.get("destination") ? webRootDestination(form.get("destination")) : "";await cp.api(cp.fileManagerURL("/api/files/trash"),{method:restore ? "POST" : "DELETE",body:{siteId:activeSite,id:(restore || purge).dataset[restore ? "fmRestore" : "fmPurge"],destination}});await showTrash();await refresh();}});}
   },true);
   menu.addEventListener("click",event=>{const b=event.target.closest("[data-fm-action]");if(b)run(b.dataset.fmAction);});
   menu.addEventListener("keydown",event=>{if(event.key==="Escape"){closeMenu();$(".fm-content").focus();}else if(event.key==="ArrowDown" || event.key==="ArrowUp"){event.preventDefault();const buttons=[...menu.querySelectorAll("button:not(:disabled)")],index=buttons.indexOf(document.activeElement);buttons[(index+(event.key==="ArrowDown" ? 1 : buttons.length-1))%buttons.length]?.focus();}});
@@ -605,9 +636,6 @@
     const entry=(listing?.entries||[]).find(item=>item.path===row.dataset.fmRow);
     return entry?.type==='directory'?{path:entry.path,node:row}:null;
   }
-  function validMoveTarget(paths,destination){
-    return isWebRootPath(listing,destination,true)&&paths.length>0&&paths.every(path=>isWebRootPath(listing,path)&&destination!==path&&!destination.startsWith(path+'/')&&destination!==path.split('/').slice(0,-1).join(''));
-  }
   function clearDropHighlight(){page.querySelectorAll('.fm-drop-target').forEach(node=>node.classList.remove('fm-drop-target'));}
   page.addEventListener('dragstart',event=>{
     const row=event.target.closest('[data-fm-row]');if(!row||listing?.trash||siteID()==='server-explorer'||movePending)return;
@@ -620,13 +648,13 @@
   page.addEventListener('dragend',()=>{internalDrag=null;clearDropHighlight();});
   page.addEventListener('dragover',event=>{
     if(!internalDrag)return;const target=dropDirectory(event.target);clearDropHighlight();
-    if(target&&siteID()===internalDrag.site&&validMoveTarget(internalDrag.paths,target.path)){event.preventDefault();event.dataTransfer.dropEffect='move';target.node.classList.add('fm-drop-target');}
+    if(target&&siteID()===internalDrag.site&&canMoveFiles(listing,internalDrag.paths,target.path)){event.preventDefault();event.dataTransfer.dropEffect='move';target.node.classList.add('fm-drop-target');}
     else event.dataTransfer.dropEffect='none';
   });
   page.addEventListener('drop',async event=>{
     if(!internalDrag)return;event.preventDefault();event.stopPropagation();
     const drag=internalDrag,target=dropDirectory(event.target);internalDrag=null;clearDropHighlight();
-    if(movePending||!target||siteID()!==drag.site||cp.path()!==drag.source||!validMoveTarget(drag.paths,target.path))return;
+    if(movePending||!target||siteID()!==drag.site||cp.path()!==drag.source||!canMoveFiles(listing,drag.paths,target.path))return;
     movePending=true;
     try{
       if(!await window.LiteCPDialogs.confirm(`Move ${drag.paths.length} selected item(s) into ${displayPath(target.path)}?`))return;

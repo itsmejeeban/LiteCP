@@ -431,11 +431,52 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 	}
 	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
-	limitedDestination := &cappedArchiveWriter{destination: temporary, maximum: maxCreatedArchiveSize}
-	writer, err := newManagedArchiveOutput(ctx, limitedDestination, managedArchiveFormat(destination))
+	archiveSize, err := writeManagedArchive(ctx, paths, managedArchiveFormat(destination), temporary, func(relative string) (string, error) {
+		_, clean, err := resolveManagedPath(managedSiteRoot(site), relative, false)
+		return clean, err
+	}, func(relative string) (*os.File, error) {
+		return secureOpenManaged(managedSiteRoot(site), relative, os.O_RDONLY, 0)
+	})
+	closeErr := temporary.Close()
 	if err != nil {
-		_ = temporary.Close()
 		return FileEntry{}, err
+	}
+	if closeErr != nil {
+		return FileEntry{}, closeErr
+	}
+	archiveSource, err := os.Open(temporaryPath)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	startFileWork(ctx, "saving", archiveSize)
+	written, storeErr := secureWriteManagedNoReplace(managedSiteRoot(site), cleanDestination, fileWorkReader(ctx, archiveSource), maxCreatedArchiveSize, 0640, ownerID, groupID)
+	closeErr = archiveSource.Close()
+	if storeErr != nil {
+		return FileEntry{}, fmt.Errorf("store archive: %w", storeErr)
+	}
+	if closeErr != nil {
+		return FileEntry{}, closeErr
+	}
+	storedArchive, err := secureOpenManaged(managedSiteRoot(site), cleanDestination, os.O_RDONLY, 0)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	info, err := storedArchive.Stat()
+	_ = storedArchive.Close()
+	if err != nil {
+		return FileEntry{}, err
+	}
+	if info.Size() != written {
+		return FileEntry{}, errors.New("stored archive size verification failed")
+	}
+	return FileEntry{Name: filepath.Base(cleanDestination), Path: filepath.ToSlash(cleanDestination), Type: "file", Size: info.Size(), Mode: "0640", Modified: info.ModTime().UTC()}, nil
+}
+
+func writeManagedArchive(ctx context.Context, paths []string, format string, destination io.Writer, cleanPath func(string) (string, error), openPath func(string) (*os.File, error)) (int64, error) {
+	limitedDestination := &cappedArchiveWriter{destination: destination, maximum: maxCreatedArchiveSize}
+	writer, err := newManagedArchiveOutput(ctx, limitedDestination, format)
+	if err != nil {
+		return 0, err
 	}
 	seen := map[string]bool{}
 	members := 0
@@ -445,7 +486,7 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, clean, err := resolveManagedPath(managedSiteRoot(site), relative, false)
+		clean, err := cleanPath(relative)
 		if err != nil {
 			return err
 		}
@@ -456,7 +497,7 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 		if archiveName != "" && seen[archiveName] {
 			return nil
 		}
-		file, err := secureOpenManaged(managedSiteRoot(site), clean, os.O_RDONLY, 0)
+		file, err := openPath(clean)
 		if err != nil {
 			return err
 		}
@@ -490,10 +531,13 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 				return closeErr
 			}
 		}
-		entries, err := file.ReadDir(-1)
+		entries, err := file.ReadDir(maxArchiveMembers + 1)
 		closeErr := file.Close()
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return err
+		}
+		if len(entries) > maxArchiveMembers {
+			return errors.New("archive contains too many entries")
 		}
 		if closeErr != nil {
 			return closeErr
@@ -510,44 +554,14 @@ func (s *System) ArchiveManagedPaths(ctx context.Context, site Site, paths []str
 	for _, relative := range paths {
 		if err := addPath(relative); err != nil {
 			_ = writer.Close()
-			_ = temporary.Close()
-			return FileEntry{}, fmt.Errorf("archive files: %w", err)
+			return 0, fmt.Errorf("archive files: %w", err)
 		}
 	}
 	startFileWork(ctx, "finalizing", 0)
 	if err := writer.Close(); err != nil {
-		_ = temporary.Close()
-		return FileEntry{}, fmt.Errorf("finish archive: %w", err)
+		return 0, fmt.Errorf("finish archive: %w", err)
 	}
-	if err := temporary.Close(); err != nil {
-		return FileEntry{}, err
-	}
-	archiveSource, err := os.Open(temporaryPath)
-	if err != nil {
-		return FileEntry{}, err
-	}
-	startFileWork(ctx, "saving", limitedDestination.written)
-	written, storeErr := secureWriteManagedNoReplace(managedSiteRoot(site), cleanDestination, fileWorkReader(ctx, archiveSource), maxCreatedArchiveSize, 0640, ownerID, groupID)
-	closeErr := archiveSource.Close()
-	if storeErr != nil {
-		return FileEntry{}, fmt.Errorf("store archive: %w", storeErr)
-	}
-	if closeErr != nil {
-		return FileEntry{}, closeErr
-	}
-	storedArchive, err := secureOpenManaged(managedSiteRoot(site), cleanDestination, os.O_RDONLY, 0)
-	if err != nil {
-		return FileEntry{}, err
-	}
-	info, err := storedArchive.Stat()
-	_ = storedArchive.Close()
-	if err != nil {
-		return FileEntry{}, err
-	}
-	if info.Size() != written {
-		return FileEntry{}, errors.New("stored archive size verification failed")
-	}
-	return FileEntry{Name: filepath.Base(cleanDestination), Path: filepath.ToSlash(cleanDestination), Type: "file", Size: info.Size(), Mode: "0640", Modified: info.ModTime().UTC()}, nil
+	return limitedDestination.written, ctx.Err()
 }
 
 func (s *System) ExtractManagedArchive(ctx context.Context, site Site, archiveRelative, destinationRelative string, overwriteConfirmed ...bool) error {

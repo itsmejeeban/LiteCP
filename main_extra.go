@@ -96,18 +96,12 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Website not found.")
 			return
 		}
-		if !publicHostingFilePaths(w, r, *site, nil, &input.Path) {
-			return
-		}
-		entry, err := a.system.MoveManagedPathToTrash(*site, input.Path)
+		entry, err := a.trashFileManagerPath(r, *site, input.Path)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		a.store.AddActivity("File moved to trash", site.Domain+": "+input.Path, "warning")
-		if usesHostingHome(r) {
-			entry.OriginalPath = hostingHomePublicPath + "/" + entry.OriginalPath
-		}
+		a.store.AddActivity("File moved to trash", site.Domain+": "+entry.OriginalPath, "warning")
 		writeJSON(w, http.StatusOK, entry)
 	default:
 		w.Header().Set("Allow", "GET, DELETE")
@@ -390,10 +384,18 @@ func (a *App) renameFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if !publicHostingFilePaths(w, r, *site, nil, &input.Path, &input.Destination) {
-		return
+	var err error
+	if usesHostingHome(r) {
+		home, homeErr := checkedHostingHome(*site)
+		if homeErr != nil {
+			writeError(w, http.StatusBadRequest, homeErr.Error())
+			return
+		}
+		err = renameHostingHomePath(home, input.Path, input.Destination, site.RuntimeUID)
+	} else {
+		err = a.system.RenameManagedPath(*site, input.Path, input.Destination)
 	}
-	if err := a.system.RenameManagedPath(*site, input.Path, input.Destination); err != nil {
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -441,24 +443,29 @@ func (a *App) archiveFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	paths := []*string{&input.Destination}
-	for index := range input.Paths {
-		paths = append(paths, &input.Paths[index])
-	}
-	if !publicHostingFilePaths(w, r, *site, nil, paths...) {
-		return
+	home := ""
+	if usesHostingHome(r) {
+		var err error
+		home, err = checkedHostingHome(*site)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	ctx, cancel, finish := fileOperationResponse(w, r)
 	defer cancel()
-	entry, err := a.system.ArchiveManagedPaths(ctx, *site, input.Paths, input.Destination)
+	var entry FileEntry
+	var err error
+	if home != "" {
+		entry, err = archiveHostingHomePaths(ctx, *site, home, input.Paths, input.Destination)
+	} else {
+		entry, err = a.system.ArchiveManagedPaths(ctx, *site, input.Paths, input.Destination)
+	}
 	if err != nil {
 		finish(0, nil, err)
 		return
 	}
 	a.store.AddActivity("Archive created", site.Domain+": "+entry.Path, "success")
-	if usesHostingHome(r) {
-		entry.Path = hostingHomePublicPath + "/" + entry.Path
-	}
 	finish(http.StatusCreated, entry, nil)
 }
 

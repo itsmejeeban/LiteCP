@@ -117,6 +117,16 @@ func secureWriteManagedMode(root, relative string, source io.Reader, maximum int
 // The staging descriptor can point to a protected directory on the same mount
 // when the destination directory is writable by an untrusted website user.
 func secureWriteManagedAt(stagingFD, parentFD int, name string, source io.Reader, maximum int64, mode os.FileMode, uid, gid int, noReplace bool, beforeCommit func() error) (int64, error) {
+	return commitManagedFileAt(stagingFD, parentFD, name, mode, uid, gid, noReplace, beforeCommit, func(destination io.Writer) (int64, error) {
+		written, err := io.Copy(destination, managedWriteReader(source, maximum))
+		if err == nil && maximum >= 0 && written > maximum {
+			err = errors.New("managed file exceeds its size limit")
+		}
+		return written, err
+	})
+}
+
+func commitManagedFileAt(stagingFD, parentFD int, name string, mode os.FileMode, uid, gid int, noReplace bool, beforeCommit func() error, write func(io.Writer) (int64, error)) (int64, error) {
 	token, err := randomToken(8)
 	if err != nil {
 		return 0, err
@@ -134,12 +144,9 @@ func secureWriteManagedAt(stagingFD, parentFD int, name string, source io.Reader
 			_ = unix.Unlinkat(stagingFD, temporaryName, 0)
 		}
 	}()
-	written, copyErr := io.Copy(temporary, managedWriteReader(source, maximum))
-	if copyErr != nil {
-		return written, copyErr
-	}
-	if maximum >= 0 && written > maximum {
-		return written, errors.New("managed file exceeds its size limit")
+	written, err := write(temporary)
+	if err != nil {
+		return written, err
 	}
 	if err := unix.Fchown(fd, uid, gid); err != nil {
 		return written, err

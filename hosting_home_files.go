@@ -109,7 +109,7 @@ func openFileManagerEntry(r *http.Request, site Site, relative string) (*os.File
 	return openHostingHomeEntry(home, relative, site.RuntimeUID)
 }
 
-// Existing archive, move and trash operations keep their public-directory scope.
+// Actions that only support public files still take home-relative paths from File Manager.
 func publicHostingFilePaths(w http.ResponseWriter, r *http.Request, site Site, destinationDirectory *string, files ...*string) bool {
 	if !usesHostingHome(r) {
 		return true
