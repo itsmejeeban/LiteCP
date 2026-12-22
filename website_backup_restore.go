@@ -23,24 +23,27 @@ func (s *System) manualBackupFreeBytes(ctx context.Context, path string) (int64,
 	return migrationFreeBytes(ctx, path)
 }
 
-func inspectManualBackup(ctx context.Context, archivePath, stage string, freeBytes func(context.Context, string) (int64, error)) (MigrationPreview, error) {
+func inspectManualBackup(ctx context.Context, archivePath, stage string, freeBytes func(context.Context, string) (int64, error), extractLimit int64) (MigrationPreview, error) {
 	preview := MigrationPreview{Platform: "LiteCP manual ZIP", Roots: []string{"public_html"}, Databases: []string{}, CreatedAt: time.Now().UTC()}
 	outer, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return preview, errors.New("select a valid LiteCP manual website ZIP backup")
 	}
 	defer outer.Close()
-	return inspectManualBackupMembers(ctx, outer.File, stage, freeBytes, migrationExtractLimit)
+	return inspectManualBackupMembers(ctx, outer.File, stage, freeBytes, extractLimit)
 }
 
 func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage string, freeBytes func(context.Context, string) (int64, error), extractLimit int64) (MigrationPreview, error) {
 	preview := MigrationPreview{Platform: "LiteCP manual ZIP", Roots: []string{"public_html"}, Databases: []string{}, CreatedAt: time.Now().UTC()}
-	if len(entries) != 2 && len(entries) != 3 {
-		return preview, errors.New("backup must contain public_html.zip, databases.zip and optionally home_directories.zip")
+	if len(entries) < 2 || len(entries) > 6 {
+		return preview, errors.New("website backup has unexpected components")
 	}
 	members := map[string]bool{}
 	for _, member := range entries {
-		if (member.Name != "public_html.zip" && member.Name != "databases.zip" && member.Name != "home_directories.zip") || members[member.Name] || !member.Mode().IsRegular() || member.UncompressedSize64 > uint64(extractLimit) {
+		allowed := member.Name == "public_html.zip" || member.Name == "databases.zip" || member.Name == "home_directories.zip" ||
+			member.Name == websiteBackupManifestName || member.Name == websiteBackupOperationsName || member.Name == websiteBackupServicesName
+		if !allowed || members[member.Name] || !member.Mode().IsRegular() || member.UncompressedSize64 > uint64(extractLimit) ||
+			member.Name == websiteBackupManifestName && member.UncompressedSize64 > websiteBackupManifestLimit {
 			return preview, errors.New("unexpected, duplicate, oversized or unsafe backup member")
 		}
 		members[member.Name] = true
@@ -69,6 +72,10 @@ func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage 
 	if !members["public_html.zip"] || !members["databases.zip"] {
 		return preview, errors.New("required backup components are missing")
 	}
+	manifest, err := loadWebsiteBackupManifest(stage)
+	if err != nil {
+		return preview, err
+	}
 	filesRoot := filepath.Join(stage, "files")
 	if err := os.MkdirAll(filesRoot, 0700); err != nil {
 		return preview, err
@@ -78,6 +85,10 @@ func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage 
 	}
 	seen := map[string]bool{}
 	count := 0
+	memberLimit := maxArchiveMembers
+	if extractLimit == folderMigrationExtractLimit {
+		memberLimit = maxBackupMembers
+	}
 	names := []string{"public_html.zip", "databases.zip"}
 	if members["home_directories.zip"] {
 		names = append(names, "home_directories.zip")
@@ -109,9 +120,9 @@ func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage 
 				return preview, err
 			}
 			count++
-			if count > maxArchiveMembers {
+			if count > memberLimit {
 				inner.Close()
-				return preview, errors.New("backup exceeds the 100,000-entry limit")
+				return preview, fmt.Errorf("backup exceeds the %d-entry limit", memberLimit)
 			}
 			clean, err := safeArchiveName(member.Name)
 			if err != nil {
@@ -134,6 +145,11 @@ func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage 
 					return preview, errors.New("home archive must use a home root")
 				}
 				relative := strings.TrimPrefix(clean, "home/")
+				top, _, _ := strings.Cut(relative, "/")
+				if manifest != nil && (excludedNativeHomeCapturePath(top) || manifest.Hosting && top != "public_ftp" && !hostingPrivateEntryAllowed(top)) {
+					inner.Close()
+					return preview, errors.New("home archive contains a protected or separate backup path")
+				}
 				if relative == "public_html" || strings.HasPrefix(relative, "public_html/") || relative == "backups/manual" || strings.HasPrefix(relative, "backups/manual/") || relative == "backups/scheduled" || strings.HasPrefix(relative, "backups/scheduled/") {
 					inner.Close()
 					return preview, errors.New("home archive contains a reserved backup or public path")
@@ -188,6 +204,9 @@ func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage 
 		}
 		inner.Close()
 	}
+	if err := stageExtraWebsiteBackupParts(ctx, stage, filesRoot, &preview, extractLimit, freeBytes); err != nil {
+		return preview, err
+	}
 	return preview, nil
 }
 func (a *App) stageWebsiteBackup(ctx context.Context, site Site, backupID string) (MigrationPreview, error) {
@@ -204,9 +223,9 @@ func (a *App) stageWebsiteBackup(ctx context.Context, site Site, backupID string
 		return preview, err
 	}
 	defer cleanup()
-	return a.prepareManualBackupStage(ctx, site, archive)
+	return a.prepareManualBackupStage(ctx, site, archive, folderMigrationExtractLimit)
 }
-func (a *App) prepareManualBackupStage(ctx context.Context, site Site, archive string) (MigrationPreview, error) {
+func (a *App) prepareManualBackupStage(ctx context.Context, site Site, archive string, extractLimit int64) (MigrationPreview, error) {
 	var preview MigrationPreview
 	parent := filepath.Join(a.system.dataDir, "migrations")
 	if err := os.MkdirAll(parent, 0700); err != nil {
@@ -231,8 +250,8 @@ func (a *App) prepareManualBackupStage(ctx context.Context, site Site, archive s
 	if err != nil {
 		return preview, err
 	}
-	if available, err := a.system.manualBackupFreeBytes(ctx, parent); err != nil || available < info.Size()*2+(512<<20) {
-		return preview, errors.New("insufficient free space to inspect the uploaded backup safely")
+	if available, err := a.system.manualBackupFreeBytes(ctx, parent); err != nil || available < 512<<20 || info.Size() > (available-(512<<20))/2 {
+		return preview, errors.New("insufficient free space to inspect the backup safely")
 	}
 	id, err := randomToken(18)
 	if err != nil {
@@ -243,8 +262,11 @@ func (a *App) prepareManualBackupStage(ctx context.Context, site Site, archive s
 	if err = os.Mkdir(root, 0700); err != nil {
 		return preview, err
 	}
-	preview, err = inspectManualBackup(ctx, archive, root, a.system.manualBackupFreeBytes)
+	preview, err = inspectManualBackup(ctx, archive, root, a.system.manualBackupFreeBytes, extractLimit)
 	if err != nil {
+		return preview, err
+	}
+	if err := a.describeWebsiteBackup(ctx, root, &preview); err != nil {
 		return preview, err
 	}
 	preview.ID = id
@@ -331,7 +353,7 @@ func (a *App) websiteBackupUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Backup upload interrupted; partial data retained privately")
 		return
 	}
-	preview, err := a.prepareManualBackupStage(r.Context(), *site, filepath.Join(root, "website.zip"))
+	preview, err := a.prepareManualBackupStage(r.Context(), *site, filepath.Join(root, "website.zip"), migrationExtractLimit)
 	if err != nil {
 		writeError(w, 400, "Backup inspection failed: "+err.Error()+". Uploaded data retained privately; live website unchanged.")
 		return
@@ -385,13 +407,27 @@ func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	preview, root, err := a.loadMigration(input.StageID)
-	if err != nil || preview.Platform != "LiteCP manual ZIP" {
+	if err != nil || (preview.Platform != "LiteCP manual ZIP" && preview.Platform != "LiteCP scheduled backup") {
 		writeError(w, 404, "Inspected manual backup stage not found")
 		return
 	}
 	owner, err := os.ReadFile(filepath.Join(root, "backup-owner"))
 	if err != nil || string(owner) != sourceSite.ID {
 		writeError(w, 403, "Backup stage belongs to another website")
+		return
+	}
+	switch input.Action {
+	case "mail", "dns", "cron", "trash":
+		target := a.store.SiteByID(input.TargetSiteID)
+		if target == nil {
+			writeError(w, http.StatusNotFound, "Target website not found.")
+			return
+		}
+		if input.Action != "trash" {
+			a.restoreWebsiteBackupComponent(w, r, *target, root, preview.WebsiteBackup, input.Action)
+			return
+		}
+		a.applyWebsiteBackupTrash(w, r, *target, root, preview.WebsiteBackup, false)
 		return
 	}
 	clone := r.Clone(r.Context())
@@ -438,12 +474,12 @@ func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request
 	switch input.Action {
 	case "inspect":
 		id = input.ID
-	case "files":
+	case "files", "home", "trash":
 		if input.TargetSiteID != site.ID {
 			writeError(w, 404, "Target website not found.")
 			return
 		}
-		if site.Application != nil && site.Application.Enabled {
+		if input.Action != "trash" && site.Application != nil && site.Application.Enabled {
 			writeError(w, 409, "Disable the website application before restoring files.")
 			return
 		}
@@ -453,7 +489,7 @@ func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request
 			return
 		}
 	default:
-		writeError(w, 403, "Select public website files or a database for this website.")
+		writeError(w, 403, "Select website files, Trash, or a database for this website.")
 		return
 	}
 	if input.Action != "inspect" && !input.Confirm {
@@ -466,7 +502,7 @@ func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	item, err := loadWebsiteZIPBackup(root, id, site.ID)
-	if err != nil || !item.availableToHosting() {
+	if err != nil || !a.hostingZIPBackupAvailable(site, item) {
 		writeError(w, 404, "Complete backup not found for this website.")
 		return
 	}
@@ -481,7 +517,7 @@ func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request
 	}
 	defer file.Close()
 	archive, err := zip.NewReader(file, item.Size)
-	if err != nil || len(archive.File) != 2 {
+	if err != nil {
 		writeError(w, 400, "The local website backup could not be inspected.")
 		return
 	}
@@ -500,9 +536,16 @@ func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer os.RemoveAll(stage)
-	preview, err := inspectManualBackupMembers(r.Context(), archive.File, stage, a.system.manualBackupFreeBytes, migrationExtractLimit)
-	if err != nil || len(preview.Roots) != 1 {
+	preview, err := inspectManualBackupMembers(r.Context(), archive.File, stage, a.system.manualBackupFreeBytes, folderMigrationExtractLimit)
+	if err != nil {
 		writeError(w, 400, "The website backup could not be inspected. Check the archive and available disk space.")
+		return
+	}
+	m := preview.WebsiteBackup
+	if m == nil && (len(preview.Roots) != 1 || item.MailDomain != "") ||
+		m != nil && (!m.Hosting || m.SiteID != site.ID || m.Domain != site.Domain || m.Mail != (item.MailDomain != "") ||
+			m.Mail && !a.hostingMailBackupAllowed(site, m.Domain)) {
+		writeError(w, 403, "The backup does not match this hosting account.")
 		return
 	}
 	if input.Action == "inspect" {
@@ -510,6 +553,22 @@ func (a *App) restoreHostingWebsiteBackup(w http.ResponseWriter, r *http.Request
 		// not need access to the administrator's retained migration stages.
 		preview.ID = id
 		writeJSON(w, 200, preview)
+		return
+	}
+	if input.Action == "home" {
+		if m == nil || !containsBackupRoot(preview.Roots, "home") {
+			writeError(w, http.StatusBadRequest, "The backup contains no private website files.")
+			return
+		}
+		if err := restoreHostingBackupHome(r.Context(), site, filepath.Join(stage, "files", "home")); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if input.Action == "trash" {
+		a.applyWebsiteBackupTrash(w, r, site, stage, m, true)
 		return
 	}
 	if input.Action == "database" {

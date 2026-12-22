@@ -6,7 +6,7 @@ function setup(accept=true,terminal='restored',hash='#dashboard',options={}){
   querySelector(key){if(!this.nodes.has(key))this.nodes.set(key,new Element());return this.nodes.get(key);}
   querySelectorAll(){return [];}
  }
- const calls=[],toasts=[],errors=[],confirmations=[],elements=[],location={hash};
+ const calls=[],toasts=[],errors=[],confirmations=[],elements=[],events=[],location={hash};
  let inventory=options.items||[],refreshes=0;
  const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,state:()=>({backups:[]}),
   refresh:async()=>{refreshes++;},showToast:(...args)=>toasts.push(args),handleError:error=>errors.push(error.message),
@@ -23,15 +23,16 @@ function setup(accept=true,terminal='restored',hash='#dashboard',options={}){
    }
    return path.includes('?')?{status:terminal,message:'Verification result'}:{id:'job-1',status:'running',stage:'verify',message:'Inspecting backup'};
   }};
- const window={LiteCP:cp,LiteCPFeatures:{navigate(){}},LiteCPDialogs:{confirm:async(...args)=>{confirmations.push(args);return accept;}},addEventListener(){}};
- vm.runInNewContext(fs.readFileSync(__dirname+'/backup-restore.js','utf8'),{window,document:{body:new Element(),createElement:()=>{const el=new Element();elements.push(el);return el;},querySelector:()=>new Element()},location,setTimeout:fn=>{fn();return 1}});
+ const window={LiteCP:cp,LiteCPFeatures:{navigate(){}},LiteCPDialogs:{confirm:async(...args)=>{confirmations.push(args);return accept;}},addEventListener(){},dispatchEvent(event){events.push(event);}};
+ const CustomEvent=class {constructor(type, options){this.type=type;this.detail=options.detail;}};
+ vm.runInNewContext(fs.readFileSync(__dirname+'/backup-restore.js','utf8'),{window,document:{body:new Element(),createElement:()=>{const el=new Element();elements.push(el);return el;},querySelector:()=>new Element()},location,CustomEvent,setTimeout:fn=>{fn();return 1}});
  const click=(selector,index)=>{
-  const dataset=selector==='[data-delete-backup-index]'?{deleteBackupIndex:String(index)}:selector==='[data-restore-index]'?{restoreIndex:String(index)}:{};
+  const dataset=selector==='[data-delete-backup-index]'?{deleteBackupIndex:String(index)}:selector==='[data-restore-index]'?{restoreIndex:String(index)}:selector==='[data-inspect-backup-index]'?{inspectBackupIndex:String(index)}:{};
   return elements[0].handlers.get('click')({target:{closest:key=>key===selector?{dataset}:null}});
  };
  const flush=()=>new Promise(resolve=>setImmediate(resolve));
- return {window,calls,toasts,errors,confirmations,elements,flush,refreshes:()=>refreshes,
-  clickDelete:index=>click('[data-delete-backup-index]',index),clickRestore:index=>click('[data-restore-index]',index),
+ return {window,calls,toasts,errors,confirmations,elements,events,flush,refreshes:()=>refreshes,
+  clickDelete:index=>click('[data-delete-backup-index]',index),clickRestore:index=>click('[data-restore-index]',index),clickInspect:index=>click('[data-inspect-backup-index]',index),
   setItems:items=>{inventory=items;},reload:async()=>{location.hash='#backups/restore';window.LiteCPFeatures.navigate();await flush();}};
 }
 
@@ -175,4 +176,15 @@ test('panel-state refresh failure does not misreport a completed deletion or pre
  assert.equal(h.toasts[0][0],'Backup deleted');assert.equal(h.toasts[0][2],'success');
  assert.match(h.errors[0],/refresh interrupted/);
  assert.match(h.elements[0].querySelector('[data-restore-list]').innerHTML,/No available/);
+});
+
+test('inspect components opens the staging flow for an existing website only', async()=>{
+ const h=setup(true,'restored','#backups/restore',{items:[backup(),backup({id:'zip-one',kind:'website-zip'}),backup({id:'removed',websiteExists:false})]});
+ await h.flush();
+ const html=h.elements[0].querySelector('[data-restore-list]').innerHTML;
+ assert.equal((html.match(/data-inspect-backup-index=/g)||[]).length,2);
+ await h.clickInspect(0);await h.clickInspect(1);await h.clickInspect(2);
+ assert.deepEqual(h.events.map(event=>event.type),['litecp:restore-history','litecp:restore-website-zip']);
+ assert.deepEqual(h.events.map(event=>event.detail.id),['backup-one','zip-one']);
+ assert.equal(h.calls.some(call=>call.path.includes('restore-direct')),false);
 });

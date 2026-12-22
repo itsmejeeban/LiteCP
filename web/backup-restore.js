@@ -70,7 +70,7 @@
  page.append(panel);let items=[],loadPromise=null,inventoryGeneration=0;
  let running=false,confirming=false,deleting=false;
  const actionLocked=()=>running||confirming||deleting;
- function syncActions(){panel.querySelectorAll('[data-restore-index],[data-delete-backup-index],[data-restore-refresh]').forEach(button=>{button.disabled=actionLocked();});}
+ function syncActions(){panel.querySelectorAll('[data-restore-index],[data-inspect-backup-index],[data-delete-backup-index],[data-restore-refresh]').forEach(button=>{button.disabled=actionLocked();});}
  async function load(){
   if(loadPromise)return loadPromise;
   const generation=inventoryGeneration,status=panel.querySelector('[data-restore-status]');
@@ -79,7 +79,7 @@
    const data=await cp.api('/api/backups/restorable');
    if(generation!==inventoryGeneration)return;
    items=data.items||[];
-   panel.querySelector('[data-restore-list]').innerHTML=items.length?'<table class="data-table"><thead><tr><th>Website / backup</th><th>Created</th><th>Size</th><th>Storage</th><th>Action</th></tr></thead><tbody>'+items.map((b,i)=>`<tr><td><strong>${esc(b.domain)}</strong><br><small>${esc(b.name)}</small></td><td>${esc(cp.formatDateTime(b.createdAt))}</td><td>${cp.formatBytes(b.size)}</td><td>${b.local?'Local':''}${b.local&&b.remote?' + ':''}${b.remote?'Remote: '+esc(b.destination):''}</td><td><div class="backup-restore-action"><button type="button" class="button button-primary" data-restore-index="${i}">Restore</button><button type="button" class="button danger" data-delete-backup-index="${i}" aria-label="Delete backup ${esc(b.name)} for ${esc(b.domain)}">Delete</button>${b.websiteExists?'':'<small>Website will be created automatically</small>'}</div></td></tr>`).join('')+'</tbody></table>':'<p>No available restorable backups found.</p>';
+   panel.querySelector('[data-restore-list]').innerHTML=items.length?'<table class="data-table"><thead><tr><th>Website / backup</th><th>Created</th><th>Size</th><th>Storage</th><th>Action</th></tr></thead><tbody>'+items.map((b,i)=>`<tr><td><strong>${esc(b.domain)}</strong><br><small>${esc(b.name)}</small></td><td>${esc(cp.formatDateTime(b.createdAt))}</td><td>${cp.formatBytes(b.size)}</td><td>${b.local?'Local':''}${b.local&&b.remote?' + ':''}${b.remote?'Remote: '+esc(b.destination):''}</td><td><div class="backup-restore-action"><button type="button" class="button button-primary" data-restore-index="${i}">Restore</button>${b.websiteExists?`<button type="button" class="button button-secondary" data-inspect-backup-index="${i}">Inspect components</button>`:''}<button type="button" class="button danger" data-delete-backup-index="${i}" aria-label="Delete backup ${esc(b.name)} for ${esc(b.domain)}">Delete</button>${b.websiteExists?'':'<small>Website will be created automatically</small>'}</div></td></tr>`).join('')+'</tbody></table>':'<p>No available restorable backups found.</p>';
    panel.querySelector('[data-restore-warnings]').textContent=(data.warnings||[]).join(' | ');
    filterBackups();
    status.textContent=items.length+' available backup(s). Remote checks cover backups recorded by this LiteCP installation.';
@@ -132,6 +132,12 @@
   if(event.target.closest('[data-restore-refresh]'))return load();
   const remove=event.target.closest('[data-delete-backup-index]');
   if(remove){const selected=items[Number(remove.dataset.deleteBackupIndex)];if(selected)return deleteBackup(selected);return;}
+  const inspect=event.target.closest('[data-inspect-backup-index]');
+  if(inspect){
+   const selected=items[Number(inspect.dataset.inspectBackupIndex)];
+   if(selected?.websiteExists)window.dispatchEvent(new CustomEvent(selected.kind==='website-zip'?'litecp:restore-website-zip':'litecp:restore-history',{detail:{id:selected.id,siteId:selected.siteId}}));
+   return;
+  }
   const button=event.target.closest('[data-restore-index]');if(button&&items[Number(button.dataset.restoreIndex)])return restore(items[Number(button.dataset.restoreIndex)]);
  });
  // History and website ZIP actions use the same focused restore flow.

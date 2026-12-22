@@ -1,18 +1,70 @@
 # Restore manual website ZIP backups
 
-Open the website backup popup. Use Upload and inspect to upload a downloaded LiteCP `website.zip`, or Restore beside a retained backup. The supported format is exactly two nested archives: `public_html.zip` with files under `public_html/`, and `databases.zip` with SQL dumps (or the generated no-database README).
+Hosting users can open **Website backups** and select **Restore** beside a
+completed ZIP. Administrators can open **Backups → Restore** and select
+**Inspect components** for a recorded backup with an existing target website,
+or use **Upload and inspect** in **Website backups** to review a downloaded
+ZIP. Older ZIPs containing `public_html.zip` and `databases.zip` remain readable.
 
-The popup shows an inspected summary, an empty target website selector, and separate source-SQL/empty-managed-database selectors. Restore files and each required database separately after confirmation. Target websites must be empty: move existing files or placeholders to Trash yourself if appropriate. Target databases must be empty. Existing live files/tables are rejected rather than overwritten. A running Node.js/Python/Ruby target must be disabled before file restoration.
+| Archive component | Contents |
+| --- | --- |
+| `public_html.zip` | Website files under `public_html/` |
+| `databases.zip` | SQL dumps for linked website databases, or a README if the website has none |
+| `home_directories.zip` | Private website files outside `public_html/`, when captured |
+| `operations.zip` | Captured logs, temporary files, and File Manager Trash |
+| `services.zip` | Captured LiteCP mailbox data, saved DNS zone, and website cron definitions |
+| `website-backup.json` | Website, included components, and any capture warnings in the new ZIP format |
 
-The database password requested is the current password of the selected target managed database. A failed SQL import resets only that previously empty target through the existing scoped importer. The source archive cannot choose an arbitrary target path or MySQL root privileges. Dumps needing unsupported administrator privileges may fail. Different database names/users require updating restored application configuration. The popup does not automatically rewrite WordPress/WHMCS credentials or import server/mail/DNS settings.
+Administrator ZIPs and the archives from **Run Backup** and **Backup Schedule**
+capture the website's managed service data when available. Hosting account ZIPs
+include the assigned website's private files, logs, temporary files, and its own
+Trash. A hosting ZIP includes mailbox messages only when an administrator has
+enabled export for the exact assigned website domain. Hosting ZIPs can contain
+the site's DNS zone and cron definitions within the account's existing access
+rules. See [website backup coverage](backup-restore.md) for the four modes.
 
-Uploads are limited to 2 GiB. Nested archives are each limited to 2 GiB; combined extraction is limited to 8 GiB and 100,000 entries. Available disk space is checked before staging. Absolute/traversal paths, duplicate paths, links/special files and unexpected archive layout are rejected. Only restore trusted backups: restored application code can execute when visited.
+## Restore files, databases, and services
 
-Uploaded and server-saved archives are retained independently of inspection stages. The stages use the existing Migration storage and a maximum of three valid stages; review/delete them explicitly under Migration when finished. Deleting an original backup does not delete an already inspected restore stage. Failed uploads/staging may leave root-only partial data for owner-led review; there is no automatic destructive cleanup.
+Choose the restore action for the data you need after inspection.
 
-Files and SQL are restored independently. A successful file restore does not prove that all databases or application dependencies were restored. Verify the application, permissions, configuration, database contents and backups before production use. The existing website and SQL import safeguards are reused; no production restoration is executed merely by uploading or inspecting.
+- **Website files.** Restore public files into an empty website. Restore other
+  home directories separately without replacing existing files. Disable a
+  running Node.js, Python, or Ruby application before restoring its files.
+- **Databases.** Map each SQL dump to an empty managed database linked to the
+  target website. Enter the current password of that target database. A failed
+  import resets only the previously empty target. Update application credentials
+  if the database name, username, or password changes.
+- **Trash.** Restore entries into the corresponding File Manager Trash view.
+  Existing items are preserved. Hosting accounts can restore their own Trash.
+- **Mail, DNS, and cron.** A signed-in panel administrator can select each
+  component for the exact domain in the archive. Existing mailboxes and
+  messages are preserved on conflict. Set passwords for newly restored
+  mailboxes before sign-in. Review imported custom cron jobs before enabling
+  them.
+- **Logs and temporary files.** Open `operations.zip` to inspect these files or
+  recover them manually. Routine restore preserves active logs and sessions.
 
-Validation: nested ZIP fixtures, hidden files, SQL discovery, traversal/symlink/layout rejection, unauthenticated endpoints, an empty temporary website restore, and rejection of a subsequent restore into that now-nonempty fixture. Live production SQL restoration is not exercised during deployment.
+Hosting users can restore files, databases, and Trash from eligible backups of
+their assigned website. Service restore requires a panel administrator even
+when the ZIP was created by a hosting user.
+
+## Space and safety checks
+
+Manual ZIP uploads through the panel are limited to 2 GiB uploaded and 8 GiB
+extracted. Restoring server-saved website ZIPs uses available staging space
+and supports up to 1,000,000 file and directory entries. Manual backup
+creation checks for at least 1 GiB of free space before starting. Larger sites
+can need more space to assemble archives and hold inspected copies. Backups can
+count toward the [website's storage quota](website-quota-installation.md).
+
+Inspection rejects unsafe paths, links, special files, unexpected archive
+components, and duplicate destinations. Uploaded and server-saved archives are
+retained independently of administrator inspection stages. The administrator
+can review or delete retained stages under Migration. Deleting an original
+backup does not delete its existing inspection stage.
+
+Verify the restored application, database connectivity, and any restored
+service before production use.
 
 ## Restore via Folder database selection
 

@@ -418,10 +418,18 @@ func (a *App) changeFilePermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return
 	}
-	if !publicHostingFilePaths(w, r, *site, nil, &input.Path) {
-		return
+	var err error
+	if usesHostingHome(r) {
+		home, homeErr := checkedHostingHome(*site)
+		if homeErr != nil {
+			writeError(w, http.StatusBadRequest, homeErr.Error())
+			return
+		}
+		err = chmodHostingHomePath(home, input.Path, site.RuntimeUID, input.Mode)
+	} else {
+		err = a.system.ChmodManagedPath(*site, input.Path, input.Mode)
 	}
-	if err := a.system.ChmodManagedPath(*site, input.Path, input.Mode); err != nil {
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

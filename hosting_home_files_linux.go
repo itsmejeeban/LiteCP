@@ -16,23 +16,65 @@ import (
 var errHostingHomeEntryChanged = errors.New("website file or directory changed before the operation completed")
 
 func openHostingHomeEntry(home, relative string, uid int) (*os.File, error) {
-	clean, err := cleanHostingHomePath(relative)
-	if err != nil {
-		return nil, err
-	}
-	root, err := openSecureRoot(home)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(root)
-	fd, _, err := openHostingHomePath(root, clean, uid, false)
+	fd, err := openHostingHomeDescriptor(home, relative, uid, false)
 	if err != nil {
 		return nil, err
 	}
 	defer unix.Close(fd)
-	// Read the authorized inode through its held descriptor, without resolving
-	// the original path again or opening an unchecked special file.
+	// Read through the authorized descriptor without resolving the original path again.
 	return os.Open("/proc/self/fd/" + strconv.Itoa(fd))
+}
+
+func openHostingHomeMetadata(home, relative string, uid int) (*os.File, error) {
+	fd, err := openHostingHomeDescriptor(home, relative, uid, true)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), filepath.Base(relative)), nil
+}
+
+func openHostingHomeDescriptor(home, relative string, uid int, metadataOnly bool) (int, error) {
+	clean, err := cleanHostingHomePath(relative)
+	if err != nil {
+		return -1, err
+	}
+	root, err := openSecureRoot(home)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(root)
+	fd, _, err := walkHostingHomePath(root, clean, uid, false, metadataOnly)
+	return fd, err
+}
+
+func chmodHostingHomePath(home, relative string, uid int, modeText string) error {
+	clean, err := cleanHostingHomeRequestPath(relative)
+	if err != nil {
+		return err
+	}
+	switch clean {
+	case "", "public_html", "public_ftp", "tmp":
+		return errors.New("managed website folder permissions are protected")
+	}
+	for _, component := range strings.Split(clean, "/") {
+		if strings.HasPrefix(component, ".litecp-") {
+			return os.ErrPermission
+		}
+	}
+	if uid <= 0 {
+		return os.ErrPermission
+	}
+	mode, err := parseSafeFileMode(modeText)
+	if err != nil {
+		return err
+	}
+	fd, err := openHostingHomeDescriptor(home, clean, uid, true)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	// Apply the mode to the held inode, even if it currently has no read permissions.
+	return unix.Chmod("/proc/self/fd/"+strconv.Itoa(fd), uint32(mode.Perm()))
 }
 
 func cleanHostingHomePath(relative string) (string, error) {
@@ -48,6 +90,10 @@ func cleanHostingHomePath(relative string) (string, error) {
 }
 
 func openHostingHomePath(root int, clean string, uid int, dirOnly bool) (int, unix.Stat_t, error) {
+	return walkHostingHomePath(root, clean, uid, dirOnly, false)
+}
+
+func walkHostingHomePath(root int, clean string, uid int, dirOnly, metadataOnly bool) (int, unix.Stat_t, error) {
 	fd, err := unix.Openat(root, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, unix.Stat_t{}, err
@@ -73,8 +119,12 @@ func openHostingHomePath(root int, clean string, uid int, dirOnly bool) (int, un
 			_ = unix.Close(fd)
 			return -1, info, err
 		}
-		directory := info.Mode&unix.S_IFMT == unix.S_IFDIR && info.Mode&0500 == 0500
-		regular := !dirOnly && index == len(parts)-1 && info.Mode&unix.S_IFMT == unix.S_IFREG && info.Mode&0400 != 0 && info.Nlink == 1
+		finalComponent := index == len(parts)-1
+		// A locked entry may be listed or repaired, while its ancestors still require normal access.
+		inspectOnly := metadataOnly && finalComponent
+		directory := info.Mode&unix.S_IFMT == unix.S_IFDIR && (inspectOnly || info.Mode&0500 == 0500)
+		regular := !dirOnly && finalComponent && info.Mode&unix.S_IFMT == unix.S_IFREG &&
+			info.Nlink == 1 && (inspectOnly || info.Mode&0400 != 0)
 		if info.Uid != uint32(uid) || (!directory && !regular) {
 			_ = unix.Close(fd)
 			return -1, info, os.ErrPermission

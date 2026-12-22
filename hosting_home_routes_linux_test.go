@@ -108,6 +108,35 @@ func TestHostingHomeFileManagerRoutes(t *testing.T) {
 	if download.Body.String() != "updated" || download.Header().Get("Content-Security-Policy") != "sandbox" {
 		t.Fatalf("unexpected private preview: %s", download.Body)
 	}
+	privatePermissions := func(relative, mode string, status int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"siteId": site.ID, "path": relative, "mode": mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request("PUT", "/permissions"+scope, string(body), nil, status)
+	}
+	privatePermissions("private/settings.txt", "0000", http.StatusOK)
+	request("GET", "/content"+query+"&path=private/settings.txt", "", nil, http.StatusBadRequest)
+	locked := request("GET", query+"&path=private", "", nil, http.StatusOK)
+	if !strings.Contains(locked.Body.String(), `"mode":"0000"`) {
+		t.Fatalf("locked file is unavailable for permissions recovery: %s", locked.Body)
+	}
+	privatePermissions("private/settings.txt", "0640", http.StatusOK)
+	request("GET", "/content"+query+"&path=private/settings.txt", "", nil, http.StatusOK)
+	privatePermissions("private", "0000", http.StatusOK)
+	request("GET", query+"&path=private", "", nil, http.StatusNotFound)
+	locked = request("GET", query, "", nil, http.StatusOK)
+	if !strings.Contains(locked.Body.String(), `"mode":"0000"`) {
+		t.Fatalf("locked folder is unavailable for permissions recovery: %s", locked.Body)
+	}
+	privatePermissions("private", "0750", http.StatusOK)
+	privatePermissions("private/settings.txt", "0666", http.StatusBadRequest)
+	privatePermissions("private/settings.txt", "04755", http.StatusBadRequest)
+	privatePermissions("public_html", "0750", http.StatusBadRequest)
+	privatePermissions("ssl", "0750", http.StatusBadRequest)
+	request("PUT", "/permissions"+scope, `{"siteId":"another-website","path":"private/settings.txt","mode":"0640"}`, nil, http.StatusNotFound)
+
 	selected := request("GET", "/download-selected"+query+"&paths=private/settings.txt&paths=public_html/index.txt", "", nil, http.StatusOK)
 	zipped, err := zip.NewReader(bytes.NewReader(selected.Body.Bytes()), int64(selected.Body.Len()))
 	if err != nil || len(zipped.File) != 2 || zipped.File[0].Name != "private/settings.txt" {

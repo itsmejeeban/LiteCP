@@ -67,6 +67,7 @@ test('home-based paths reject other accounts and retain public_html', () => {
 test('hosting file operations use home scope while administrator requests keep their paths', () => {
   const homeURL = fileManagerURLFor('hosting'), adminURL = fileManagerURLFor('admin');
   assert.equal(homeURL('/api/files/upload'),'/api/files/upload?scope=home');
+  assert.equal(homeURL('/api/files/permissions'),'/api/files/permissions?scope=home');
   assert.equal(adminURL('/api/files/upload'),'/api/files/upload');
   const request = new URL(homeURL('/api/files/content',{siteId:'my site',path:'private/config & env.php'}),'https://panel.test');
   assert.equal(request.searchParams.get('siteId'),'my site');
@@ -92,8 +93,24 @@ test('private file actions include copy and extract while structural folders sta
     assert.equal(allowsFileAction(home,action,[{path:'tmp/own.txt'}]),true,action);
   }
   assert.equal(allowsFileAction(home,'copy',[privateFile,publicFile]),true);
+});
+
+test('hosting can change permissions for one non-structural entry even after removing owner access', () => {
+  const home = {hostingHome:true,publicPath:'public_html'};
+  const privateFile = {path:'private/settings.php',type:'file',mode:'0000'};
+  const privateFolder = {path:'private',type:'directory',mode:'0000'};
+  const publicFile = {path:'public_html/index.php',type:'file',mode:'0640'};
+  for (const entry of [privateFile,privateFolder,publicFile]) assert.equal(allowsFileAction(home,'chmod',[entry]),true);
   assert.equal(allowsFileAction(home,'chmod',[privateFile,publicFile]),false);
-  assert.equal(allowsFileAction(home,'chmod',[publicFile]),true);
+  assert.equal(allowsFileAction(home,'chmod',[]),false);
+  for (const path of ['','public_html','public_ftp','tmp','.litecp-locked','private/.litecp-managed/settings.php']) {
+    assert.equal(allowsFileAction(home,'chmod',[{path}]),false,path);
+  }
+  for (const action of ['download','view','edit','html-edit','extract','copy','move','rename','delete','archive']) {
+    assert.equal(allowsFileAction(home,action,[privateFile]),false,action);
+    assert.equal(allowsFileAction(home,action,[privateFolder]),false,action);
+    assert.equal(allowsFileAction(home,action,[publicFile]),true,action);
+  }
   assert.equal(allowsFileAction({},'chmod',[privateFile]),true);
 });
 

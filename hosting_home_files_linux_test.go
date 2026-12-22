@@ -41,7 +41,7 @@ func TestHostingHomeBrowserListsEligibleFiles(t *testing.T) {
 	open := func(path string) (*os.File, error) {
 		return openHostingHomeEntry(home, path, os.Getuid())
 	}
-	listing, err := listFileDirectory(FileListing{Home: home}, open)
+	listing, err := listFileDirectory(FileListing{Home: home}, open, open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +217,51 @@ func TestHostingHomeWritesDoNotPublishOnFailure(t *testing.T) {
 	staging, err := filepath.Glob(filepath.Join(home, ".litecp-write-*"))
 	if err != nil || len(staging) > 0 {
 		t.Fatalf("staging artifacts = %v, %v", staging, err)
+	}
+}
+
+func TestHostingHomePermissionsRespectOwnershipAndLinks(t *testing.T) {
+	home := newHostingHomeMutationFixture(t)
+	const name = "private/document.txt"
+	if _, err := uploadHostingHomeFile(home, name, hostingHomeFixtureUID, hostingHomeFixtureGID, strings.NewReader("fixture"), 32); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(home, name)
+	if err := os.Chmod(filepath.Dir(filePath), 0550); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodHostingHomePath(home, name, hostingHomeFixtureUID, "0640"); err != nil {
+		t.Fatalf("owned item in read-only parent: %v", err)
+	}
+
+	linkPath := filepath.Join(home, "linked.txt")
+	if err := os.Symlink(filePath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodHostingHomePath(home, "linked.txt", hostingHomeFixtureUID, "0600"); err == nil {
+		t.Error("changed permissions through a symlink")
+	}
+	hardLinkPath := filepath.Join(home, "hard-link.txt")
+	if err := os.Link(filePath, hardLinkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodHostingHomePath(home, name, hostingHomeFixtureUID, "0600"); err == nil {
+		t.Error("changed permissions on a hard-linked inode")
+	}
+	foreign := filepath.Join(home, "foreign.txt")
+	if err := os.WriteFile(foreign, []byte("outside the website runtime UID"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodHostingHomePath(home, "foreign.txt", hostingHomeFixtureUID, "0600"); err == nil {
+		t.Error("changed permissions on a different owner's file")
+	}
+	for _, target := range []string{filePath, foreign} {
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0640 {
+			t.Errorf("permissions on %s changed to %04o", target, info.Mode().Perm())
+		}
 	}
 }

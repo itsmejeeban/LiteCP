@@ -142,6 +142,7 @@
   "/api/updates/status",
   "/api/version",
   "/api/website-backups",
+  "/api/website-backups/mail-export",
   "/api/website-backups/restore",
   "/api/website-backups/upload",
   "/api/website-cron",

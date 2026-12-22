@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -226,7 +227,9 @@ func createNativeBackupParts(ctx context.Context, site Site, databases []Managed
 
 // Publish only after both file trees and every database dump finish. The final
 // link is exclusive: a failed run cannot replace or expose a previous backup.
-func publishNativeWebsiteBackup(ctx context.Context, site Site, databases []ManagedDatabase, backup Backup, home string, dump nativeDatabaseDumper) (Backup, error) {
+type nativeWebsiteBackupCapture func(context.Context, string) (int64, []string, error)
+
+func publishNativeWebsiteBackup(ctx context.Context, site Site, databases []ManagedDatabase, backup Backup, home string, dump nativeDatabaseDumper, captures ...nativeWebsiteBackupCapture) (Backup, error) {
 	backupDir := filepath.Dir(backup.Path)
 	if err := os.MkdirAll(backupDir, 0700); err != nil {
 		return Backup{}, fmt.Errorf("create backup directory: %w", err)
@@ -246,6 +249,17 @@ func publishNativeWebsiteBackup(ctx context.Context, site Site, databases []Mana
 	files, sql, scope, err := createNativeBackupParts(ctx, site, databases, contents, home, dump)
 	if err != nil {
 		return Backup{}, err
+	}
+	for _, capture := range captures {
+		added, warnings, err := capture(ctx, contents)
+		if err != nil {
+			return Backup{}, err
+		}
+		if added > folderMigrationExtractLimit-files-sql {
+			return Backup{}, errors.New("website backup exceeds supported size accounting")
+		}
+		files += added
+		backup.Warnings = append(backup.Warnings, warnings...)
 	}
 	archive := filepath.Join(staging, "archive.tar.gz")
 	var stagedBytes int64

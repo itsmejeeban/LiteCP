@@ -19,6 +19,14 @@ func openHostingHomeEntry(_ string, _ string, _ int) (*os.File, error) {
 	return nil, errors.New("hosting account filesystem isolation requires Linux")
 }
 
+func openHostingHomeMetadata(home, relative string, uid int) (*os.File, error) {
+	return openHostingHomeEntry(home, relative, uid)
+}
+
+func chmodHostingHomePath(_ string, _ string, _ int, _ string) error {
+	return errors.New("hosting account filesystem isolation requires Linux")
+}
+
 func uploadHostingHomeFile(_ string, _ string, _, _ int, _ io.Reader, _ int64) (int64, error) {
 	return 0, errors.New("hosting account filesystem isolation requires Linux")
 }

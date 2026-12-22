@@ -905,7 +905,7 @@ func (s *System) ChangeSiteDomain(ctx context.Context, current, updated Site) er
 	return nil
 }
 
-func (s *System) CreateBackup(ctx context.Context, site Site, databases []ManagedDatabase) (Backup, error) {
+func (s *System) CreateBackup(ctx context.Context, site Site, databases []ManagedDatabase, capture ...nativeWebsiteBackupCapture) (Backup, error) {
 	if !s.demo {
 		next, release, err := enterMemoryJob(ctx)
 		if err != nil {
@@ -927,7 +927,7 @@ func (s *System) CreateBackup(ctx context.Context, site Site, databases []Manage
 		backup.Size = 184*1024*1024 + 739*1024
 		return backup, nil
 	}
-	return publishNativeWebsiteBackup(ctx, site, databases, backup, siteHome(site), dumpNativeBackupDatabase)
+	return publishNativeWebsiteBackup(ctx, site, databases, backup, siteHome(site), dumpNativeBackupDatabase, capture...)
 }
 
 func (s *System) RemoveBackupFile(path string) error {

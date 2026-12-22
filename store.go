@@ -13,29 +13,30 @@ import (
 )
 
 type Site struct {
-	Captcha          *CaptchaPolicy         `json:"captcha,omitempty"`
-	Redis            *WebsiteRedis          `json:"redis,omitempty"`
-	DNSZone          *WebsiteDNSZone        `json:"dnsZone,omitempty"`
-	ResourceLimits   *WebsiteResourceLimits `json:"resourceLimits,omitempty"`
-	PHPSettings      map[string]string      `json:"phpSettings,omitempty"`
-	Suspended        bool                   `json:"suspended,omitempty"`
-	Application      *ApplicationHosting    `json:"application,omitempty"`
-	ID               string                 `json:"id"`
-	Domain           string                 `json:"domain"`
-	Root             string                 `json:"root"`
-	AppType          string                 `json:"appType"`
-	ApacheAuthRoutes []string               `json:"apacheAuthRoutes,omitempty"`
-	AppVersion       string                 `json:"appVersion,omitempty"`
-	AdoptedWHMCS     bool                   `json:"adoptedWhmcs,omitempty"`
-	PHPVersion       string                 `json:"phpVersion"`
-	RuntimeUID       int                    `json:"runtimeUid,omitempty"`
-	RuntimeGID       int                    `json:"runtimeGid,omitempty"`
-	SSL              bool                   `json:"ssl"`
-	Cron             bool                   `json:"cron"`
-	WAFMode          string                 `json:"wafMode,omitempty"`
-	Database         string                 `json:"database,omitempty"`
-	DBUser           string                 `json:"dbUser,omitempty"`
-	CreatedAt        time.Time              `json:"createdAt"`
+	Captcha                 *CaptchaPolicy         `json:"captcha,omitempty"`
+	Redis                   *WebsiteRedis          `json:"redis,omitempty"`
+	DNSZone                 *WebsiteDNSZone        `json:"dnsZone,omitempty"`
+	ResourceLimits          *WebsiteResourceLimits `json:"resourceLimits,omitempty"`
+	PHPSettings             map[string]string      `json:"phpSettings,omitempty"`
+	Suspended               bool                   `json:"suspended,omitempty"`
+	Application             *ApplicationHosting    `json:"application,omitempty"`
+	ID                      string                 `json:"id"`
+	Domain                  string                 `json:"domain"`
+	Root                    string                 `json:"root"`
+	AppType                 string                 `json:"appType"`
+	ApacheAuthRoutes        []string               `json:"apacheAuthRoutes,omitempty"`
+	AppVersion              string                 `json:"appVersion,omitempty"`
+	AdoptedWHMCS            bool                   `json:"adoptedWhmcs,omitempty"`
+	PHPVersion              string                 `json:"phpVersion"`
+	RuntimeUID              int                    `json:"runtimeUid,omitempty"`
+	RuntimeGID              int                    `json:"runtimeGid,omitempty"`
+	SSL                     bool                   `json:"ssl"`
+	Cron                    bool                   `json:"cron"`
+	HostingBackupMailExport bool                   `json:"hostingBackupMailExport,omitempty"`
+	WAFMode                 string                 `json:"wafMode,omitempty"`
+	Database                string                 `json:"database,omitempty"`
+	DBUser                  string                 `json:"dbUser,omitempty"`
+	CreatedAt               time.Time              `json:"createdAt"`
 
 	// Provisioning markers are request-scoped and never persisted. They allow
 	// the API to remove only files it created if durable state saving fails.
@@ -61,6 +62,7 @@ type Backup struct {
 	DatabaseDumpBytes *int64    `json:"databaseDumpBytes,omitempty"`
 	Scope             string    `json:"scope,omitempty"`
 	Status            string    `json:"status"`
+	Warnings          []string  `json:"warnings,omitempty"`
 	CreatedAt         time.Time `json:"createdAt"`
 }
 
@@ -570,6 +572,9 @@ func (s *Store) UpdateSiteDomain(id, domain string, roots ...string) error {
 					s.cfg.Backups[j].Path = newHome + strings.TrimPrefix(s.cfg.Backups[j].Path, oldHome)
 				}
 			}
+		}
+		if s.cfg.Sites[i].Domain != domain {
+			s.cfg.Sites[i].HostingBackupMailExport = false
 		}
 		s.cfg.Sites[i].Domain = domain
 		s.cfg.Sites[i].SSL = false

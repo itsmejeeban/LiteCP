@@ -76,14 +76,15 @@ func (s *System) ListFiles(site Site, relative string) (FileListing, error) {
 		return FileListing{}, err
 	}
 	listing := FileListing{Home: managedSiteRoot(site), PublicPath: sitePublicPath(site), SiteID: site.ID, Domain: site.Domain, Path: clean}
-	return listFileDirectory(listing, func(path string) (*os.File, error) {
+	open := func(path string) (*os.File, error) {
 		return secureOpenManaged(managedSiteRoot(site), path, os.O_RDONLY, 0)
-	})
+	}
+	return listFileDirectory(listing, open, open)
 }
 
-func listFileDirectory(listing FileListing, open func(string) (*os.File, error)) (FileListing, error) {
+func listFileDirectory(listing FileListing, openDirectory, openEntry func(string) (*os.File, error)) (FileListing, error) {
 	clean := listing.Path
-	directory, err := open(clean)
+	directory, err := openDirectory(clean)
 	if err != nil {
 		return FileListing{}, fmt.Errorf("read directory: %w", err)
 	}
@@ -106,7 +107,7 @@ func listFileDirectory(listing FileListing, open func(string) (*os.File, error))
 		if clean != "" {
 			entryPath = clean + "/" + entry.Name()
 		}
-		file, err := open(entryPath)
+		file, err := openEntry(entryPath)
 		if err != nil {
 			// Symlinks and paths concurrently replaced with symlinks are intentionally
 			// hidden because the file manager never follows them.

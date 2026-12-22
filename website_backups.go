@@ -32,6 +32,8 @@ type websiteZIPBackup struct {
 	DestinationID string    `json:"destinationId,omitempty"`
 	RemoteOnly    bool      `json:"remoteOnly,omitempty"`
 	Hosting       bool      `json:"hosting,omitempty"`
+	MailDomain    string    `json:"mailDomain,omitempty"`
+	Warnings      []string  `json:"warnings,omitempty"`
 	ID            string    `json:"id"`
 	SiteID        string    `json:"siteId"`
 	Domain        string    `json:"domain"`
@@ -41,6 +43,10 @@ type websiteZIPBackup struct {
 
 func (item websiteZIPBackup) availableToHosting() bool {
 	return item.Hosting && !item.RemoteOnly && item.RemotePath == "" && item.DestinationID == ""
+}
+
+func (a *App) hostingZIPBackupAvailable(site Site, item websiteZIPBackup) bool {
+	return item.availableToHosting() && (item.MailDomain == "" || a.hostingMailBackupAllowed(site, item.MailDomain))
 }
 
 func websiteBackupPathWithoutLinks(name string) bool {
@@ -209,7 +215,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 400, "Invalid backup ID")
 				return
 			}
-			if item, err := loadWebsiteZIPBackup(root, id, site.ID); err != nil || (hosting && !item.availableToHosting()) {
+			if item, err := loadWebsiteZIPBackup(root, id, site.ID); err != nil || (hosting && !a.hostingZIPBackupAvailable(*site, item)) {
 				writeError(w, 404, "Complete backup not found for this website")
 				return
 			}
@@ -236,6 +242,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 500, "Cannot inspect backup")
 				return
 			}
+			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Set("Content-Type", "application/zip")
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.zip"`, site.Domain, id))
 			http.ServeContent(w, r, "website.zip", info.ModTime(), file)
@@ -264,10 +271,11 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 					jobs = append(jobs, job)
 				}
 			}
-			if item, err := loadWebsiteZIPBackup(root, entry.Name(), site.ID); err == nil && (!hosting || item.availableToHosting()) {
+			if item, err := loadWebsiteZIPBackup(root, entry.Name(), site.ID); err == nil && (!hosting || a.hostingZIPBackupAvailable(*site, item)) {
 				items = append(items, item)
 			}
 		}
+		w.Header().Set("Cache-Control", "private, no-store")
 		writeJSON(w, 200, map[string]any{"items": items, "jobs": jobs})
 		return
 	}
@@ -357,6 +365,7 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	websiteBackupWorkers.active[directory] = true
 	savedSite := *site
+	requestHost := r.Host
 	acceptedJob := job // Response snapshot must not race with worker status updates.
 	go func() {
 		defer cancel()
@@ -389,7 +398,24 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 		ctx = next
-		if err = zipWebsite(ctx, site.Root, filepath.Join(directory, "public_html.zip")); err != nil {
+		hostingUID := 0
+		publicArchive := filepath.Join(directory, "public_html.zip")
+		var fileReport websiteBackupFileReport
+		if hosting {
+			if site.RuntimeUID <= 0 || site.Root != defaultSiteRoot(site.Domain) {
+				fail(fmt.Errorf("hosting backup requires an isolated website home"))
+				return
+			}
+			if err := checkHostingHomeParents(*site); err != nil {
+				fail(err)
+				return
+			}
+			hostingUID = site.RuntimeUID
+			fileReport, err = zipHostingWebsitePublicFiles(ctx, *site, publicArchive)
+		} else {
+			err = zipWebsite(ctx, site.Root, publicArchive)
+		}
+		if err != nil {
 			fail(err)
 			return
 		}
@@ -410,15 +436,39 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		parts := map[string]string{"public_html.zip": filepath.Join(directory, "public_html.zip"), "databases.zip": filepath.Join(directory, "databases.zip")}
-		if home := siteHome(*site); !hosting && home != "" {
-			// Backup repositories must not recursively include this or earlier backups.
-			extras := filepath.Join(directory, "home_directories.zip")
-			if err = zipWebsiteTree(ctx, home, extras, "home", map[string]bool{"public_html": true, "backups/manual": true, "backups/scheduled": true}); err != nil {
+		parts := map[string]string{"public_html.zip": publicArchive, "databases.zip": filepath.Join(directory, "databases.zip")}
+		if home := siteHome(*site); home != "" {
+			privateArchive := filepath.Join(directory, "home_directories.zip")
+			privateReport, err := zipWebsiteBackupHome(ctx, home, privateArchive, hostingUID)
+			if err != nil {
 				fail(err)
 				return
 			}
-			parts["home_directories.zip"] = extras
+			fileReport.add(privateReport)
+			parts["home_directories.zip"] = privateArchive
+			operationsArchive := filepath.Join(directory, websiteBackupOperationsName)
+			operationsReport, err := zipWebsiteBackupOperations(ctx, home, operationsArchive, hostingUID, site.ID)
+			if err != nil {
+				fail(err)
+				return
+			}
+			fileReport.add(operationsReport)
+			parts[websiteBackupOperationsName] = operationsArchive
+		}
+		serviceParts, archiveManifest, err := a.addWebsiteBackupComponents(ctx, *site, directory, hosting, !hosting || !a.hostingDNSContainsProtectedName(requestHost, *site))
+		if err != nil {
+			fail(err)
+			return
+		}
+		_, archiveManifest.Operations = parts[websiteBackupOperationsName]
+		archiveManifest.Warnings = append(archiveManifest.Warnings, fileReport.warnings()...)
+		if err := writeWebsiteBackupManifest(directory, archiveManifest); err != nil {
+			fail(err)
+			return
+		}
+		parts[websiteBackupManifestName] = filepath.Join(directory, websiteBackupManifestName)
+		for name, filename := range serviceParts {
+			parts[name] = filename
 		}
 		if err = zipBackupParts(filepath.Join(directory, "website.zip"), parts); err != nil {
 			fail(err)
@@ -429,7 +479,10 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		item := websiteZIPBackup{ID: id, SiteID: site.ID, Hosting: hosting, Domain: site.Domain, Size: info.Size(), CreatedAt: time.Now().UTC()}
+		item := websiteZIPBackup{ID: id, SiteID: site.ID, Hosting: hosting, Domain: site.Domain, Size: info.Size(), CreatedAt: time.Now().UTC(), Warnings: archiveManifest.Warnings}
+		if archiveManifest.Mail {
+			item.MailDomain = archiveManifest.Domain
+		}
 		content, _ := json.Marshal(item)
 		if err = writeAtomic(filepath.Join(directory, "manifest.json"), content, 0600); err != nil {
 			fail(err)
@@ -440,6 +493,9 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			_ = saveJob()
 			temporaryFiles := []string{}
 			for name := range dumps {
+				temporaryFiles = append(temporaryFiles, name)
+			}
+			for name := range parts {
 				temporaryFiles = append(temporaryFiles, name)
 			}
 			if err = a.uploadWebsiteZIP(ctx, directory, &item, *destination, input.Storage == "remote", temporaryFiles); err != nil {

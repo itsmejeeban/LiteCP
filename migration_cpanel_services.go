@@ -322,18 +322,22 @@ func (s *System) migrationMailRoot() string {
 }
 
 func (a *App) preflightCPanelServices(plan cpanelServicesPlan) error {
+	return a.preflightMailboxRestore(plan.Mailboxes, "importing cPanel mailboxes")
+}
+
+func (a *App) preflightMailboxRestore(items []cpanelMailboxImport, operation string) error {
 	_, mailboxes, aliases := a.store.MailConfig()
-	if len(plan.Mailboxes) > 0 && !a.store.Settings().EmailHostingEnabled {
-		return errors.New("enable Email hosting on LiteCP before importing cPanel mailboxes")
+	if len(items) > 0 && !a.store.Settings().EmailHostingEnabled {
+		return fmt.Errorf("enable Email hosting on LiteCP before %s", operation)
 	}
-	if len(plan.Mailboxes) > 0 && !a.system.demo {
+	if len(items) > 0 && !a.system.demo {
 		for _, binary := range []string{"postmap", "doveadm"} {
 			if _, err := exec.LookPath(binary); err != nil {
-				return errors.New("install LiteCP email services before importing cPanel mailboxes")
+				return fmt.Errorf("install LiteCP email services before %s", operation)
 			}
 		}
 	}
-	for _, incoming := range plan.Mailboxes {
+	for _, incoming := range items {
 		target := filepath.Join(a.system.migrationMailRoot(), incoming.Mailbox.Domain, strings.Split(incoming.Mailbox.Address, "@")[0])
 		if info, err := os.Lstat(target); err == nil {
 			marker, e := readCPanelMetadata(target, ".litecp-import", false)

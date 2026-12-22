@@ -24,16 +24,27 @@
   const htmlFile=entry=>editableFile(entry)&&/\.html?$/i.test(entry.name);
   const extractableFile=entry=>entry?.type==="file"&&/\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?)$/i.test(entry.name);
   const homeFileActions = new Set(["copy","move","rename","delete","archive"]);
+  const fileContentActions = new Set(["download","view","edit","html-edit","extract"]);
   const protectedHomePaths = new Set(["","public_html","public_ftp","tmp"]);
   function isWebRootPath(listing, path, includeRoot = false) {
     return !listing?.hostingHome || Boolean(listing.publicPath && (
       path.startsWith(listing.publicPath + "/") || (includeRoot && path === listing.publicPath)
     ));
   }
+  function canReadEntry(listing, entry) {
+    if (!listing?.hostingHome || !entry.mode) return true;
+    const ownerAccess = entry.type === "directory" ? 0o500 : 0o400;
+    return (parseInt(entry.mode,8) & ownerAccess) === ownerAccess;
+  }
   function allowsFileAction(listing, action, items) {
     if (!listing?.hostingHome) return true;
-    if (action === "chmod") return items.every(item => isWebRootPath(listing,item.path));
-    if (homeFileActions.has(action)) return items.every(item => !protectedHomePaths.has(item.path));
+    if (action === "chmod") {
+      if (items.length !== 1) return false;
+      const path = items[0].path;
+      return !protectedHomePaths.has(path) && !path.split("/").some(part=>part.startsWith(".litecp-"));
+    }
+    if (fileContentActions.has(action)) return items.every(item => canReadEntry(listing,item));
+    if (homeFileActions.has(action)) return items.every(item => !protectedHomePaths.has(item.path) && canReadEntry(listing,item));
     return true;
   }
   function canTransferFiles(listing, paths, destination, action = "move") {
@@ -212,7 +223,7 @@
     historyNavigation=false;
     if(history[historyIndex] !== (value.path || "")){const historyMatch=history.lastIndexOf(value.path || "");if(historyMatch>=0)historyIndex=historyMatch;}
     page.querySelectorAll("[data-fm-action]").forEach(button=>button.disabled=false);
-    folders.set(value.path || "",value.trash ? [] : (value.entries || []).filter(x=>x.type==="directory"));
+    folders.set(value.path || "",value.trash ? [] : (value.entries || []).filter(x=>x.type==="directory"&&canReadEntry(value,x)));
     if(siteChanged && startupPath!==(value.path || "")) setTimeout(()=>cp.goToFilePath(startupPath).catch(cp.handleError),0);
     else localStorage.setItem(`litecpFileManagerLastPath:${value.siteId}:${value.home || "legacy"}`,value.path || "");
     const visible=rows(), count=(value.entries || []).length;
@@ -233,20 +244,14 @@
       return `<span class="fm-entry-icon is-${type}">${icon(type==="folder" || type==="file" ? type : "file-"+type)}</span>`;
     };
     const name = entry => `<button type="button" class="fm-name" data-fm-open="${esc(entry.path)}" title="${entry.originalPath ? esc("Original location: "+entry.originalPath) : entry.type==="directory" ? "Select folder; double-click to open" : serverMode ? "Select file; double-click to view" : "Select file; double-click to edit"}">${entryIcon(entry)}<span>${esc(entry.name)}</span></button>`;
+    const permissions = entry => serverMode || value.trash || !allowsFileAction(value,"chmod",[entry])
+      ? 'disabled title="Permissions (read only)"' : 'title="Change permissions"';
     if (!visible.length) $("#fileTable").innerHTML=`<div class="fm-empty">${icon($("#fileSearch").value ? "search" : "folder")}<h3>${count ? "No matching items" : "This folder is empty"}</h3><p>${count ? "Try another search or show hidden files." : "Upload files or create a new folder to get started."}</p></div>`;
     else if (view==="grid") $("#fileTable").innerHTML=`<div class="fm-cards">${visible.map(x=>`<article class="fm-card" data-fm-row="${esc(x.path)}" tabindex="0"><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}">${name(x)}<small>${x.type==="directory" ? "Folder" : cp.formatBytes(x.size)}</small><button class="fm-more" type="button" data-fm-menu="${esc(x.path)}" aria-label="Actions for ${esc(x.name)}">${icon("more")}</button></article>`).join("")}</div>`;
-    else $("#fileTable").innerHTML=`<table class="fm-table"><thead><tr><th><input id="fmSelectAll" type="checkbox" aria-label="Select all visible items"></th>${[["name","Name"],["size","Size"],["modified","Last Modified"],["type","Type"],["mode","Permissions"]].map(([key,label])=>`<th aria-sort="${$("#fileSort").value===key ? (descending ? "descending" : "ascending") : "none"}"><button type="button" class="fm-sort-heading" data-fm-sort="${key}">${label}${$("#fileSort").value===key ? (descending ? " ▾" : " ▴") : ""}</button></th>`).join("")}</tr></thead><tbody>${visible.map(x=>`<tr data-fm-row="${esc(x.path)}" tabindex="0"><td><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}"></td><td>${name(x)}</td><td>${cp.formatBytes(x.size)}</td><td>${esc(cp.formatDateTime(x.modified))}</td><td>${esc(kind(x))}</td><td><button type="button" class="fm-mode" data-fm-permissions="${esc(x.path)}" ${serverMode ? 'disabled title="Permissions (read only)"' : 'title="Change permissions"'}>${esc(x.mode)}</button></td></tr>`).join("")}</tbody></table>`;
+    else $("#fileTable").innerHTML=`<table class="fm-table"><thead><tr><th><input id="fmSelectAll" type="checkbox" aria-label="Select all visible items"></th>${[["name","Name"],["size","Size"],["modified","Last Modified"],["type","Type"],["mode","Permissions"]].map(([key,label])=>`<th aria-sort="${$("#fileSort").value===key ? (descending ? "descending" : "ascending") : "none"}"><button type="button" class="fm-sort-heading" data-fm-sort="${key}">${label}${$("#fileSort").value===key ? (descending ? " ▾" : " ▴") : ""}</button></th>`).join("")}</tr></thead><tbody>${visible.map(x=>`<tr data-fm-row="${esc(x.path)}" tabindex="0"><td><input type="checkbox" data-file-select value="${esc(x.path)}" aria-label="Select ${esc(x.name)}"></td><td>${name(x)}</td><td>${cp.formatBytes(x.size)}</td><td>${esc(cp.formatDateTime(x.modified))}</td><td>${esc(kind(x))}</td><td><button type="button" class="fm-mode" data-fm-permissions="${esc(x.path)}" ${permissions(x)}>${esc(x.mode)}</button></td></tr>`).join("")}</tbody></table>`;
     $("#fmStatus").textContent=`${visible.length} of ${count} items · ${(value.entries || []).filter(x=>x.type==="directory").length} folders · ${cp.formatBytes((value.entries || []).reduce((n,x)=>n+(x.type==="file" ? x.size : 0),0))} in files`;
     $("#fmOrder").textContent=descending ? "↓" : "↑";
     page.querySelectorAll('[data-fm-row]').forEach(row=>row.draggable=!listing?.trash&&siteID()!=="server-explorer"&&allowsFileAction(value,"move",[{path:row.dataset.fmRow}]));
-    if (value.hostingHome) {
-      page.querySelectorAll("[data-fm-permissions]").forEach(control => {
-        if (!isWebRootPath(value,control.dataset.fmPermissions)) {
-          control.disabled = true;
-          control.title = "Permissions (read only)";
-        }
-      });
-    }
     syncSelection(); renderTree();
     if (!folders.has("") && !loadingFolders.has("")) loadFolder("");
   }
@@ -262,7 +267,7 @@
   async function loadFolder(path) {
     if(siteID()!=="server-explorer" && /^\.trash(?:\/|$)/.test(path)){folders.set(path,[]);renderTree();return;}
     const expected=site; loadingFolders.add(path); folderErrors.delete(path);
-    try { const value=await cp.api(cp.fileManagerURL("/api/files",{siteId:expected,path})); if (site!==expected) return; folders.set(path,value.entries.filter(x=>x.type==="directory")); }
+    try { const value=await cp.api(cp.fileManagerURL("/api/files",{siteId:expected,path})); if (site!==expected) return; folders.set(path,value.entries.filter(x=>x.type==="directory"&&canReadEntry(value,x))); }
     catch(error) { if (site===expected) folderErrors.set(path,"Unable to load. Collapse and expand to retry."); }
     finally { if (site===expected) { loadingFolders.delete(path); renderTree(); } }
   }
@@ -652,7 +657,7 @@
   menu.addEventListener("keydown",event=>{if(event.key==="Escape"){closeMenu();$(".fm-content").focus();}else if(event.key==="ArrowDown" || event.key==="ArrowUp"){event.preventDefault();const buttons=[...menu.querySelectorAll("button:not(:disabled)")],index=buttons.indexOf(document.activeElement);buttons[(index+(event.key==="ArrowDown" ? 1 : buttons.length-1))%buttons.length]?.focus();}});
   document.addEventListener("click",event=>{if(!event.target.closest(".fm-context,[data-fm-menu]"))closeMenu();});
   window.addEventListener("resize",closeMenu);window.addEventListener("scroll",closeMenu,true);
-  $("#fileTable").addEventListener("dblclick",event=>{const row=event.target.closest("[data-fm-row]");if(!row || event.target.closest("input,button.fm-more,.fm-mode"))return;selectOne(row.dataset.fmRow);const entry=picked()[0];if(listing?.trash){run("restore-items");return;}if(entry.type==="directory")cp.goToFilePath(entry.path);else run(siteID()==="server-explorer"?"view":"edit");});
+  $("#fileTable").addEventListener("dblclick",event=>{const row=event.target.closest("[data-fm-row]");if(!row || event.target.closest("input,button.fm-more,.fm-mode"))return;selectOne(row.dataset.fmRow);const entry=picked()[0];if(listing?.trash){run("restore-items");return;}if(entry.type==="directory"){if(canReadEntry(listing,entry))cp.goToFilePath(entry.path);}else run(siteID()==="server-explorer"?"view":"edit");});
   $("#fileTable").addEventListener("contextmenu",event=>{const row=event.target.closest("[data-fm-row]");if(!row)return;event.preventDefault();showMenu(row.dataset.fmRow,event.clientX,event.clientY);});
   $("#fileTable").addEventListener("change",event=>{if(event.target.id==="fmSelectAll"){selected=event.target.checked ? new Set(rows().map(x=>x.path)) : new Set();syncSelection();}});
   $("#fmSelectVisible").onchange=event=>{selected=event.target.checked ? new Set(rows().map(x=>x.path)) : new Set();syncSelection();};

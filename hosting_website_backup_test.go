@@ -91,7 +91,11 @@ func TestHostingWebsiteRestoreScope(t *testing.T) {
 	check(f.site.ID, inspect, 404)
 	check(f.site.ID, `{"action":"files","stageId":"`+id+`","targetSiteId":"foreign","confirm":true}`, 404)
 	check(f.site.ID, `{"action":"database","stageId":"`+id+`","databaseId":"database-foreign","confirm":true}`, 404)
-	check(f.site.ID, `{"action":"home","stageId":"`+id+`","targetSiteId":"`+f.site.ID+`","confirm":true}`, 403)
+	check(f.site.ID, `{"action":"home","stageId":"`+id+`","targetSiteId":"`+f.site.ID+`","confirm":true}`, 404)
+	for _, service := range []string{"mail", "dns", "cron"} {
+		body, _ := json.Marshal(map[string]any{"action": service, "stageId": id, "targetSiteId": f.site.ID, "confirm": true})
+		check(f.site.ID, string(body), 403)
+	}
 
 	parts := t.TempDir()
 	public := filepath.Join(parts, "public_html.zip")

@@ -18,7 +18,7 @@ func nativeBackupOuterEntry(name string, kind byte) bool {
 		return name == "databases"
 	}
 	switch name {
-	case "website.tar.gz", "home.tar.gz", "database.sql":
+	case "website.tar.gz", "home.tar.gz", "database.sql", websiteBackupManifestName, websiteBackupOperationsName, websiteBackupServicesName:
 		return true
 	}
 	base := path.Base(name)
@@ -134,6 +134,9 @@ func stageNativeBackup(ctx context.Context, source io.Reader, stage string, oute
 		if err := addDump(path.Join("databases", dump.Name())); err != nil {
 			return preview, err
 		}
+	}
+	if err := stageExtraWebsiteBackupParts(ctx, outer, files, &preview, folderMigrationExtractLimit, freeBytes); err != nil {
+		return preview, err
 	}
 	return preview, nil
 }

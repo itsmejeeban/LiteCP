@@ -61,7 +61,7 @@ func TestManualBackupInspectsHomeDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := t.TempDir()
-	preview, err := inspectManualBackup(context.Background(), archive, stage, fixtureBackupFreeBytes)
+	preview, err := inspectManualBackup(context.Background(), archive, stage, fixtureBackupFreeBytes, migrationExtractLimit)
 	if err != nil {
 		t.Fatal(err)
 	}

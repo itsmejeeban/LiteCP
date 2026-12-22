@@ -27,14 +27,20 @@ const liveMigrationExtractLimit = int64(64 << 30)
 const liveMigrationMemberLimit = 1000000
 
 type MigrationPreview struct {
-	ID        string    `json:"id"`
-	Platform  string    `json:"platform"`
-	Roots     []string  `json:"roots"`
-	Databases []string  `json:"databases"`
-	Files     int       `json:"files"`
-	Bytes     int64     `json:"bytes"`
-	Skipped   int       `json:"skipped"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID                   string                        `json:"id"`
+	Platform             string                        `json:"platform"`
+	Roots                []string                      `json:"roots"`
+	Databases            []string                      `json:"databases"`
+	Files                int                           `json:"files"`
+	Bytes                int64                         `json:"bytes"`
+	Skipped              int                           `json:"skipped"`
+	BackupDNSRecords     *int                          `json:"dnsRecords,omitempty"`
+	BackupCronJobs       []websiteBackupCronSummary    `json:"cronJobs,omitempty"`
+	BackupBuiltInCron    *websiteBackupApplicationCron `json:"builtInCron,omitempty"`
+	BackupComponentBytes int64                         `json:"backupComponentBytes,omitempty"`
+	BackupMailboxes      []string                      `json:"mailboxes,omitempty"`
+	WebsiteBackup        *websiteBackupManifest        `json:"websiteBackup,omitempty"`
+	CreatedAt            time.Time                     `json:"createdAt"`
 }
 
 func safeArchiveName(name string) (string, error) {

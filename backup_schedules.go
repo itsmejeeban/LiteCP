@@ -319,7 +319,7 @@ func (a *App) runScheduledSiteBackup(ctx context.Context, schedule BackupSchedul
 	if err != nil {
 		return err
 	}
-	backup, err := a.system.CreateBackup(ctx, *current, databases)
+	backup, err := a.createExpandedWebsiteBackup(ctx, *current, databases)
 	if err != nil {
 		job.Status, job.FailureReason, job.FailedAt = "failed", err.Error(), time.Now().UTC()
 		return errors.Join(err, a.store.saveBackupRequest(job, false))

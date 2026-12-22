@@ -82,7 +82,7 @@ func (a *App) enqueueBackupRun(site Site, destination *BackupDestination, starte
 		if !finish("creating") {
 			return
 		}
-		result, err := a.system.CreateBackup(ctx, site, a.store.websiteBackupDatabases(site.ID))
+		result, err := a.createExpandedWebsiteBackup(ctx, site, a.store.websiteBackupDatabases(site.ID))
 		if err != nil {
 			job.FailureReason = err.Error()
 			finish("failed")
@@ -94,6 +94,7 @@ func (a *App) enqueueBackupRun(site Site, destination *BackupDestination, starte
 		job.FileBytes = result.FileBytes
 		job.DatabaseDumpBytes = result.DatabaseDumpBytes
 		job.Scope = result.Scope
+		job.Warnings = result.Warnings
 		if destination != nil {
 			if !finish("uploading") {
 				return

@@ -121,7 +121,7 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 			var cleanup func()
 			archive, cleanup, err = a.websiteBackupArchive(ctx, a.restoreManualBackupRoot(*site), input.ID, site.ID)
 			if err == nil {
-				preview, err = a.prepareManualBackupStage(ctx, *site, archive)
+				preview, err = a.prepareManualBackupStage(ctx, *site, archive, folderMigrationExtractLimit)
 				cleanup()
 			}
 		}
@@ -136,7 +136,7 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.Kind == "history" {
 			free, spaceErr := a.system.manualBackupFreeBytes(ctx, filepath.Dir(root))
-			if spaceErr != nil || free <= folderMigrationReserve || preview.Bytes > free-folderMigrationReserve {
+			if spaceErr != nil || free <= folderMigrationReserve || preview.Bytes-preview.BackupComponentBytes > free-folderMigrationReserve {
 				fail(fmt.Errorf("insufficient free space to prepare the restore copy"))
 				return
 			}
@@ -152,6 +152,8 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		preview.ID = job.ID
+		preview.Bytes -= preview.BackupComponentBytes
+		preview.BackupComponentBytes = 0
 		// The automatic restore adapter handles one website root and the saved home tree.
 		preview.Roots = []string{"public_html"}
 		for _, config := range []struct{ name, app string }{{"wp-config.php", "wordpress"}, {"configuration.php", "whmcs"}} {
@@ -205,6 +207,12 @@ func copyRestoreStage(ctx context.Context, source, target string) error {
 			return err
 		}
 		if rel == "." {
+			return nil
+		}
+		if rel == "services" || rel == "operations" {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		dest := filepath.Join(target, rel)

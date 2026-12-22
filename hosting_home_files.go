@@ -45,8 +45,10 @@ func listHostingHome(site Site, home, relative string) (FileListing, error) {
 	return listFileDirectory(FileListing{
 		Home: home, PublicPath: hostingHomePublicPath, HostingHome: true,
 		Path: relative, SiteID: site.ID, Domain: site.Domain,
+	}, func(directory string) (*os.File, error) {
+		return openHostingHomeEntry(home, directory, site.RuntimeUID)
 	}, func(child string) (*os.File, error) {
-		return openHostingHomeEntry(home, child, site.RuntimeUID)
+		return openHostingHomeMetadata(home, child, site.RuntimeUID)
 	})
 }
 

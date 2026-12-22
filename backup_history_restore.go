@@ -261,6 +261,9 @@ func (a *App) prepareHistoryBackup(ctx context.Context, b Backup) (MigrationPrev
 	if e != nil {
 		return p, e
 	}
+	if e = a.describeWebsiteBackup(ctx, root, &p); e != nil {
+		return p, e
+	}
 	p.ID = id
 	content, _ := json.Marshal(p)
 	if e = writeAtomic(filepath.Join(root, "manifest.json"), content, 0600); e != nil {
