@@ -391,6 +391,7 @@
   }
 
   function showLogin() {
+    window.LiteCPTerminals?.reset();
     const factor = $("#loginSecondFactor");
     if (factor.open) factor.close();
     setLoginFactorMode(false);
@@ -911,10 +912,10 @@
     if (role === "hosting") {
       return ["hosting", "files", "databases", "website-traffic"].includes(page) ||
         (!!currentState?.sites?.[0] && ["applications", "website-dns", "website-redis", "website-cron", "hosting-php",
-          "php-settings", "website-ftp", "website-backups", "website-ssl"].includes(page)) ||
+          "php-settings", "website-ftp", "website-backups", "website-ssl", "hosting-terminal"].includes(page)) ||
         (String(page).startsWith("databases/") && page.slice(10) === currentState?.sites?.[0]?.id);
     }
-    if (!role) return !["hosting", "hosting-php"].includes(page);
+    if (!role) return !["hosting", "hosting-php", "hosting-terminal"].includes(page);
     if (["dashboard", "documentation"].includes(page)) return true;
     const pages = {
       viewer: ["analytics"],
@@ -958,7 +959,7 @@
     if(emailRoute)page="email";
     if(settingsRoute)page="settings";
     const allowed = ["dashboard", "websites", "file-manager", "files", "databases", "email", "services", "backups", "firewall", "logs", "terminal", "settings", "migrations", "extensions", "security", "waf", "server-waf", "website-waf", "website-backups", "website-cron", "website-ftp", "website-ssl", "website-resource-limits", "website-traffic", "website-dns", "website-redis", "php-settings", "website-node", "website-python", "website-ruby", "security-dashboard", "self-hosted-captcha", "file-integrity", "brute-force", "two-factor", "analytics", "disk-usage", "live-process", "activities", "api-access", "documentation", "applications", "system-updates"];
-    if (!allowed.includes(page) && !["hosting", "hosting-php", "hosting-accounts", "ssh-port", "panel-port", "operations"].includes(page)) page = hosting ? "hosting" : "dashboard";
+    if (!allowed.includes(page) && !["hosting", "hosting-php", "hosting-terminal", "hosting-accounts", "ssh-port", "panel-port", "operations"].includes(page)) page = hosting ? "hosting" : "dashboard";
     $$("[data-page-view]").forEach(view => view.classList.toggle("active", view.dataset.pageView === page));
     $$("[data-page]").forEach(link => {
       const active = serverExplorer ? link.dataset.page === 'server-files' : link.dataset.page === page;
@@ -989,6 +990,7 @@
     }
     if (page === "databases") loadDatabaseSizes();
     if (route === "settings" || route === "settings/password") loadPasswordSecondFactor();
+    window.LiteCPTerminals?.navigate(page);
     if (hosting) {
       window.LiteCP.syncWebsiteTraffic?.();
       window.LiteCP.hostingTools?.[page]?.(currentState);

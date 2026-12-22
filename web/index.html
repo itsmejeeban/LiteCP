@@ -36,7 +36,7 @@
   <link rel="stylesheet" href="website-dns.css?v=4.0.35">
   <link rel="stylesheet" href="website-traffic.css?v=4.0.129">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
-  <link rel="stylesheet" href="terminal.css?v=4.0.121">
+  <link rel="stylesheet" href="terminal.css?v=hosting-terminal-1">
   <link rel="stylesheet" href="website-list.css?v=application-runtime-spacing-1">
   <script src="theme.js?v=4.0.108"></script>
 
@@ -140,6 +140,7 @@
         <button class="nav-item" type="button" data-page-target="website-ftp" aria-label="FTP"><img src="assets/sidebar/migrations.svg" width="22" height="22" alt=""><span>FTP</span></button>
         <button class="nav-item" type="button" data-page-target="website-backups" aria-label="Backups"><img src="assets/sidebar/backups.svg" width="22" height="22" alt=""><span>Backups</span></button>
         <button class="nav-item" type="button" data-page-target="website-ssl" aria-label="SSL"><img src="assets/sidebar/security.svg" width="22" height="22" alt=""><span>SSL</span></button>
+        <button class="nav-item" type="button" data-page-target="hosting-terminal" aria-label="Terminal"><img src="assets/sidebar/terminal.svg" width="22" height="22" alt=""><span>Terminal</span></button>
       </nav>
     </aside>
     <div class="sidebar-scrim" id="sidebarScrim"></div>
@@ -313,9 +314,17 @@
 
         <section class="page" data-page-view="terminal">
           <div class="page-heading"><div><h1>Terminal</h1><p>Interactive server shell.</p></div></div>
-          <article class="panel terminal-panel">
-            <div class="terminal-actions"><button class="button button-primary" id="terminalConnect" type="button">Connect</button><button class="button button-danger" id="terminalDisconnect" type="button" disabled>Disconnect</button><button class="button button-secondary" id="terminalClear" type="button">Clear</button><button class="button button-secondary" id="terminalFullscreen" type="button">Full screen</button><span id="terminalStatus" role="status" aria-live="polite">Disconnected</span></div>
-            <div id="interactiveTerminal" aria-label="Interactive server terminal"></div>
+          <article class="panel terminal-panel" data-terminal-scope="owner">
+            <div class="terminal-actions"><button class="button button-primary" data-terminal-connect type="button" disabled>Connect</button><button class="button button-danger" data-terminal-disconnect type="button" disabled>Disconnect</button><button class="button button-secondary" data-terminal-clear type="button">Clear</button><button class="button button-secondary" data-terminal-fullscreen type="button">Full screen</button><span data-terminal-status role="status" aria-live="polite">Disconnected</span></div>
+            <div data-terminal-screen aria-label="Interactive server terminal"></div>
+          </article>
+        </section>
+
+        <section class="page" data-page-view="hosting-terminal" data-hosting-customer-only>
+          <div class="page-heading"><div><h1>Terminal</h1><p>Run commands in your website directory.</p></div></div>
+          <article class="panel terminal-panel" data-terminal-scope="hosting">
+            <div class="terminal-actions"><button class="button button-primary" data-terminal-connect type="button" disabled>Connect</button><button class="button button-danger" data-terminal-disconnect type="button" disabled>Disconnect</button><button class="button button-secondary" data-terminal-clear type="button">Clear</button><button class="button button-secondary" data-terminal-fullscreen type="button">Full screen</button><span data-terminal-status role="status" aria-live="polite">Disconnected</span></div>
+            <div data-terminal-screen aria-label="Interactive website terminal"></div>
           </article>
         </section>
 
@@ -406,7 +415,7 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
   <script src="dialogs.js?v=prompt-password-generate-1" defer></script>
   <script src="password-copy.js?v=credential-copy-1" defer></script>
-  <script src="app.js?v=8.0.28" defer></script>
+  <script src="app.js?v=8.0.28-hosting-terminal-1" defer></script>
   <script src="php-runtimes.js?v=8.0.16" defer></script>
   <script src="hosting-dashboard-traffic.js?v=1" defer></script>
   <script src="hosting-dashboard.js?v=1" defer></script>
@@ -483,7 +492,7 @@
   <script src="migration-folder.js?v=inspect-progress-2" defer></script>
   <script src="vendor/xterm/xterm.js" defer></script>
   <script src="vendor/xterm/addon-fit.js" defer></script>
-  <script src="terminal.js?v=8.0.0" defer></script>
+  <script src="terminal.js?v=hosting-terminal-1" defer></script>
 <script src="live-process.js?v=4.0.125" defer></script>
 <script src="backup-counts.js?v=hosting-accounts-1" defer></script>
 <script src="system-updates.js?v=4.0.125" defer></script>

@@ -516,6 +516,8 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/terminal", only(http.MethodPost, a.withAuth(a.terminalCommand)))
 	mux.HandleFunc("/api/terminal/session", a.withAuth(a.interactiveTerminal))
 	mux.HandleFunc("/api/shell-capabilities", only(http.MethodGet, a.withAuth(a.terminalCapabilities)))
+	mux.HandleFunc("/api/hosting-terminal/capabilities", only(http.MethodGet, a.withAuth(a.hostingTerminalCapabilities)))
+	mux.HandleFunc("/api/hosting-terminal/session", a.withAuth(a.hostingTerminalSession))
 	mux.HandleFunc("/api/security/ssh-port", a.withAuth(a.sshPortSettings))
 	mux.HandleFunc("/api/security/brute-force", a.withAuth(a.bruteForceProtection))
 	mux.HandleFunc("/api/security/panel-port", a.withAuth(a.panelPortSettings))
@@ -757,13 +759,15 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
-	closeOwnedTerminals(terminalOwner(r))
+	owner := terminalOwner(r)
+	closeOwnedTerminals(owner)
 	a.forgetBrowser(w, r)
 	if cookie, err := r.Cookie("litecp_session"); err == nil {
 		a.mu.Lock()
 		delete(a.sessions, cookie.Value)
 		a.mu.Unlock()
 	}
+	closeHostingTerminals(func(_ string, session *hostingTerminal) bool { return session.owner == owner })
 	secure := requestIsHTTPS(r)
 	http.SetCookie(w, &http.Cookie{Name: "litecp_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
 	http.SetCookie(w, &http.Cookie{Name: "litecp_session", Value: "", Path: "/api/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})

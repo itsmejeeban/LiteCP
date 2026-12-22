@@ -177,7 +177,8 @@ func hostingRouteAllowed(method, route string) bool {
 			"/api/files/search", "/api/files/content", "/api/files/encodings",
 			"/api/files/download", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/dns", "/api/sites/redis", "/api/sites/php-settings",
-			"/api/website-cron", "/api/website-ftp", "/api/website-backups":
+			"/api/website-cron", "/api/website-ftp", "/api/website-backups",
+			"/api/hosting-terminal/capabilities", hostingTerminalPath:
 			return true
 		}
 	case http.MethodPost:
@@ -186,7 +187,7 @@ func hostingRouteAllowed(method, route string) bool {
 			"/api/files/directory", "/api/files/rename", "/api/files/transfer",
 			"/api/files/archive", "/api/files/extract", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/cron", "/api/sites/php", "/api/sites/redis", "/api/sites/ssl",
-			"/api/website-cron", "/api/website-cron/run", "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore":
+			"/api/website-cron", "/api/website-cron/run", "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore", hostingTerminalPath:
 			return true
 		}
 	case http.MethodPut:
@@ -196,7 +197,7 @@ func hostingRouteAllowed(method, route string) bool {
 			return true
 		}
 	case http.MethodDelete:
-		return route == "/api/files" || route == "/api/files/trash" || route == "/api/website-cron" ||
+		return route == "/api/files" || route == "/api/files/trash" || route == "/api/website-cron" || route == hostingTerminalPath ||
 			route == "/api/website-ftp" || route == "/api/website-backups" ||
 			(strings.HasPrefix(route, "/api/databases/") && hostingDatabaseID.MatchString(strings.TrimPrefix(route, "/api/databases/")))
 	}
@@ -215,7 +216,10 @@ func (a *App) serveHostingRequest(w http.ResponseWriter, r *http.Request, token 
 		writeError(w, http.StatusForbidden, "Request origin was rejected.")
 		return
 	}
-	if mutation && r.URL.Path != "/api/logout" {
+	// Serialize shell startup with website changes, but keep PTY I/O and
+	// disconnects out of the server-wide mutation lock.
+	terminalIO := r.URL.Path == hostingTerminalPath && (r.Method == http.MethodDelete || r.URL.Query().Get("id") != "")
+	if mutation && r.URL.Path != "/api/logout" && !terminalIO {
 		a.mutationMu.Lock()
 		defer a.mutationMu.Unlock()
 	}
@@ -500,6 +504,7 @@ func (a *App) updateHostingAccount(w http.ResponseWriter, r *http.Request, actio
 		writeError(w, http.StatusInternalServerError, "Could not save the hosting account.")
 		return
 	}
+	closeHostingTerminals(func(_ string, session *hostingTerminal) bool { return session.accountID == account.ID })
 	_ = a.store.AddActivity("Hosting account updated", account.Username+": "+action, "info")
 	if action == "reset-password" {
 		writeJSON(w, http.StatusOK, map[string]string{"username": account.Username, "password": password})

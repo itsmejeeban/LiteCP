@@ -14,7 +14,7 @@ test("the hosting sidebar lists each tool once with an accessible name", () => {
   const sidebar = markup.match(/<nav\b[^>]*\bid="hostingNavigation"[^>]*>([\s\S]*?)<\/nav>/);
   assert.ok(sidebar);
   const targets = [...sidebar[1].matchAll(/\bdata-page-target="([^"]+)"\s+aria-label="[^"]+"/g)].map(([, route]) => route);
-  assert.deepEqual(targets, ["hosting", "files", "databases", "website-traffic", ...websiteTools]);
+  assert.deepEqual(targets, ["hosting", "files", "databases", "website-traffic", ...websiteTools, "hosting-terminal"]);
   assert.doesNotMatch(markup, /\bid="hostingTools"/);
 });
 
@@ -56,6 +56,18 @@ test("hosting navigation redirects server pages and another domain to My hosting
     assert.equal(location.hash, "#hosting", route);
   }
   assert.deepEqual(calls, []);
+});
+
+test("the website terminal route is restricted to the assigned hosting account", () => {
+  const { context, location } = hostingNavigation("#hosting");
+  assert.equal(context.operatorPageAllowed(undefined, "hosting-terminal"), false);
+  assert.equal(context.operatorPageAllowed("viewer", "hosting-terminal"), false);
+  assert.equal(context.operatorPageAllowed("hosting", "terminal"), false);
+  context.navigate("hosting-terminal");
+  assert.equal(location.hash, "#hosting-terminal");
+  context.currentState.sites = [];
+  context.navigate("hosting-terminal");
+  assert.equal(location.hash, "#hosting");
 });
 
 test("hosting database creation defaults to its assigned domain", () => {

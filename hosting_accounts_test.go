@@ -123,9 +123,33 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 	if strings.Contains(stats.Body.String(), other.ID) || !strings.Contains(stats.Body.String(), own.ID) {
 		t.Fatalf("bandwidth escaped site scope: %s", stats.Body)
 	}
-	for _, route := range []string{"/api/hosting-accounts", "/api/overview/metrics", "/api/operators", "/api/system-snapshots", "/api/terminal/session"} {
+	for _, route := range []string{"/api/hosting-accounts", "/api/overview/metrics", "/api/operators", "/api/system-snapshots", "/api/terminal/session", "/api/shell-capabilities"} {
 		assertCode(makeRequest("GET", route, "", customer), http.StatusForbidden)
 	}
+	const hostingCapabilities = "/api/hosting-terminal/capabilities"
+	assertCode(makeRequest("GET", hostingCapabilities, "", admin), http.StatusForbidden)
+	assertCode(makeRequest("GET", hostingCapabilities, "", customer), http.StatusOK)
+	assertCode(makeRequest("POST", hostingTerminalPath, `{"siteId":"foreign"}`, customer), http.StatusBadRequest)
+	assertCode(makeRequest("POST", hostingTerminalPath, `{}`, customer), http.StatusServiceUnavailable)
+	assertCode(makeRequest("POST", "/api/terminal/session", `{}`, customer), http.StatusForbidden)
+	const terminalID = "hosting-terminal-fixture"
+	terminalPath := hostingTerminalPath + "?id=" + terminalID
+	customerRequest := httptest.NewRequest(http.MethodGet, "https://panel.example"+terminalPath, nil)
+	customerRequest.AddCookie(customer)
+	terminal := &hostingTerminal{owner: terminalOwner(customerRequest), accountID: accounts.Items[0].ID, identity: hostingBoundaryIdentity(own)}
+	if !reserveHostingTerminal(terminalID, terminal) {
+		t.Fatal("could not reserve hosting terminal fixture")
+	}
+	defer closeHostingTerminals(func(id string, _ *hostingTerminal) bool { return id == terminalID })
+	assertCode(makeRequest("GET", terminalPath, "", customer), http.StatusOK)
+	secondBrowser := login("first-hosting-password", http.StatusOK)
+	assertCode(makeRequest("GET", terminalPath, "", secondBrowser), http.StatusNotFound)
+	assertCode(makeRequest("GET", terminalPath, "", admin), http.StatusForbidden)
+	insecure := httptest.NewRequest(http.MethodGet, "http://panel.example"+terminalPath, nil)
+	insecure.AddCookie(customer)
+	out = httptest.NewRecorder()
+	handler.ServeHTTP(out, insecure)
+	assertCode(out, http.StatusForbidden)
 	for _, route := range []string{"/api/files?siteId=foreign", "/api/files?siteId=server-explorer", "/api/files/trash?siteId=foreign", "/api/sites/traffic?siteId=foreign"} {
 		assertCode(makeRequest("GET", route, "", customer), http.StatusNotFound)
 	}
@@ -186,6 +210,13 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 
 	resetBody, _ := json.Marshal(map[string]string{"action": "reset-password", "id": accounts.Items[0].ID, "password": "second-hosting-password"})
 	assertCode(makeRequest("POST", "/api/hosting-accounts", string(resetBody), admin), http.StatusOK)
+	hostingTerminals.Lock()
+	remainingTerminal := hostingTerminals.items[terminalID]
+	hostingTerminals.Unlock()
+	if remainingTerminal != nil {
+		t.Fatal("password reset left the hosting terminal open")
+	}
+	assertCode(makeRequest("GET", terminalPath, "", customer), http.StatusUnauthorized)
 	assertCode(makeRequest("GET", "/api/state", "", customer), http.StatusUnauthorized)
 	login("first-hosting-password", http.StatusUnauthorized)
 	customer = login("second-hosting-password", http.StatusOK)

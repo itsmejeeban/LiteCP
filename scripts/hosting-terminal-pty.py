@@ -1,0 +1,110 @@
+"""Relay a PTY for an isolated website container over a broker-private socket."""
+import base64
+import fcntl
+import json
+import os
+import pty
+import select
+import signal
+import socket
+import struct
+import sys
+import termios
+import time
+
+
+def container_command(path, name, root, uid, gid, image):
+    return [
+        "/usr/bin/podman", "--remote=false", "--default-mounts-file=/dev/null", "run",
+        "--name=" + name, "--pull=never", "--rm", "--timeout=1800", "-it",
+        "--network=none", "--pid=private", "--ipc=private", "--uts=private",
+        "--hostname=hosting-terminal", "--userns=host", "--user=" + uid + ":" + gid,
+        "--cap-drop=all", "--security-opt=no-new-privileges",
+        "--read-only", "--read-only-tmpfs=false",
+        "--tmpfs=/tmp:rw,nodev,nosuid,noexec,mode=1777,size=16m",
+        "--hooks-dir=" + os.path.dirname(path), "--image-volume=ignore",
+        "--no-hosts", "--dns=none", "--http-proxy=false", "--log-driver=none",
+        "--pids-limit=64", "--memory=128m", "--cpus=0.5",
+        "--mount=type=bind,source=" + root + ",target=/site,bind-nonrecursive,bind-propagation=private",
+        "--workdir=/site", "--env=HOME=/tmp", "--env=TERM=xterm-256color", "--entrypoint=/bin/sh",
+        image, "-c", "test -r . && test -w . && test -x . || exit 1; "
+        "echo LITECP_HOSTING_SHELL_READY; exec /bin/sh -i",
+    ]
+
+
+def wait_for_shell(master):
+    marker = b"LITECP_HOSTING_SHELL_READY"
+    deadline = time.monotonic() + 10
+    startup = b""
+    while len(startup) < 8192:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+            break
+        try:
+            data = os.read(master, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        startup += data
+        for line in startup.splitlines(keepends=True):
+            if line.endswith(b"\n") and line.rstrip(b"\r\n") == marker:
+                return startup.split(line, 1)[1]
+    print("Hosting sandbox startup: " + startup.decode(errors="replace"), file=sys.stderr)
+    raise RuntimeError("The isolated website shell did not start")
+
+
+def run(path, name, root, uid, gid, image):
+    command = container_command(path, name, root, uid, gid, image)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bridge:
+        bridge.connect(path)
+        pid, master = pty.fork()
+        if pid == 0:
+            bridge.close()
+            try:
+                os.execve(command[0], command, {
+                    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+                    "CONTAINERS_CONF": "/dev/null", "TERM": "xterm-256color",
+                })
+            finally:
+                os._exit(127)
+        try:
+            bridge.sendall(b"\x01" + wait_for_shell(master))
+            pending = b""
+            while True:
+                readable, _, _ = select.select([master, bridge], [], [])
+                if master in readable:
+                    try:
+                        data = os.read(master, 16384)
+                    except OSError:
+                        return
+                    if not data:
+                        return
+                    bridge.sendall(data)
+                if bridge in readable:
+                    data = bridge.recv(65536)
+                    if not data:
+                        return
+                    pending += data
+                    while b"\n" in pending:
+                        line, pending = pending.split(b"\n", 1)
+                        message = json.loads(line)
+                        data = base64.b64decode(message["data"], validate=True)
+                        while data:
+                            data = data[os.write(master, data):]
+                        if message["cols"] and message["rows"]:
+                            cols = max(20, min(500, message["cols"]))
+                            rows = max(5, min(200, message["rows"]))
+                            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            os.close(master)
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+if __name__ == "__main__":
+    run(*sys.argv[1:])

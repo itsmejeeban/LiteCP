@@ -46,7 +46,7 @@ func (w *operationResponse) Flush() {
 }
 func (w *operationResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (a *App) auditOperation(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
-	if a.store == nil || a.system == nil || a.system.dataDir == "" || r.Method == "GET" || r.Method == "HEAD" || strings.HasPrefix(r.URL.Path, "/api/terminal") {
+	if a.store == nil || a.system == nil || a.system.dataDir == "" || r.Method == "GET" || r.Method == "HEAD" || strings.HasPrefix(r.URL.Path, "/api/terminal") || r.URL.Path == hostingTerminalPath {
 		next(w, r)
 		return
 	}
