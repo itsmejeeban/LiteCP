@@ -20,7 +20,7 @@
     }
   }
 
-  function button(readValue, selectValue, name = "password") {
+  function button(readValue, selectValue, name = "password", notify = (...args) => window.LiteCP.showToast(...args)) {
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "password-copy-button";
@@ -30,13 +30,13 @@
     copy.addEventListener("click", async event => {
       event.preventDefault();
       const value = readValue();
-      if (!value) { window.LiteCP.showToast(`No ${name} to copy`, `Generate or enter a ${name} first.`); return; }
+      if (!value) { notify(`No ${name} to copy`, `Generate or enter a ${name} first.`); return; }
       try {
         await navigator.clipboard.writeText(value);
-        window.LiteCP.showToast("Copied", `${name[0].toUpperCase()+name.slice(1)} copied to your clipboard.`);
+        notify("Copied", `${name[0].toUpperCase()+name.slice(1)} copied to your clipboard.`);
       } catch {
         selectValue?.();
-        window.LiteCP.showToast("Copy unavailable", `Select and copy the ${name} manually.`, "error");
+        notify("Copy unavailable", `Select and copy the ${name} manually.`, "error");
       }
     });
     return copy;
@@ -58,5 +58,5 @@
     wrapper.append(input, visibilityButton(input));
     if(options.copy!==false)wrapper.append(button(() => input.value, () => { input.focus(); input.select(); }));
   }
-  window.LiteCPPasswordCopy = { enhance, button, copyRowsWhenReady };
+  window.LiteCPPasswordCopy = { enhance, button, visibilityButton, copyRowsWhenReady };
 })();

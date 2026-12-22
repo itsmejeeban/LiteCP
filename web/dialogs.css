@@ -9,7 +9,11 @@
 .ui-dialog input {width:100%;min-height:44px;}
 .ui-dialog-input-row {display:flex;gap:8px;}
 .ui-dialog-input-row :is(input,select) {min-width:0;flex:1;}
-.ui-dialog-input-row [data-dialog-generate] {flex:none;}
+.ui-dialog-input-row:has([data-dialog-password-toggle]) {align-items:center;flex-wrap:wrap;}
+.ui-dialog-input-row:has([data-dialog-password-toggle]) input {flex-basis:11rem;}
+.ui-dialog-password-actions {display:flex;align-items:center;gap:8px;flex:none;}
+.ui-dialog-password-actions .password-copy-button {margin:0;}
+.ui-dialog [data-dialog-copy-status] {display:block;}
 .ui-dialog .ui-dialog-error {margin:12px 0 0;color:var(--red);font-size:13px;line-height:1.5;}
 .ui-dialog footer {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;padding:16px 24px;border-top:1px solid var(--line);}
 .ui-dialog footer .button {min-height:42px;}

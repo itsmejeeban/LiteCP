@@ -108,7 +108,7 @@
         const password = await window.LiteCPDialogs.prompt(`Reset the password for ${account.username}. This signs out its active sessions.`, "", {
           title: "Reset hosting password", label: "New password", type: "password", confirmText: "Reset password",
           maxLength: 128, placeholder: "Leave blank to generate", hint: "Use at least 12 characters for a custom password.",
-          dismissOnNavigation: true, generatePassword: window.LiteCPFeatures?.generatePassword
+          dismissOnNavigation: true, generatePassword: window.LiteCPFeatures?.generatePassword, passwordActions: true
         });
         if (password === null || !active()) return;
         body.password = password;

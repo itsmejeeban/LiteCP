@@ -62,9 +62,14 @@
             <span><label data-dialog-label></label></span>
             <div class="ui-dialog-input-row">
               <input data-dialog-input autocomplete="off">
-              <button class="button button-secondary" type="button" data-dialog-generate aria-label="Generate password" hidden>Generate</button>
+              <div class="ui-dialog-password-actions" data-dialog-password-actions hidden>
+                <button class="button button-secondary" type="button" data-dialog-generate aria-label="Generate password" hidden>Generate</button>
+              </div>
             </div>
-            <small data-dialog-hint></small>
+            <small data-dialog-field-help hidden>
+              <span data-dialog-hint></span>
+              <span data-dialog-copy-status role="status"></span>
+            </small>
           </div>
           <p class="ui-dialog-error" data-dialog-error role="alert" hidden></p>
         </div>
@@ -81,6 +86,7 @@
     find('[data-dialog-submit]').textContent = options.confirmText;
     const field = find('[data-dialog-field]');
     let control = find('[data-dialog-input]');
+    const passwordField = item.input && options.type === "password" && !options.choices;
     field.hidden = !item.input;
     if (item.input) {
       const label = find('[data-dialog-label]');
@@ -99,11 +105,17 @@
       label.htmlFor = control.id;
       control.value = options.value ?? "";
       control.required = options.required ?? false;
-      find('[data-dialog-hint]').textContent = options.hint || "";
-      find('[data-dialog-hint]').hidden = !options.hint;
+      const hint = find('[data-dialog-hint]');
+      hint.textContent = options.hint || "";
+      hint.hidden = !options.hint;
+      find('[data-dialog-field-help]').hidden = !options.hint && !(passwordField && options.passwordActions);
       control.addEventListener('input', () => { control.setCustomValidity('');control.removeAttribute('aria-invalid');find('[data-dialog-error]').hidden=true; });
-      if (control.type === "password" && options.generatePassword) {
+      const actions = find('[data-dialog-password-actions]');
+      if (passwordField && (options.generatePassword || options.passwordActions)) {
         control.autocomplete = "new-password";
+        actions.hidden = false;
+      }
+      if (passwordField && options.generatePassword) {
         const generate = find('[data-dialog-generate]');
         generate.hidden = false;
         generate.addEventListener('click', () => {
@@ -111,12 +123,33 @@
           control.dispatchEvent(new Event("input", { bubbles: true }));
         });
       }
+      if (passwordField && options.passwordActions) {
+        const status = find('[data-dialog-copy-status]');
+        const { visibilityButton, button } = window.LiteCPPasswordCopy;
+        const toggle = visibilityButton(control);
+        toggle.setAttribute("data-dialog-password-toggle", "");
+        toggle.setAttribute("aria-controls", control.id);
+        const copy = button(() => control.value, () => {
+          if (!dialog.open) return;
+          control.focus();
+          control.select();
+        }, "password", (_title, message) => {
+          if (dialog.open) status.textContent = message;
+        });
+        copy.setAttribute("data-dialog-password-copy", "");
+        copy.disabled = !control.value;
+        control.addEventListener("input", () => {
+          copy.disabled = !control.value;
+          status.textContent = "";
+        });
+        actions.append(toggle, copy);
+      }
     }
     let finished = false;
     function finish(value) {
       if (finished) return;
       finished = true;
-      if (control.type === "password") control.value = "";
+      if (passwordField) control.value = "";
       window.removeEventListener('hashchange', cancel);
       dialog.close(); dialog.remove();
       if (previous?.isConnected && !previous.disabled) previous.focus({ preventScroll: true });
