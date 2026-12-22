@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.28"
+var version = "8.0.29"
 var buildRevision = ""
 
 //go:embed web/*

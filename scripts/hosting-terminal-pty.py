@@ -14,21 +14,33 @@ import time
 
 
 def container_command(path, name, root, uid, gid, image):
+    # Construct shell expansions here so systemd does not expand them in Python's argv.
+    dollar = chr(36)
+    preflight = (
+        f'test "{dollar}(id -u)" = "{dollar}1" && test "{dollar}(id -g)" = "{dollar}2" && '
+        f'test "{dollar}(pwd -P)" = /site && test -r . && test -w . && test -x . && '
+        f"""awk '{dollar}5 == "/site" {{mounted = 1}}
+                 index({dollar}5, "/site/") == 1 {{nested = 1}}
+                 END {{exit !(mounted && !nested)}}' /proc/self/mountinfo"""
+        " || exit 1; echo LITECP_HOSTING_SHELL_READY; exec /bin/sh -i"
+    )
     return [
-        "/usr/bin/podman", "--remote=false", "--default-mounts-file=/dev/null", "run",
+        "/usr/bin/podman", "--remote=false", "--default-mounts-file=/dev/null",
+        "--hooks-dir=" + os.path.dirname(path), "run",
         "--name=" + name, "--pull=never", "--rm", "--timeout=1800", "-it",
         "--network=none", "--pid=private", "--ipc=private", "--uts=private",
+        "--cgroupns=private",
         "--hostname=hosting-terminal", "--userns=host", "--user=" + uid + ":" + gid,
         "--cap-drop=all", "--security-opt=no-new-privileges",
+        "--security-opt=mask=/etc/resolv.conf",
         "--read-only", "--read-only-tmpfs=false",
         "--tmpfs=/tmp:rw,nodev,nosuid,noexec,mode=1777,size=16m",
-        "--hooks-dir=" + os.path.dirname(path), "--image-volume=ignore",
-        "--no-hosts", "--dns=none", "--http-proxy=false", "--log-driver=none",
+        "--image-volume=ignore", "--no-hosts", "--http-proxy=false",
+        "--no-healthcheck", "--systemd=false", "--log-driver=none",
         "--pids-limit=64", "--memory=128m", "--cpus=0.5",
         "--mount=type=bind,source=" + root + ",target=/site,bind-nonrecursive,bind-propagation=private",
         "--workdir=/site", "--env=HOME=/tmp", "--env=TERM=xterm-256color", "--entrypoint=/bin/sh",
-        image, "-c", "test -r . && test -w . && test -x . || exit 1; "
-        "echo LITECP_HOSTING_SHELL_READY; exec /bin/sh -i",
+        image, "-c", preflight, "litecp-hosting-terminal", uid, gid,
     ]
 
 
