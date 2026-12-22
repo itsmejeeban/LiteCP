@@ -2,7 +2,9 @@
 
 The PHP extensions page provides text search, a PHP-version filter, and filters for application baseline, optional packages, installed/loaded items and packages available to install.
 
-The list combines actual loaded modules with extension packages from configured OS repositories for installed LiteCP PHP runtimes. Loaded modules and packages are shown separately because one package can provide several modules. Baseline package labels cover WordPress, WHMCS and common PHP support; they do not mean every application requires every labeled package. Optional packages are never automatically installed. Existing installer defaults remain unchanged.
+The list combines actual loaded modules with extension packages from configured OS repositories for installed LiteCP PHP runtimes. Loaded modules and packages are shown separately because one package can provide several modules. Baseline package labels cover WordPress, WHMCS and common PHP support. Viewing the catalogue does not install extension packages.
+
+LiteCP enables and checks Sodium for CLI and PHP-FPM when it installs a PHP version. Ubuntu provides it in its standard PHP packages. AlmaLinux uses Remi's versioned Sodium package, and the PHP 7.3 compatibility image includes Sodium from its base image.
 
 Installed baseline packages and core/runtime modules are protected from removal in this catalogue. PHP 7.3 container modules remain image-managed. Native runtime extension packages can be installed individually with confirmation; removing optional packages uses the package manager's non-cascading removal command. PHP-FPM restarts for that version, affecting all sites that use it. Package actions verify package state; the loaded module inventory is refreshed separately. A package providing a disabled module may require configuration before it appears loaded.
 

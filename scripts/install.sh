@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.32"
+LITECP_VERSION="8.0.33"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -103,6 +103,7 @@ if [[ "${OS_ID}" == "ubuntu" ]]; then
   add-apt-repository -y ppa:ondrej/php
   apt-get update
   PHP_PACKAGES=()
+  # Ubuntu's CLI and FPM packages already include Sodium.
   for PHP_VERSION in "${REQUESTED_PHP_VERSIONS[@]}"; do
     PHP_VERSIONS+=("${PHP_VERSION}")
     PHP_UNITS+=("php${PHP_VERSION}-fpm")
@@ -145,7 +146,7 @@ else
     fi
     PHP_VERSIONS+=("${PHP_VERSION}")
     PHP_UNITS+=("php${PHP_COMPACT}-php-fpm")
-    for PHP_PACKAGE in fpm cli common mysqlnd gd mbstring xml intl bcmath gmp soap opcache process; do
+    for PHP_PACKAGE in fpm cli common mysqlnd gd mbstring xml intl bcmath gmp soap sodium opcache process; do
       [[ "${PHP_VERSION}" != "8.5" || "${PHP_PACKAGE}" != "opcache" ]] || continue
       PHP_PACKAGES+=("php${PHP_COMPACT}-php-${PHP_PACKAGE}")
     done
@@ -222,6 +223,11 @@ for PHP_VERSION in "${PHP_VERSIONS[@]}"; do
     info "PHP ${PHP_VERSION} installed without ionCube; WHMCS remains restricted to compatible runtimes."
   fi
 
+  "${PHP_BINARY}" -r 'exit(extension_loaded("sodium") ? 0 : 1);' ||
+    fail "Sodium did not load for PHP ${PHP_VERSION} CLI."
+  "${PHP_FPM_BINARY}" -m | grep -ix sodium >/dev/null ||
+    fail "Sodium did not load for PHP ${PHP_VERSION} FPM."
+
   if [[ "${SOURCEGUARDIAN_ARCH}" == "aarch64" && "${PHP_VERSION}" == "7.3" ]]; then
     warn "SourceGuardian Loader is unavailable for PHP 7.3 on ARM64. The vendor provides ARM64 loaders for PHP 7.4 and later."
     continue
@@ -271,17 +277,20 @@ if [[ "${NEEDS_PHP73_CONTAINER}" -eq 1 ]]; then
   fi
   PHP73_VERSION_OUTPUT="$(podman run --rm "${PHP73_IMAGE}" php -v)"
   grep -qi ioncube <<< "${PHP73_VERSION_OUTPUT}" || fail "The PHP 7.3 compatibility image failed its ionCube check."
+  PHP73_FPM_MODULE_OUTPUT="$(podman run --rm "${PHP73_IMAGE}" php-fpm -m)"
+  grep -ixq sodium <<< "${PHP73_FPM_MODULE_OUTPUT}" ||
+    fail "Sodium did not load for PHP 7.3 compatibility FPM."
   if [[ "${SOURCEGUARDIAN_ARCH}" == "aarch64" ]]; then
     warn "SourceGuardian Loader is unavailable for the PHP 7.3 compatibility image on ARM64."
   else
     podman run --rm "${PHP73_IMAGE}" php -r 'exit(function_exists("sg_load") ? 0 : 1);' ||
       fail "SourceGuardian Loader did not activate for PHP 7.3 compatibility CLI."
-    podman run --rm "${PHP73_IMAGE}" php-fpm -m | grep -ix sourceguardian >/dev/null ||
+    grep -ixq sourceguardian <<< "${PHP73_FPM_MODULE_OUTPUT}" ||
       fail "SourceGuardian Loader did not activate for PHP 7.3 compatibility FPM."
     success "SourceGuardian Loader enabled for the PHP 7.3 compatibility CLI and FPM."
   fi
   PHP73_MODULE_OUTPUT="$(podman run --rm "${PHP73_IMAGE}" php -m)"
-  for PHP73_MODULE in bcmath gd gmp imap intl mysqli opcache pdo_mysql soap zip; do
+  for PHP73_MODULE in bcmath gd gmp imap intl mysqli opcache pdo_mysql soap sodium zip; do
     if [[ "${PHP73_MODULE}" == "opcache" ]]; then
       grep -qi 'opcache' <<< "${PHP73_MODULE_OUTPUT}" || fail "The PHP 7.3 compatibility image is missing ${PHP73_MODULE}."
     else

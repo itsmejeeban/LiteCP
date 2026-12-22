@@ -57,7 +57,7 @@ install_native_packages() {
     return
   fi
 
-  for package in fpm cli common mysqlnd gd mbstring xml intl bcmath gmp soap process pecl-zip; do packages+=("$package_prefix$package"); done
+  for package in fpm cli common mysqlnd gd mbstring xml intl bcmath gmp soap sodium process pecl-zip; do packages+=("$package_prefix$package"); done
   [[ $version == 8.5 ]] || packages+=("${package_prefix}opcache")
   imap_candidates=$(dnf -q --enablerepo=remi-safe repoquery --available --queryformat '%{name}' "${package_prefix}imap")
   if grep -Fxq "${package_prefix}imap" <<< "$imap_candidates"; then
@@ -136,6 +136,8 @@ install_native_php() {
   local loader="ioncube_loader_lin_${version}.so"
   install_native_packages
   configure_native_php
+  "$cli" -r 'exit(extension_loaded("sodium") ? 0 : 1);' || fail "Sodium did not load for PHP $version CLI."
+  "$fpm" -m | grep -ix sodium >/dev/null || fail "Sodium did not load for PHP $version FPM."
   install_native_loader ioncube "$loader" "https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_${ioncube_arch}.tar.gz" "ioncube/$loader" 00
   if [[ $version != 7.3 || $sourceguardian_arch != aarch64 ]]; then
     loader="ixed.${version}.lin"
@@ -166,13 +168,14 @@ install_compat_php() {
   output=$(podman run --rm "$compat_image" php -v)
   grep -qi ioncube <<< "$output" || fail 'The PHP 7.3 compatibility image did not load ionCube.'
   modules=$(podman run --rm "$compat_image" php -m)
-  for module in bcmath gd gmp imap intl mysqli pdo_mysql soap zip; do
+  for module in bcmath gd gmp imap intl mysqli pdo_mysql soap sodium zip; do
     grep -ixq "$module" <<< "$modules" || fail "The PHP 7.3 compatibility image is missing $module."
   done
   grep -qi opcache <<< "$modules" || fail 'The PHP 7.3 compatibility image is missing OPcache.'
+  modules=$(podman run --rm "$compat_image" php-fpm -m)
+  grep -ixq sodium <<< "$modules" || fail 'Sodium did not load for PHP 7.3 compatibility FPM.'
   if [[ $sourceguardian_arch == x86_64 ]]; then
     podman run --rm "$compat_image" php -r 'exit(function_exists("sg_load") ? 0 : 1);' || fail 'SourceGuardian Loader did not activate for the PHP 7.3 compatibility CLI.'
-    modules=$(podman run --rm "$compat_image" php-fpm -m)
     grep -ixq sourceguardian <<< "$modules" || fail 'SourceGuardian Loader did not activate for the PHP 7.3 compatibility FPM.'
   else
     echo 'SourceGuardian Loader is unavailable for PHP 7.3 on ARM64.'
