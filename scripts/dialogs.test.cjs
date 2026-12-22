@@ -8,6 +8,7 @@ function setup(){
   setAttribute(key,value){this.attributes[key]=value;}removeAttribute(key){delete this.attributes[key];}
   setCustomValidity(value){this.error=value;}
   addEventListener(key,fn){(this.listeners[key]??=[]).push(fn);}
+  dispatchEvent(event){(this.listeners[event.type]||[]).forEach(fn=>fn(event));}
   dispatch(key){const event={preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};(this.listeners[key]||[]).forEach(fn=>fn(event));return event;}
   focus(){document.activeElement=this;}
   showModal(){this.open=true;}close(){this.open=false;this.dispatch('close');}remove(){this.isConnected=false;}
@@ -16,7 +17,7 @@ function setup(){
  const original=new Element();document.activeElement=original;
  const events=new Map();
  const window={addEventListener(name,fn){if(!events.has(name))events.set(name,new Set());events.get(name).add(fn);},removeEventListener(name,fn){events.get(name)?.delete(fn);}};
- vm.runInNewContext(fs.readFileSync('web/dialogs.js','utf8'),{window,document});
+ vm.runInNewContext(fs.readFileSync('web/dialogs.js','utf8'),{window,document,Event});
  return {api:window.LiteCPDialogs,document,original,dialogs,events,navigate:()=>[...(events.get('hashchange')||[])].forEach(fn=>fn()),current:()=>dialogs.find(dialog=>dialog.open)};
 }
 
@@ -41,6 +42,27 @@ test('email prompt validates inline and returns the entered value only after sub
 test('blank optional input is distinct from Cancel',async()=>{
  const p=setup(),blank=p.api.prompt('Destination folder','');p.current().querySelector('form').dispatch('submit');assert.equal(await blank,'');
  const cancelled=p.api.prompt('Restore path','original');p.current().querySelector('[data-dialog-close]').dispatch('click');assert.equal(await cancelled,null);
+});
+test('the reset prompt generates a masked password and waits for confirmation', async () => {
+ const p = setup();
+ const generated = ['first-generated-password', 'second-generated-password'];
+ const result = p.api.prompt('Reset hosting password', '', {
+  type: 'password', generatePassword: () => generated.shift()
+ });
+ const dialog = p.current(), input = dialog.querySelector('[data-dialog-input]');
+ const generate = dialog.querySelector('[data-dialog-generate]');
+ assert.equal(generate.hidden, false);
+ assert.match(dialog.innerHTML, /type="button" data-dialog-generate/);
+ generate.dispatch('click');
+ assert.equal(input.value, 'first-generated-password');
+ assert.equal(input.type, 'password');
+ assert.equal(input.autocomplete, 'new-password');
+ generate.dispatch('click');
+ assert.equal(input.value, 'second-generated-password');
+ assert.equal(dialog.open, true);
+ dialog.querySelector('form').dispatch('submit');
+ assert.equal(await result, 'second-generated-password');
+ assert.equal(input.value, '');
 });
 test('queued requests do not replace an active dialog or accept each other',async()=>{
  const p=setup(),one=p.api.confirm('Restart services?'),two=p.api.confirm('Delete archive?');assert.equal(p.dialogs.length,1);

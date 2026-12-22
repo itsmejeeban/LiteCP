@@ -50,7 +50,29 @@
     dialog.className = "ui-dialog" + (options.danger ? " ui-dialog-danger" : "");
     dialog.setAttribute("aria-labelledby", `${id}-title`);
     dialog.setAttribute("aria-describedby", `${id}-description`);
-    dialog.innerHTML = '<form novalidate><header><h2 data-dialog-title></h2><button class="icon-button" type="button" data-dialog-close aria-label="Close dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header><div class="ui-dialog-body"><p data-dialog-description></p><label class="field" data-dialog-field><span data-dialog-label></span><input data-dialog-input autocomplete="off"><small data-dialog-hint></small></label><p class="ui-dialog-error" data-dialog-error role="alert" hidden></p></div><footer><button type="button" class="button button-secondary" data-dialog-cancel>Cancel</button><button type="submit" class="button button-primary" data-dialog-submit></button></footer></form>';
+    dialog.innerHTML = `
+      <form novalidate>
+        <header>
+          <h2 data-dialog-title></h2>
+          <button class="icon-button" type="button" data-dialog-close aria-label="Close dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div class="ui-dialog-body">
+          <p data-dialog-description></p>
+          <div class="field" data-dialog-field>
+            <span><label data-dialog-label></label></span>
+            <div class="ui-dialog-input-row">
+              <input data-dialog-input autocomplete="off">
+              <button class="button button-secondary" type="button" data-dialog-generate aria-label="Generate password" hidden>Generate</button>
+            </div>
+            <small data-dialog-hint></small>
+          </div>
+          <p class="ui-dialog-error" data-dialog-error role="alert" hidden></p>
+        </div>
+        <footer>
+          <button type="button" class="button button-secondary" data-dialog-cancel>Cancel</button>
+          <button type="submit" class="button button-primary" data-dialog-submit></button>
+        </footer>
+      </form>`;
     const find = selector => dialog.querySelector(selector);
     find('[data-dialog-title]').id = `${id}-title`;
     find('[data-dialog-title]').textContent = options.title;
@@ -61,7 +83,8 @@
     let control = find('[data-dialog-input]');
     field.hidden = !item.input;
     if (item.input) {
-      find('[data-dialog-label]').textContent = options.label;
+      const label = find('[data-dialog-label]');
+      label.textContent = options.label;
       if (options.choices) {
         const select = document.createElement("select");
         for (const choice of options.choices) select.add(new Option(choice.label, choice.value));
@@ -72,11 +95,22 @@
         if (options.maxLength) control.maxLength = options.maxLength;
         if (options.placeholder) control.placeholder = options.placeholder;
       }
+      control.id = `${id}-input`;
+      label.htmlFor = control.id;
       control.value = options.value ?? "";
       control.required = options.required ?? false;
       find('[data-dialog-hint]').textContent = options.hint || "";
       find('[data-dialog-hint]').hidden = !options.hint;
       control.addEventListener('input', () => { control.setCustomValidity('');control.removeAttribute('aria-invalid');find('[data-dialog-error]').hidden=true; });
+      if (control.type === "password" && options.generatePassword) {
+        control.autocomplete = "new-password";
+        const generate = find('[data-dialog-generate]');
+        generate.hidden = false;
+        generate.addEventListener('click', () => {
+          control.value = options.generatePassword();
+          control.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      }
     }
     let finished = false;
     function finish(value) {
