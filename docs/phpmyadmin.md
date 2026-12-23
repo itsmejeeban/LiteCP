@@ -1,6 +1,8 @@
 # phpMyAdmin access
 
-The Databases page has separate copy icons for database names and usernames. Clicking a database name opens phpMyAdmin in a normal new tab with that database selected after login.
+On the Databases page, click a database name to open it in phpMyAdmin. Hosting
+accounts can open databases assigned to their website. Select the database again
+from LiteCP to switch databases in the current hosting session.
 
 Clicking a managed database signs in automatically using a dedicated localhost-only helper account restricted to that one database, with no global privileges or grant option. Application database passwords are not read or changed. Helper credentials are encrypted under the LiteCP secret key in the root-only phpmyadmin-credentials directory. They are retained for reuse; the panel does not automatically remove these accounts or credential files. Once authenticated, phpMyAdmin provides its normal table browser, SQL, import and export tools within those database privileges.
 
@@ -8,6 +10,15 @@ The installer runs `scripts/install-phpmyadmin.sh`. For existing installations, 
 
 Prerequisites: PHP 8.3 FPM with mysqli, mbstring, session, XML, ctype and JSON; Nginx; curl; tar; OpenSSL. Ubuntu and AlmaLinux paths match the standard LiteCP installer. Uploads are limited to 128 MiB and PHP requests to 300 seconds. Larger imports should use the server's supported import tools.
 
-Logging out of LiteCP or restarting the panel blocks all subsequent phpMyAdmin requests until LiteCP is signed in again. Launch tickets expire after 30 seconds, work once, and are bound to the active panel session. Tickets travel in POST bodies; passwords never go to browser code. No database passwords are reset by opening phpMyAdmin.
+Hosting phpMyAdmin uses a separate database helper for table and data management.
+Creating views, routines, events, and triggers requires an appropriate database
+account. LiteCP keeps the hosting phpMyAdmin session cookies server-side and
+checks website ownership on each request. Signing out, disabling the hosting
+account, or moving the database to a different website ends access.
+
+Launching phpMyAdmin leaves application passwords intact. Launch tickets expire
+after 30 seconds and can be used once. The administrator handoff sends the ticket
+in a POST body. For hosting accounts, LiteCP sends the ticket directly to the
+local sign-on script.
 
 References: [official release](https://www.phpmyadmin.net/downloads/) and [authentication configuration](https://docs.phpmyadmin.net/en/latest/config.html).

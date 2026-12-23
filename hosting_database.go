@@ -160,14 +160,8 @@ func (s *System) verifyHostingDatabaseGrants(ctx context.Context, db ManagedData
 	if err != nil {
 		return err
 	}
-	roles, err := runCommandInput(ctx, 5*time.Second, "SHOW VARIABLES LIKE 'mandatory_roles';", client, args...)
-	// An empty variable is trimmed to its name by runCommandInput.
-	if err != nil || (roles != "" && roles != "mandatory_roles") {
-		return errors.New("cannot verify that the database server has no mandatory roles")
-	}
-	hosts, err := runCommandInput(ctx, 5*time.Second, "SELECT Host FROM mysql.user WHERE BINARY User='"+db.Username+"';", client, args...)
-	if err != nil || hosts != "localhost" {
-		return errors.New("database account is missing or has additional host entries")
+	if err := verifyLocalDatabaseAccount(ctx, client, db.Username, args); err != nil {
+		return err
 	}
 	account := "'" + db.Username + "'@'localhost'"
 	show := "SHOW GRANTS FOR " + account + ";"
@@ -206,6 +200,19 @@ func (s *System) verifyHostingDatabaseGrants(ctx context.Context, db ManagedData
 		if wildcard, err = check(); err != nil || wildcard {
 			return errors.New("could not verify the narrowed database grant")
 		}
+	}
+	return nil
+}
+
+func verifyLocalDatabaseAccount(ctx context.Context, client, username string, args []string) error {
+	roles, err := runCommandInput(ctx, 5*time.Second, "SHOW VARIABLES LIKE 'mandatory_roles';", client, args...)
+	// An empty variable is trimmed to its name by runCommandInput.
+	if err != nil || (roles != "" && roles != "mandatory_roles") {
+		return errors.New("cannot verify that the database server has no mandatory roles")
+	}
+	hosts, err := runCommandInput(ctx, 5*time.Second, "SELECT Host FROM mysql.user WHERE BINARY User='"+username+"';", client, args...)
+	if err != nil || hosts != "localhost" {
+		return errors.New("database account is missing or has additional host entries")
 	}
 	return nil
 }

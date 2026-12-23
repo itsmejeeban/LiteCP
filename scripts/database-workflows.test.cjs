@@ -172,3 +172,70 @@ test('assigning a standalone database refreshes its website and preserves the cr
   assert.deepEqual(calls, ['/api/databases/website', '/api/state', 'render', 'sizes']);
   assert.equal(button.disabled, false);
 });
+
+test('the hosting database table links its assigned databases to phpMyAdmin', () => {
+  const code = source.slice(source.indexOf('  function renderDatabaseWebsite('), source.indexOf('  function renderFirewall()'));
+  const table = {};
+  const sandbox = {
+    currentState: {
+      accessRole: 'hosting',
+      sites: [{id: 'owned', domain: 'owned.example'}],
+      databases: [
+        {id: 'owned-db', siteId: 'owned', name: 'owned_db', username: 'owned_user'},
+        {id: 'other-db', siteId: 'other', name: 'other_db', username: 'other_user'}
+      ]
+    },
+    databaseSiteID: 'owned',
+    document: {querySelector: () => null},
+    $: selector => selector === '#databaseSearch' ? {value: ''} : table,
+    icons: {},
+    escapeHTML: String,
+    databaseSizes: {},
+    databaseSizesLoading: false,
+    formatDate: () => ''
+  };
+  vm.runInNewContext(code + ';renderDatabases()', sandbox);
+  assert.match(table.innerHTML, /<button[^>]+data-database-action="open" data-id="owned-db"[^>]+>owned_db<\/button>/);
+  assert.doesNotMatch(table.innerHTML, /other-db/);
+});
+
+test('phpMyAdmin opens for hosting and administrators without putting credentials in the browser', async () => {
+  const code = source.slice(source.indexOf('  async function handleDatabaseAction('), source.indexOf('  async function assignDatabaseWebsite('));
+  for (const accessRole of ['hosting', undefined]) {
+    const calls = [];
+    const fields = [];
+    const tab = {opener: {}, focus() { calls.push('focus'); }, close() { assert.fail('unexpected close'); }};
+    const form = {
+      append(field) { fields.push(field); },
+      submit() { calls.push('submit'); },
+      remove() { calls.push('remove'); }
+    };
+    const sandbox = {
+      currentState: {accessRole, databases: [{id: 'owned-db', username: 'server-managed-user'}]},
+      demoMode: false,
+      window: {open(url, target) { assert.equal(url, 'about:blank'); calls.push(target); return tab; }},
+      document: {createElement: tag => tag === 'form' ? form : {}, body: {append: child => assert.equal(child, form)}},
+      async api(url, options) {
+        calls.push(url);
+        assert.equal(options.method, 'POST');
+        assert.equal(JSON.stringify(options.body), '{"id":"owned-db"}');
+        return {ticket: 'single-use-ticket'};
+      },
+      handleError(error) { throw error; }
+    };
+    const action = vm.runInNewContext(code + ';handleDatabaseAction', sandbox);
+    await action({target: {closest: () => ({dataset: {databaseAction: 'open', id: 'owned-db'}})}});
+    assert.match(calls[0], /^litecp_pma_/);
+    assert.equal(form.target, calls[0]);
+    assert.equal(form.method, 'POST');
+    assert.equal(form.action, '/api/phpmyadmin/sign-on.php');
+    assert.equal(tab.opener, null);
+    if (accessRole === 'hosting') {
+      assert.deepEqual(fields, [{type: 'hidden', name: 'id', value: 'owned-db'}]);
+      assert.deepEqual(calls.slice(1), ['submit', 'remove', 'focus']);
+    } else {
+      assert.deepEqual(fields, [{type: 'hidden', name: 'ticket', value: 'single-use-ticket'}]);
+      assert.deepEqual(calls.slice(1), ['/api/databases/phpmyadmin', 'submit', 'remove', 'focus']);
+    }
+  }
+});

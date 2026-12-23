@@ -5,22 +5,23 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
 
 type pmaLaunch struct {
-	DatabaseID string    `json:"-"`
-	Username   string    `json:"username"`
-	Password   string    `json:"password"`
-	Database   string    `json:"database"`
-	Session    string    `json:"-"`
-	Expires    time.Time `json:"-"`
+	HostingSiteID string    `json:"-"`
+	DatabaseID    string    `json:"-"`
+	Username      string    `json:"username"`
+	Password      string    `json:"password"`
+	Database      string    `json:"database"`
+	Session       string    `json:"-"`
+	Expires       time.Time `json:"-"`
 }
 
 var pmaTicketMu sync.Mutex
@@ -48,40 +49,66 @@ func (a *App) databaseAdminLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "Sign in again before opening the database.")
 		return
 	}
-	credentials, err := a.system.pmaCredentials(r.Context(), *database)
+	credentials, err := a.system.pmaCredentials(r.Context(), *database, false)
 	if err != nil {
 		writeError(w, 502, "Cannot prepare database access. Verify phpMyAdmin installation and MySQL availability.")
 		return
 	}
-	token, err := randomToken(32)
-	if err != nil {
-		writeError(w, 500, "Could not start database session.")
+	credentials.Session = sessionToken
+	token, err := newPMATicket(credentials)
+	if errors.Is(err, errTooManyPMATickets) {
+		writeError(w, http.StatusTooManyRequests, "Too many pending database sessions.")
 		return
 	}
-	credentials.Session = sessionToken
-	credentials.Expires = time.Now().Add(30 * time.Second)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not start database session.")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"ticket": token})
+}
+
+var errTooManyPMATickets = errors.New("too many pending database sessions")
+
+func newPMATicket(credentials pmaLaunch) (string, error) {
+	token, err := randomToken(32)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	credentials.Expires = now.Add(30 * time.Second)
 	pmaTicketMu.Lock()
+	defer pmaTicketMu.Unlock()
 	for key, value := range pmaTickets {
-		if time.Now().After(value.Expires) {
+		if !value.Expires.After(now) {
 			delete(pmaTickets, key)
 		}
 	}
 	if len(pmaTickets) >= 100 {
-		pmaTicketMu.Unlock()
-		writeError(w, 429, "Too many pending database sessions.")
-		return
+		return "", errTooManyPMATickets
 	}
 	pmaTickets[token] = credentials
-	pmaTicketMu.Unlock()
-	writeJSON(w, 200, map[string]string{"ticket": token})
+	return token, nil
 }
 
-func (s *System) pmaCredentials(ctx context.Context, database ManagedDatabase) (pmaLaunch, error) {
+func takePMATicket(token string) (pmaLaunch, bool) {
+	pmaTicketMu.Lock()
+	defer pmaTicketMu.Unlock()
+	launch, ok := pmaTickets[token]
+	delete(pmaTickets, token)
+	return launch, ok
+}
+
+func (s *System) pmaCredentials(ctx context.Context, database ManagedDatabase, hosting bool) (pmaLaunch, error) {
 	var result pmaLaunch
 	if err := validateDatabaseObjects(database.Name, database.Username); err != nil {
 		return result, err
 	}
-	digest := sha256.Sum256([]byte(database.ID + ":" + database.Name))
+	identity := database.ID + ":" + database.Name
+	if hosting {
+		identity += ":hosting"
+	}
+	digest := sha256.Sum256([]byte(identity))
 	result.Username = "lpma_" + hex.EncodeToString(digest[:])[:24]
 	result.Database = database.Name
 	result.DatabaseID = database.ID
@@ -120,20 +147,34 @@ func (s *System) pmaCredentials(ctx context.Context, database ManagedDatabase) (
 	}
 	// The internal account has access to this one managed database, with no
 	// global privileges or GRANT OPTION. Application passwords are unchanged.
-	pattern := database.Name
-	partial, err := runCommandInput(ctx, 5*time.Second, "SELECT @@partial_revokes;", firstAvailableCommand("mysql", "mariadb"), "--protocol=socket", "--user=root", "--batch", "--skip-column-names")
+	client := firstAvailableCommand("mysql", "mariadb")
+	pattern, err := managedDatabaseGrantPattern(ctx, client, database.Name)
 	if err != nil {
 		return result, err
 	}
-	switch strings.TrimSpace(partial) {
-	case "0":
-		pattern = strings.ReplaceAll(pattern, "_", `\_`)
-	case "1":
-	default:
-		return result, fmt.Errorf("unknown MySQL database grant mode")
+	account := "'" + result.Username + "'@'localhost'"
+	privileges := "ALL PRIVILEGES"
+	if hosting {
+		// Preserve application-owned SQL definers. Creating objects with a
+		// different definer would break the hosting database isolation checks.
+		privileges = "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, SHOW VIEW"
 	}
-	sql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' %s; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';", result.Username, s.databaseUserIdentification(result.Password, false), pattern, result.Username)
-	_, err = runCommandInput(ctx, 20*time.Second, sql, firstAvailableCommand("mysql", "mariadb"), "--protocol=socket", "--user=root", "--batch")
+	args := []string{"--protocol=socket", "--user=root", "--batch", "--raw", "--skip-column-names", "--binary-mode"}
+	sql := fmt.Sprintf("CREATE USER IF NOT EXISTS %s %s; GRANT %s ON %s.* TO %s;", account, s.databaseUserIdentification(result.Password, false), privileges, "`"+pattern+"`", account)
+	if _, err = runCommandInput(ctx, 20*time.Second, sql, client, args...); err != nil || !hosting {
+		return result, err
+	}
+	if err = verifyLocalDatabaseAccount(ctx, client, result.Username, args); err != nil {
+		return result, err
+	}
+	grants, err := runCommandInput(ctx, 5*time.Second, "SHOW GRANTS FOR "+account+";", client, args...)
+	if err != nil {
+		return result, err
+	}
+	wildcard, err := classifyHostingDatabaseGrants(grants, database.Name, pattern, result.Username)
+	if err == nil && wildcard {
+		err = errors.New("phpMyAdmin database scope needs administrator review")
+	}
 	return result, err
 }
 
@@ -149,13 +190,20 @@ func (a *App) consumePMATicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Invalid launch ticket.")
 		return
 	}
-	pmaTicketMu.Lock()
-	launch, ok := pmaTickets[input.Ticket]
-	delete(pmaTickets, input.Ticket)
-	pmaTicketMu.Unlock()
-	if !ok || time.Now().After(launch.Expires) || !a.validSession(launch.Session) || a.store.DatabaseByID(launch.DatabaseID) == nil {
+	launch, ok := takePMATicket(input.Ticket)
+	if !ok || !launch.Expires.After(time.Now()) || !a.pmaLaunchAllowed(launch) {
 		writeError(w, 403, "Database launch expired. Open the database again from LiteCP.")
 		return
 	}
-	writeJSON(w, 200, launch)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, launch)
+}
+
+func (a *App) pmaLaunchAllowed(launch pmaLaunch) bool {
+	if launch.HostingSiteID == "" {
+		return a.validSession(launch.Session) && a.store.DatabaseByID(launch.DatabaseID) != nil
+	}
+	account := a.hostingSession(launch.Session)
+	return account != nil && account.SiteID == launch.HostingSiteID &&
+		a.hostingPMADatabaseCurrent(account.SiteID, launch.DatabaseID, launch.Database)
 }

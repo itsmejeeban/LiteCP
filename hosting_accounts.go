@@ -170,6 +170,9 @@ func (a *App) hostingAccountAccessIssue(account *HostingAccount) string {
 // Hosting sessions have an independent, default-deny route list. Each
 // resource handler also resolves its selector against the assigned site's ID.
 func hostingRouteAllowed(method, route string) bool {
+	if strings.HasPrefix(route, pmaPath) {
+		return method == http.MethodGet || method == http.MethodHead || method == http.MethodPost
+	}
 	switch method {
 	case http.MethodGet:
 		switch route {
@@ -219,7 +222,8 @@ func (a *App) serveHostingRequest(w http.ResponseWriter, r *http.Request, token 
 	// Serialize shell startup with website changes, but keep PTY I/O and
 	// disconnects out of the server-wide mutation lock.
 	terminalIO := r.URL.Path == hostingTerminalPath && (r.Method == http.MethodDelete || r.URL.Query().Get("id") != "")
-	if mutation && r.URL.Path != "/api/logout" && !terminalIO {
+	pmaIO := strings.HasPrefix(r.URL.Path, pmaPath) && r.URL.Path != pmaSignonPath
+	if mutation && r.URL.Path != "/api/logout" && !terminalIO && !pmaIO {
 		a.mutationMu.Lock()
 		defer a.mutationMu.Unlock()
 	}

@@ -864,7 +864,6 @@
 
   function renderDatabases() {
     if (!currentState) return;
-    const hosting = currentState.accessRole === "hosting";
     const site = (currentState.sites || []).find(item => item.id === databaseSiteID);
     const heading = document.querySelector('[data-page-view="databases"] .page-heading h1');
     if (heading) heading.textContent = site ? `Databases — ${site.domain}` : "Databases";
@@ -873,7 +872,7 @@
       (!databaseSiteID || item.siteId === databaseSiteID) &&
       (item.name.toLowerCase().includes(query) || (item.domain || "Standalone").toLowerCase().includes(query))
     );
-    $("#databasesTable").innerHTML = databases.length ? `<table role="table" class="data-table"><thead role="rowgroup"><tr role="row"><th role="columnheader">DATABASE</th><th role="columnheader">USERNAME</th><th role="columnheader">WEBSITE</th><th role="columnheader">DATABASE SIZE</th><th role="columnheader">AUTH</th><th role="columnheader">CREATED</th><th role="columnheader"></th></tr></thead><tbody role="rowgroup">${databases.map(database => `<tr role="row"><td role="cell"><span class="database-value">${hosting ? `<strong>${escapeHTML(database.name)}</strong>` : `<button class="database-link" data-database-action="open" data-id="${escapeHTML(database.id)}" title="Open ${escapeHTML(database.name)} in phpMyAdmin">${escapeHTML(database.name)}</button>`}<button class="database-copy" data-database-action="copy-name" data-id="${escapeHTML(database.id)}" aria-label="Copy database name ${escapeHTML(database.name)}" title="Copy database name">${icons.copy}</button></span></td><td role="cell" data-label="Username"><span class="database-value"><code>${escapeHTML(database.username)}</code><button class="database-copy" data-database-action="copy-user" data-id="${escapeHTML(database.id)}" aria-label="Copy username ${escapeHTML(database.username)}" title="Copy username">${icons.copy}</button></span></td><td role="cell" data-label="Website">${renderDatabaseWebsite(database)}</td><td role="cell" data-label="Database size" title="Database data and indexes">${Object.prototype.hasOwnProperty.call(databaseSizes, database.id) ? formatBytes(databaseSizes[database.id]) : databaseSizesLoading ? "Calculating…" : "Unavailable"}</td><td role="cell" data-label="Authentication">${database.legacyAuth ? '<span class="badge">Legacy PHP</span>' : '<span class="badge success">Modern</span>'}</td><td role="cell" data-label="Created">${formatDate(database.createdAt)}</td><td role="cell"><span class="row-actions"><button class="text-action" data-database-action="password" data-id="${escapeHTML(database.id)}" title="Reset password">Password</button><button class="danger" data-database-action="delete" data-id="${escapeHTML(database.id)}" title="Delete database" aria-label="Delete database ${escapeHTML(database.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><p>${query ? "No databases match your search." : "No managed databases yet."}</p></div>`;
+    $("#databasesTable").innerHTML = databases.length ? `<table role="table" class="data-table"><thead role="rowgroup"><tr role="row"><th role="columnheader">DATABASE</th><th role="columnheader">USERNAME</th><th role="columnheader">WEBSITE</th><th role="columnheader">DATABASE SIZE</th><th role="columnheader">AUTH</th><th role="columnheader">CREATED</th><th role="columnheader"></th></tr></thead><tbody role="rowgroup">${databases.map(database => `<tr role="row"><td role="cell"><span class="database-value"><button type="button" class="database-link" data-database-action="open" data-id="${escapeHTML(database.id)}" aria-label="Open ${escapeHTML(database.name)} in phpMyAdmin" title="Open ${escapeHTML(database.name)} in phpMyAdmin">${escapeHTML(database.name)}</button><button class="database-copy" data-database-action="copy-name" data-id="${escapeHTML(database.id)}" aria-label="Copy database name ${escapeHTML(database.name)}" title="Copy database name">${icons.copy}</button></span></td><td role="cell" data-label="Username"><span class="database-value"><code>${escapeHTML(database.username)}</code><button class="database-copy" data-database-action="copy-user" data-id="${escapeHTML(database.id)}" aria-label="Copy username ${escapeHTML(database.username)}" title="Copy username">${icons.copy}</button></span></td><td role="cell" data-label="Website">${renderDatabaseWebsite(database)}</td><td role="cell" data-label="Database size" title="Database data and indexes">${Object.prototype.hasOwnProperty.call(databaseSizes, database.id) ? formatBytes(databaseSizes[database.id]) : databaseSizesLoading ? "Calculating…" : "Unavailable"}</td><td role="cell" data-label="Authentication">${database.legacyAuth ? '<span class="badge">Legacy PHP</span>' : '<span class="badge success">Modern</span>'}</td><td role="cell" data-label="Created">${formatDate(database.createdAt)}</td><td role="cell"><span class="row-actions"><button class="text-action" data-database-action="password" data-id="${escapeHTML(database.id)}" title="Reset password">Password</button><button class="danger" data-database-action="delete" data-id="${escapeHTML(database.id)}" title="Delete database" aria-label="Delete database ${escapeHTML(database.name)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><p>${query ? "No databases match your search." : "No managed databases yet."}</p></div>`;
   }
 
   function renderFirewall() {
@@ -1662,16 +1661,35 @@
         return;
       }
       if (button.dataset.databaseAction === "open") {
-        if (currentState.accessRole === "hosting") return;
         if (demoMode) { showToast("Server required", "phpMyAdmin is available on the installed server.", "info"); return; }
         const target = "litecp_pma_" + Date.now();
         const tab = window.open("about:blank", target);
         if (!tab) { showToast("Tab blocked", "Allow new tabs for LiteCP, then click the database again.", "error"); return; }
         try {
-          const result = await api("/api/databases/phpmyadmin", { method: "POST", body: { id: database.id } });
-          const form = document.createElement("form"); form.method = "POST"; form.action = "/api/phpmyadmin/sign-on.php"; form.target = target;
-          const ticket = document.createElement("input"); ticket.type = "hidden"; ticket.name = "ticket"; ticket.value = result.ticket; form.append(ticket);
-          document.body.append(form); form.submit(); form.remove(); tab.opener = null; tab.focus();
+          const form = document.createElement("form");
+          form.method = "POST";
+          form.action = "/api/phpmyadmin/sign-on.php";
+          form.target = target;
+
+          const field = document.createElement("input");
+          field.type = "hidden";
+          if (currentState.accessRole === "hosting") {
+            field.name = "id";
+            field.value = database.id;
+          } else {
+            const result = await api("/api/databases/phpmyadmin", { method: "POST", body: { id: database.id } });
+            field.name = "ticket";
+            field.value = result.ticket;
+          }
+          form.append(field);
+          document.body.append(form);
+          try {
+            form.submit();
+          } finally {
+            form.remove();
+          }
+          tab.opener = null;
+          tab.focus();
         } catch (error) { tab.close(); throw error; }
         return;
       }
