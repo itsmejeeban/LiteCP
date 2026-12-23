@@ -105,7 +105,7 @@ test('saving PHP-FPM settings submits the displayed environment and checked func
  await context.editor.onsubmit({preventDefault(){}});
  assert.deepEqual(body.worker,{environment:{},disabledFunctions:[]});
 });
-test('both PHP.ini scripts load and open the assigned website for a hosting account', async () => {
+test('PHP.ini opens the assigned website and registers fixed approved checks', async () => {
  const node = (selectors = {}, fields = {}) => ({
   querySelector: selector => selectors[selector],
   insertAdjacentHTML() {},
@@ -131,11 +131,19 @@ test('both PHP.ini scripts load and open the assigned website for a hosting acco
   }
  });
  const registration = node();
+ const approvedStatus = node();
+ const approvedList = node();
+ const approvedSelect = node({}, {value: 'approved'});
+ const approvedButton = node();
+ const approvedForm = node({button: approvedButton}, {elements: {templateId: approvedSelect}});
  const checks = node({
   '[data-check-status]': node(),
   '[data-check-list]': node(),
   '[data-check-create]': node({}, {reset() {}}),
-  '[data-check-registration]': registration
+  '[data-check-registration]': registration,
+  '[data-approved-check-status]': approvedStatus,
+  '[data-approved-check-list]': approvedList,
+  '[data-use-approved-check]': approvedForm
  });
  const editor = node({'[data-worker-settings]': disclosure, '[data-worker-controls]': controls}, {
   hidden: true,
@@ -156,18 +164,37 @@ test('both PHP.ini scripts load and open the assigned website for a hosting acco
  }, {dataset: {}, classList: {add() {}}});
 
  const state = {accessRole: 'hosting', sites: [{id: 'assigned', domain: 'site.example'}]};
- const paths = [];
+ const requests = [];
+ const approved = {id: 'approved', name: 'Approved readiness'};
+ const directCheck = {id: 'registered', name: 'Worker readiness'};
+ const linkedCheck = {id: 'linked', name: approved.name, templateId: approved.id};
+ let registered = [directCheck];
+ let catalog = [approved];
  const cp = {
   escapeHTML: String,
   state: () => state,
   hostingTools: {},
   navigate(route) { this.hostingTools[route](state); },
-  async api(path) {
-   paths.push(path);
+  async api(path, options) {
+   requests.push({path, options: options && JSON.parse(JSON.stringify(options))});
    if (path.startsWith('/api/sites/php-settings?')) {
-    return {workerAccess: 'hosting', worker: {clearEnvironment: true}, version: '8.3'};
+    return {workerAccess: state.accessRole, worker: {clearEnvironment: true}, version: '8.3'};
    }
-   return [{id: 'registered', name: 'Worker readiness'}];
+   if (path.includes('/php-health/templates?')) {
+    if (options?.method === 'PUT') catalog = [...catalog, {id: 'second-approval', name: options.body.name}];
+    if (options?.method === 'DELETE') catalog = catalog.filter(item => !path.endsWith('&id=' + item.id));
+    return catalog;
+   }
+   if (options?.method === 'POST' && path.includes('/php-health/register?')) {
+    registered = [...registered, linkedCheck];
+    return {ok: true};
+   }
+   if (options?.method === 'DELETE' && path.includes('/php-health/register?')) {
+    registered = registered.filter(item => item !== linkedCheck);
+    return {ok: true};
+   }
+   if (path.includes('/php-health/run?')) return {status: 'passed'};
+   return registered;
   }
  };
  const document = node({
@@ -176,7 +203,14 @@ test('both PHP.ini scripts load and open the assigned website for a hosting acco
   '#sitesTable': {addEventListener() {}}
  }, {createElement: tag => tag === 'section' ? page : node({}, {dataset: {}})});
  const vmContext = vm.createContext({
-  window: {LiteCP: cp, LiteCPFeatures: {render() {}}},
+  window: {
+   LiteCP: cp,
+   LiteCPFeatures: {render() {}},
+   LiteCPDialogs: {
+    async prompt(_message, name) { return name; },
+    async confirm() { return true; }
+   }
+  },
   document,
   location: {hash: '#php-settings'}
  });
@@ -185,9 +219,10 @@ test('both PHP.ini scripts load and open the assigned website for a hosting acco
  }
  await new Promise(resolve => setImmediate(resolve));
 
- assert.deepEqual(paths, [
+ assert.deepEqual(requests.map(item => item.path), [
   '/api/sites/php-settings?siteId=assigned',
-  '/api/sites/php-health?siteId=assigned'
+  '/api/sites/php-health?siteId=assigned',
+  '/api/sites/php-health/templates?siteId=assigned'
  ]);
  assert.equal(editor.hidden, false);
  assert.equal(status.textContent, '');
@@ -199,7 +234,59 @@ test('both PHP.ini scripts load and open the assigned website for a hosting acco
  toggle();
  assert.equal(checks.hidden, false);
  assert.match(checks.querySelector('[data-check-list]').innerHTML, /data-run-check="registered"/);
- assert.doesNotMatch(checks.querySelector('[data-check-list]').innerHTML, /data-remove-check/);
+ const list = checks.querySelector('[data-check-list]');
+ assert.doesNotMatch(list.innerHTML, /data-remove-check|data-approve-check/);
+ assert.equal(approvedForm.hidden, false);
+ assert.match(approvedSelect.innerHTML, /<option value="approved">Approved readiness<\/option>/);
+ await approvedForm.onsubmit({preventDefault() {}});
+ assert.deepEqual(requests.at(-3), {
+  path: '/api/sites/php-health/register?siteId=assigned',
+  options: {method: 'POST', body: {id: 'approved'}}
+ });
+ assert.equal(approvedForm.hidden, true);
+ assert.match(approvedStatus.textContent, /All approved checks are registered/);
+ assert.match(list.innerHTML, /data-run-check="linked"/);
+ assert.match(list.innerHTML, /data-remove-check="linked"/);
+
+ const click = async (element, selector, dataset) => {
+  const button = {dataset};
+  await element.onclick({target: {closest: query => query === selector ? button : null}});
+ };
+ await click(list, '[data-run-check]', {runCheck: 'linked'});
+ assert.deepEqual(requests.at(-1), {
+  path: '/api/sites/php-health/run?siteId=assigned',
+  options: {method: 'POST', body: {id: 'linked'}}
+ });
+ assert.match(checks.querySelector('[data-check-status]').textContent, /Check passed/);
+ await click(list, '[data-remove-check]', {removeCheck: 'linked'});
+ assert.deepEqual(requests.at(-3), {
+  path: '/api/sites/php-health/register?siteId=assigned&id=linked',
+  options: {method: 'DELETE'}
+ });
+ assert.equal(approvedForm.hidden, false);
+
+ registered = [...registered, linkedCheck];
+ state.accessRole = 'owner';
+ cp.hostingTools['php-settings'](state);
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(registration.hidden, false);
+ assert.equal(approvedForm.hidden, true);
+ assert.equal(approvedList.hidden, false);
+ assert.match(list.innerHTML, /data-approve-check="registered"/);
+ assert.doesNotMatch(list.innerHTML, /data-approve-check="linked"/);
+ await click(list, '[data-approve-check]', {approveCheck: 'registered', checkName: 'Worker readiness'});
+ assert.deepEqual(requests.at(-3), {
+  path: '/api/sites/php-health/templates?siteId=assigned',
+  options: {method: 'PUT', body: {id: 'registered', name: 'Worker readiness'}}
+ });
+ assert.match(approvedList.innerHTML, /data-revoke-approval="second-approval"/);
+ await click(approvedList, '[data-revoke-approval]', {revokeApproval: 'approved'});
+ assert.deepEqual(requests.at(-3), {
+  path: '/api/sites/php-health/templates?siteId=assigned&id=approved',
+  options: {method: 'DELETE'}
+ });
+ assert.doesNotMatch(list.innerHTML, /data-run-check="linked"/);
+ assert.match(list.innerHTML, /Approval revoked/);
  disclosure.open = false;
  toggle();
  assert.equal(checks.hidden, true);

@@ -181,7 +181,7 @@ func hostingRouteAllowed(method, route string) bool {
 			"/api/files/download", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/dns", "/api/sites/redis", "/api/sites/php-settings",
 			"/api/website-cron", "/api/website-ftp", "/api/website-backups",
-			"/api/hosting-terminal/capabilities", "/api/sites/php-health", hostingTerminalPath:
+			"/api/hosting-terminal/capabilities", "/api/sites/php-health", phpHealthTemplatesRoute, hostingTerminalPath:
 			return true
 		}
 	case http.MethodPost:
@@ -190,7 +190,7 @@ func hostingRouteAllowed(method, route string) bool {
 			"/api/files/directory", "/api/files/rename", "/api/files/transfer",
 			"/api/files/archive", "/api/files/extract", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/cron", "/api/sites/php", "/api/sites/redis", "/api/sites/ssl",
-			"/api/website-cron", "/api/website-cron/run", phpHealthRunRoute, "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore", hostingTerminalPath:
+			"/api/website-cron", "/api/website-cron/run", phpHealthRunRoute, phpHealthRegisterRoute, "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore", hostingTerminalPath:
 			return true
 		}
 	case http.MethodPut:
@@ -201,7 +201,7 @@ func hostingRouteAllowed(method, route string) bool {
 		}
 	case http.MethodDelete:
 		return route == "/api/files" || route == "/api/files/trash" || route == "/api/website-cron" || route == hostingTerminalPath ||
-			route == "/api/website-ftp" || route == "/api/website-backups" ||
+			route == "/api/website-ftp" || route == "/api/website-backups" || route == phpHealthRegisterRoute ||
 			(strings.HasPrefix(route, "/api/databases/") && hostingDatabaseID.MatchString(strings.TrimPrefix(route, "/api/databases/")))
 	}
 	return false

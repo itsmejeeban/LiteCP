@@ -26,6 +26,7 @@ func TestAPICatalogCoversPanelRoutes(t *testing.T) {
 		"/api/panel-repair": true, "/api/system/hostname/postfix": true, "/api/phpmyadmin/": true,
 		"/api/firewall/profiles": true, "/api/sites/convert-whmcs": true,
 		"/api/sites/php-health": true, "/api/sites/php-health/run": true,
+		"/api/sites/php-health/templates": true, "/api/sites/php-health/register": true,
 		"/api/php-runtimes": true, "/api/website-backups/mail-export": true,
 		"/api/hosting-terminal/capabilities": true, "/api/hosting-terminal/session": true, "/api/files/home": true,
 		"/api/login": true, "/api/logout": true, "/api/v1": true, "/api/v1/request": true,

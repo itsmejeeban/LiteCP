@@ -34,28 +34,49 @@ when changing PHP settings.
 
 ## Private executable checks
 
-The panel owner registers and removes checks. A hosting account can list and run checks for its assigned website. Open **Private executable
-checks** below the website's PHP.ini editor. Checks are available for isolated
-managed websites using native PHP-FPM 7.4 or newer. PHP 7.3 lacks the array form
-of PHP process launch used here. A running application container has its own
-runtime and is outside this feature.
+Open **PHP-FPM worker environment and subprocesses** and go to **Private executable
+checks**. Checks require an isolated managed website with native PHP-FPM 7.4
+or newer.
+
+### Prepare the executable
 
 As root, create the website's `.litecp-health/bin/` directory under its home,
 beside `public_html`. Set both directories to root ownership and grant traversal
 to the website runtime group. Install reviewed executables there as root-owned
 regular files readable and executable by that group. Keep every ancestor free
 of symlinks and group or world write access. The panel refuses symlink paths
-and executable files with set-user-ID or set-group-ID permissions. The approved
-directory is outside the web root.
+and executable files with set-user-ID or set-group-ID permissions.
 
-Register a name, an absolute path to the approved executable, optional fixed
-arguments and input, and an expected exit code. Enable **Match exact response**
-to check stdout byte for byte as well. Exit codes 124–127 and 137 are reserved
-for the launcher. Choose a timeout from 1 to 10 seconds. Select **Run check** beside the registered entry. The request
-carries its ID only. To change the invocation, remove the check and register a
-replacement. The panel stores the invocation encrypted and shows only its name
-and a sanitized outcome. Raw output, expected responses, arguments and inputs
-are omitted from activity and audit records.
+### Register and approve as the panel owner
+
+1. Open **Websites → PHP.ini** for a website with the executable installed,
+   expand **PHP-FPM worker environment and subprocesses**, and choose
+   **Register a check**.
+2. Enter a name, the absolute path to the executable, any fixed arguments and
+   test input, an expected exit code, and a timeout of 1 to 10 seconds.
+   **Match exact response** also checks stdout byte for byte. Exit codes
+   124–127 and 137 are reserved for the launcher.
+3. Select **Approve for reuse** beside the registered check and give the
+   approval a name. Install the identical executable under the same relative
+   path inside `.litecp-health/bin/` on each website that should use it. LiteCP
+   checks the executable's fingerprint during registration and at run time.
+
+The panel owner can register site-specific checks, publish reusable approvals,
+and revoke approvals. Revocation prevents new registrations and subsequent runs
+using that approval. An approval stays available until revoked, even if the source check is removed.
+
+### Register and run as a hosting user
+
+In the hosting sidebar open **PHP.ini**, expand **PHP-FPM worker environment and
+subprocesses**, and go to **Private executable checks**. Select an approved check
+and choose **Register approved check** for the assigned website. Use **Run check**
+beside the registered entry. The approval fixes the executable, arguments, test
+input, timeout and expected result. The run request carries only the registered
+check ID.
+
+LiteCP stores invocation details encrypted and reports the check name and a
+sanitized outcome. Activity and audit records omit raw output, expected
+responses, arguments and test input.
 
 The check begins through the site's Unix FastCGI socket and observes the site's
 PHP subprocess policy. The host must provide GNU `timeout` and an unprivileged

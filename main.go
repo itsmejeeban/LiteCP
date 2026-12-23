@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.46"
+var version = "8.0.47"
 var buildRevision = ""
 
 //go:embed web/*
@@ -61,6 +61,7 @@ type App struct {
 	mu            sync.Mutex
 	mutationMu    sync.Mutex
 	firewallMu    sync.Mutex
+	phpHealthMu   sync.Mutex
 	loginMu       sync.Mutex
 	traffic       *trafficService
 
@@ -427,6 +428,8 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/sites/php-settings", a.withAuth(a.sitePHPSettings))
 	mux.HandleFunc("/api/sites/php-health", a.withAuth(a.phpHealthSettings))
 	mux.HandleFunc("/api/sites/php-health/run", only(http.MethodPost, a.withAuth(a.runPHPHealthCheck)))
+	mux.HandleFunc("/api/sites/php-health/templates", a.withAuth(a.phpHealthTemplates))
+	mux.HandleFunc("/api/sites/php-health/register", a.withAuth(a.phpHealthTemplateRegistration))
 	mux.HandleFunc("/api/sites/redis", a.withAuth(a.websiteRedis))
 	mux.HandleFunc("/api/sites/dns", a.withAuth(a.websiteDNS))
 	mux.HandleFunc("/api/sites/resource-limits", a.withAuth(a.websiteResourceLimits))

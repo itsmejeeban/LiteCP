@@ -89,9 +89,16 @@ type phpHealthSpec struct {
 }
 
 type phpHealthRecord struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Sealed string `json:"sealed"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Sealed     string `json:"sealed,omitempty"`
+	TemplateID string `json:"templateId,omitempty"`
+}
+
+type phpHealthView struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	TemplateID string `json:"templateId,omitempty"`
 }
 
 var errPHPExecutableUnavailable = errors.New("the executable is missing or unreadable")
@@ -176,9 +183,11 @@ func validatePHPHealthSpec(spec *phpHealthSpec) error {
 func (a *App) phpHealthWebsite(w http.ResponseWriter, r *http.Request) *Site {
 	owner := a.canManagePHPWorkerSettings(r)
 	account := hostingAccountFromRequest(r)
-	readOrRun := r.Method == http.MethodGet || r.URL.Path == phpHealthRunRoute && r.Method == http.MethodPost
-	if !owner && (account == nil || !readOrRun || validExternalAPIGrant(r)) {
-		writeError(w, http.StatusForbidden, "Only the panel owner can register or remove checks. Hosting users can view and run checks for their website.")
+	hostingAllowed := r.Method == http.MethodGet ||
+		r.URL.Path == phpHealthRunRoute && r.Method == http.MethodPost ||
+		r.URL.Path == phpHealthRegisterRoute && (r.Method == http.MethodPost || r.Method == http.MethodDelete)
+	if !owner && (account == nil || !hostingAllowed || validExternalAPIGrant(r)) {
+		writeError(w, http.StatusForbidden, "Only the panel owner can manage private check definitions. Hosting users can register approved checks and run checks for their website.")
 		return nil
 	}
 	site := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
@@ -197,7 +206,10 @@ func (a *App) phpHealthWebsite(w http.ResponseWriter, r *http.Request) *Site {
 }
 
 func (s *System) loadPHPHealth(siteID string) ([]phpHealthRecord, string, error) {
-	path := filepath.Join(s.dataDir, "php-health", siteID+".json")
+	return loadPHPHealthRecords(filepath.Join(s.dataDir, "php-health", siteID+".json"))
+}
+
+func loadPHPHealthRecords(path string) ([]phpHealthRecord, string, error) {
 	content, err := os.ReadFile(path)
 	records := []phpHealthRecord{}
 	if errors.Is(err, os.ErrNotExist) {
@@ -209,10 +221,60 @@ func (s *System) loadPHPHealth(siteID string) ([]phpHealthRecord, string, error)
 	return records, path, nil
 }
 
+func savePHPHealthRecords(path string, records []phpHealthRecord) error {
+	encoded, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return writeAtomic(path, encoded, 0600)
+}
+
+func phpHealthViews(records []phpHealthRecord) []phpHealthView {
+	views := make([]phpHealthView, 0, len(records))
+	for _, record := range records {
+		views = append(views, phpHealthView{ID: record.ID, Name: record.Name, TemplateID: record.TemplateID})
+	}
+	return views
+}
+
+func findPHPHealthRecord(records []phpHealthRecord, id string) int {
+	for i, record := range records {
+		if record.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func phpHealthName(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) > 80 || strings.ContainsAny(name, "\r\n\x00") {
+		return ""
+	}
+	return name
+}
+
+func phpHealthRequestedID(r *http.Request) string {
+	var fields map[string]json.RawMessage
+	var id string
+	if decodeJSONWithLimit(r, &fields, 1024) != nil || len(fields) != 1 ||
+		json.Unmarshal(fields["id"], &id) != nil || !phpHealthID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
 func (a *App) phpHealthSettings(w http.ResponseWriter, r *http.Request) {
 	site := a.phpHealthWebsite(w, r)
 	if site == nil {
 		return
+	}
+	if r.Method != http.MethodGet {
+		a.phpHealthMu.Lock()
+		defer a.phpHealthMu.Unlock()
 	}
 	records, storage, err := a.system.loadPHPHealth(site.ID)
 	if err != nil {
@@ -221,11 +283,7 @@ func (a *App) phpHealthSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		views := make([]map[string]string, 0, len(records))
-		for _, record := range records {
-			views = append(views, map[string]string{"id": record.ID, "name": record.Name})
-		}
-		writeJSON(w, http.StatusOK, views)
+		writeJSON(w, http.StatusOK, phpHealthViews(records))
 		return
 	case http.MethodPut:
 		var input struct {
@@ -236,8 +294,8 @@ func (a *App) phpHealthSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Invalid check or website check limit reached.")
 			return
 		}
-		name := strings.TrimSpace(input.Name)
-		if name == "" || len(name) > 80 || strings.ContainsAny(name, "\r\n\x00") {
+		name := phpHealthName(input.Name)
+		if name == "" {
 			writeError(w, http.StatusBadRequest, "Enter a valid check name.")
 			return
 		}
@@ -271,25 +329,17 @@ func (a *App) phpHealthSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		records = append(records, phpHealthRecord{ID: id, Name: name, Sealed: sealed})
 	case http.MethodDelete:
-		id := r.URL.Query().Get("id")
-		found := false
-		for i, record := range records {
-			if record.ID == id {
-				records = append(records[:i], records[i+1:]...)
-				found = true
-				break
-			}
-		}
-		if !found {
+		index := findPHPHealthRecord(records, r.URL.Query().Get("id"))
+		if index < 0 {
 			writeError(w, http.StatusNotFound, "Check not found for this website.")
 			return
 		}
+		records = append(records[:index], records[index+1:]...)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "Use GET, PUT or DELETE.")
 		return
 	}
-	encoded, _ := json.Marshal(records)
-	if err := os.MkdirAll(filepath.Dir(storage), 0700); err != nil || writeAtomic(storage, encoded, 0600) != nil {
+	if err := savePHPHealthRecords(storage, records); err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not save private checks.")
 		return
 	}
@@ -303,48 +353,51 @@ func (a *App) runPHPHealthCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reject all other fields so the running request can never supply the
 	// invocation, including arguments, expected output or stdin.
-	var fields map[string]json.RawMessage
-	var id string
-	if decodeJSONWithLimit(r, &fields, 1024) != nil || len(fields) != 1 ||
-		json.Unmarshal(fields["id"], &id) != nil || !phpHealthID.MatchString(id) {
+	id := phpHealthRequestedID(r)
+	if id == "" {
 		writeError(w, http.StatusBadRequest, "Send only a registered check ID.")
 		return
 	}
+	spec, release := a.preparePHPHealthRun(w, *site, id)
+	if release == nil {
+		return
+	}
+	defer release()
+
+	status := a.system.executePHPHealthCheck(r.Context(), *site, spec)
+	_ = a.store.AddActivity("Private PHP check completed", site.Domain+" · "+status, "info")
+	writeJSON(w, http.StatusOK, map[string]string{"status": status})
+}
+
+func (a *App) preparePHPHealthRun(w http.ResponseWriter, site Site, id string) ([]byte, func()) {
+	// A reusable check is accepted under the same lock as approval revocation.
+	// Release the lock before running PHP, so other sites can start checks.
+	a.phpHealthMu.Lock()
+	defer a.phpHealthMu.Unlock()
 	records, _, err := a.system.loadPHPHealth(site.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not load private checks.")
-		return
+		return nil, nil
 	}
-	var record *phpHealthRecord
-	for i := range records {
-		if records[i].ID == id {
-			record = &records[i]
-			break
-		}
-	}
-	if record == nil {
+	index := findPHPHealthRecord(records, id)
+	if index < 0 {
 		writeError(w, http.StatusNotFound, "Check not found for this website.")
-		return
+		return nil, nil
+	}
+	spec, ok := a.phpHealthRunSpec(w, site, records[index])
+	if !ok {
+		return nil, nil
 	}
 	runtime := a.system.phpUnitForVersion(site.PHPVersion)
-	if resourceEnabled(*site) {
+	if resourceEnabled(site) {
 		runtime = resourceUnit(site.ID, "php")
 	}
 	release, ok := phpHealthSlots.reserve(site.ID, runtime, time.Now())
 	if !ok {
 		writeError(w, http.StatusTooManyRequests, "Private check limit reached. Try again shortly.")
-		return
+		return nil, nil
 	}
-	defer release()
-
-	spec, err := a.system.DecryptSecret(record.Sealed)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not open the private check configuration.")
-		return
-	}
-	status := a.system.executePHPHealthCheck(r.Context(), *site, []byte(spec))
-	_ = a.store.AddActivity("Private PHP check completed", site.Domain+" · "+status, "info")
-	writeJSON(w, http.StatusOK, map[string]string{"status": status})
+	return spec, release
 }
 
 func (s *System) verifiedPHPHealthSocket(site Site) (string, error) {

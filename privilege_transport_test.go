@@ -44,7 +44,8 @@ func TestBrokerFramesBoundMetadataAndStreamArchives(t *testing.T) {
 
 func TestBrokerOperationsAreRegisteredAndNeverRootShells(t *testing.T) {
 	mux := (&App{}).routeMux()
-	for _, path := range []string{"/api/version", "/api/state", "/api/sites/fixture-id", "/api/sites/php-health", "/api/sites/php-health/run", "/api/files/content", "/internal/phpmyadmin-ticket", "/api/terminal/session"} {
+	for _, path := range []string{"/api/version", "/api/state", "/api/sites/fixture-id", "/api/sites/php-health", "/api/sites/php-health/run",
+		"/api/sites/php-health/templates", "/api/sites/php-health/register", "/api/files/content", "/internal/phpmyadmin-ticket", "/api/terminal/session"} {
 		op, suffix, err := brokerOperation(mux, path)
 		if err != nil || op+suffix != path {
 			t.Fatalf("registered operation %s rejected: %v", path, err)
