@@ -209,6 +209,15 @@ func parsePHPFPMRuntimeInfo(output string) (map[string]string, []string) {
 	return values, disabledFunctions
 }
 
+func (a *App) canManagePHPWorkerSettings(r *http.Request) bool {
+	if validExternalAPIGrant(r) || hostingAccountFromRequest(r) != nil || a.requestOperator(r) != nil {
+		return false
+	}
+	// A panel owner authenticated by the existing HTTPS trusted-browser
+	// flow may have lost their in-memory session after a panel restart.
+	return a.signedInAPIOwner(r) || (requestIsHTTPS(r) && a.trustedRequest(r))
+}
+
 func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPut {
 		writeError(w, 405, "Use GET or PUT")
@@ -219,7 +228,7 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Website not found")
 		return
 	}
-	workerAllowed := a.signedInAPIOwner(r)
+	workerAllowed := a.canManagePHPWorkerSettings(r)
 	if r.Method == http.MethodGet {
 		settings := phpINISettings(site.PHPSettings)
 		custom := map[string]string{}
@@ -229,8 +238,9 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		defaults, verified, runtimeDisabled := a.system.phpRuntimeDefaults(r.Context(), site.PHPVersion)
-		result := map[string]any{"defaultsVerified": verified, "settings": settings, "customSettings": custom, "supportedCustom": customPHPSettingTypes, "defaults": defaults, "version": site.PHPVersion}
+		result := map[string]any{"defaultsVerified": verified, "settings": settings, "customSettings": custom, "supportedCustom": customPHPSettingTypes, "defaults": defaults, "version": site.PHPVersion, "workerAccess": "restricted"}
 		if workerAllowed {
+			result["workerAccess"] = "owner"
 			result["worker"] = phpWorkerSettingsForSite(site.PHPSettings, runtimeDisabled)
 		}
 		writeJSON(w, http.StatusOK, result)

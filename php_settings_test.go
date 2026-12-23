@@ -163,3 +163,70 @@ func TestPHPWorkerControlsRequireOwnerAndPreserveLegacyUpdates(t *testing.T) {
 		t.Fatalf("owner could not reset worker overrides: %v", current)
 	}
 }
+
+func TestPHPWorkerControlsRecognizeTrustedOwnerAfterSessionLoss(t *testing.T) {
+	app := apiTestApp(t)
+	app.system.dataDir = t.TempDir()
+	app.store.cfg.Sites = []Site{{ID: "php-fixture", Domain: "example.test", PHPVersion: "8.3"}}
+	app.store.cfg.Operators = []PanelOperator{{ID: "limited", Role: "websites", Enabled: true, Revision: "operator-rev"}}
+	app.sessions["operator-session"] = session{Expires: time.Now().Add(time.Hour), OperatorID: "limited", OperatorRevision: "operator-rev"}
+	app.sessions["expired-owner"] = session{Expires: time.Now().Add(-time.Minute)}
+	const trustedCookie = "trusted-owner-browser-fixture"
+	trust := developerSettings{
+		Enabled: true,
+		Browsers: map[string]trustedBrowser{
+			trustHash(trustedCookie): {Expires: time.Now().Add(time.Hour), Credential: app.credentialStamp()},
+		},
+	}
+	if err := app.developerWrite(trust); err != nil {
+		t.Fatal(err)
+	}
+	handler := app.routes()
+	request := func(method, origin, token, form string, wantCode int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, "https://panel.example/api/sites/php-settings?siteId=php-fixture", strings.NewReader(form))
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if token != "" {
+			r.AddCookie(&http.Cookie{Name: "litecp_session", Value: token})
+		}
+		r.AddCookie(&http.Cookie{Name: "litecp_trusted", Value: trustedCookie})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != wantCode {
+			t.Fatalf("%s as %q returned %d, want %d: %s", method, token, w.Code, wantCode, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	for _, missingOrExpired := range []string{"", "expired-owner"} {
+		got := request(http.MethodGet, "", missingOrExpired, "", http.StatusOK)
+		if !strings.Contains(got, `"workerAccess":"owner"`) || !strings.Contains(got, `"worker":`) {
+			t.Fatalf("trusted owner cannot see worker controls: %s", got)
+		}
+	}
+	const settings = `{"worker":{"environment":{"PATH":"/usr/bin:/bin"},"disabledFunctions":["proc_open"]}}`
+	request(http.MethodPut, "https://other.example", "", settings, http.StatusForbidden)
+	request(http.MethodPut, "https://panel.example", "", settings, http.StatusOK)
+	saved := app.store.SiteByID("php-fixture").PHPSettings
+	if saved["env.PATH"] != "/usr/bin:/bin" || saved["disable_functions"] != "proc_open" {
+		t.Fatalf("trusted owner's settings were not saved: %v", saved)
+	}
+
+	got := request(http.MethodGet, "", "operator-session", "", http.StatusOK)
+	if !strings.Contains(got, `"workerAccess":"restricted"`) || strings.Contains(got, `"worker":`) {
+		t.Fatalf("operator acquired worker controls from an owner trust cookie: %s", got)
+	}
+	request(http.MethodPut, "https://panel.example", "operator-session", settings, http.StatusForbidden)
+	request(http.MethodGet, "", hostingSessionPrefix+"stale-hosting-account", "", http.StatusUnauthorized)
+
+	app.store.cfg.Admin.TwoFactor.Enabled = true
+	request(http.MethodGet, "", "", "", http.StatusUnauthorized)
+	app.store.cfg.Admin.TwoFactor.Enabled = false
+	trust.Browsers = nil
+	if err := app.developerWrite(trust); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodGet, "", "", "", http.StatusUnauthorized)
+}
