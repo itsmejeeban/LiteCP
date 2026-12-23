@@ -15,6 +15,7 @@
 
 - [First website, hosting accounts, and email setup](administration.md#first-website)
 - [File Manager](file-manager.md) and [uploads](file-manager-uploads.md)
+- [PHP-FPM worker variables and private checks](php-worker-settings.md)
 - [PHP extensions](php-extensions.md), [phpMyAdmin](phpmyadmin.md), and [Redis](website-redis.md)
 - [Website DNS](website-dns.md), [FTPS](ftp.md), and [webmail](webmail.md)
 - [Application hosting](application-hosting.md), [resource limits](website-resource-limits.md), and [traffic analytics](website-traffic-analytics.md)

@@ -680,6 +680,9 @@ func resourceWaitFrontendAt(site Site, limited bool, endpoint string) error {
 }
 
 func resourceRuntimeApply(s *System, p resourceRuntimePlan) (result error) {
+	if _, err := s.materializePHPCustomEnvironment(p.Site.PHPSettings); err != nil {
+		return err
+	}
 	caps := inspectResourceCapabilities(p.Site)
 	if !caps.Ready {
 		return fmt.Errorf("resource prerequisites: %s", strings.Join(caps.Prerequisites, "; "))
@@ -759,10 +762,11 @@ func resourceRuntimeApply(s *System, p resourceRuntimePlan) (result error) {
 	quotaChanged = true
 	php, web, front := resourceNativeConfigs(s, p)
 	front = resourceFrontendConfig(front, string(original), p.Site)
-	for name, content := range map[string]string{"php.conf": php, "nginx.conf": web} {
-		if err = writeAtomic(filepath.Join(dir, name), []byte(content), 0644); err != nil {
-			return err
-		}
+	if err = writeAtomic(filepath.Join(dir, "php.conf"), []byte(php), 0600); err != nil {
+		return err
+	}
+	if err = writeAtomic(filepath.Join(dir, "nginx.conf"), []byte(web), 0644); err != nil {
+		return err
 	}
 	for _, sub := range []string{"body", "fastcgi", "proxy"} {
 		path := filepath.Join(resourceWebTemporary(p.Site, dir), sub)
@@ -858,7 +862,7 @@ func resourceRuntimeApply(s *System, p resourceRuntimePlan) (result error) {
 	}
 	testArgs := append(resourcePHPCacheArguments(p.Policy), "-t", "-y", filepath.Join(dir, "php.conf"))
 	if err = resourceRun(resourcePHPExecutable(s, p.Site), testArgs...); err != nil {
-		return err
+		return fmt.Errorf("isolated PHP-FPM configuration validation failed")
 	}
 	if err = resourceRun("nginx", "-t", "-c", filepath.Join(dir, "nginx.conf"), "-p", dir); err != nil {
 		return err

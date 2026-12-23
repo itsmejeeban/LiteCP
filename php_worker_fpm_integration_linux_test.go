@@ -61,15 +61,23 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := &System{os: OSInfo{ID: "ubuntu"}}
+	token, err := randomToken(12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variable := "FIXTURE_" + strings.ReplaceAll(token, "-", "_")
+	firstValue := token + " first"
+	secondValue := token + " second"
 	first := Site{ID: "first", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid,
 		PHPSettings: map[string]string{
-			"env.APP_ENV":               "litecp-staging",
-			"hosting.env.PATH":          "/usr/local/bin:/usr/bin:/bin",
-			"hosting.env.APP_ENV":       "hosting-override",
-			"hosting.disable_functions": "proc_open",
-			"disable_functions":         "exec",
+			phpCustomEnvPrefix + variable: firstValue,
+			"env.APP_ENV":                 "litecp-staging",
+			"hosting.env.PATH":            "/usr/local/bin:/usr/bin:/bin",
+			"hosting.env.APP_ENV":         "hosting-override",
+			"hosting.disable_functions":   "proc_open",
+			"disable_functions":           "exec",
 		}}
-	second := Site{ID: "other", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid}
+	second := Site{ID: "other", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid, PHPSettings: map[string]string{phpCustomEnvPrefix + variable: secondValue}}
 	firstSocket := filepath.Join(dir, "first.sock")
 	secondSocket := filepath.Join(dir, "other.sock")
 	poolConfig := func(site Site, socket string) string {
@@ -83,10 +91,11 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	probe := filepath.Join(dir, "index.php")
-	const script = `<?php
+	script := `<?php
 	echo json_encode([
 		'workerEnv' => getenv('APP_ENV', true) ?: '',
 		'workerPath' => getenv('PATH', true) ?: '',
+		'customEnv' => getenv('` + variable + `', true) ?: '',
 		'inherited' => getenv('LITECP_FPM_TEST_PARENT_MARKER', true) !== false,
 		'execAvailable' => function_exists('exec'),
 		'procOpenAvailable' => function_exists('proc_open'),
@@ -145,6 +154,7 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 	type observation struct {
 		WorkerEnv         string
 		WorkerPath        string
+		CustomEnv         string
 		Inherited         bool
 		ExecAvailable     bool
 		ProcOpenAvailable bool
@@ -173,12 +183,76 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 		}
 		return got
 	}
-	wantFirst := observation{WorkerEnv: "litecp-staging", WorkerPath: "/usr/local/bin:/usr/bin:/bin"}
+	wantFirst := observation{CustomEnv: firstValue, WorkerEnv: "litecp-staging", WorkerPath: "/usr/local/bin:/usr/bin:/bin"}
 	if got := readWorker(firstSocket); got != wantFirst {
 		t.Fatalf("first website worker: got %+v, want %+v", got, wantFirst)
 	}
-	wantSecond := observation{ExecAvailable: true, ProcOpenAvailable: true}
+	wantSecond := observation{CustomEnv: secondValue, ExecAvailable: true, ProcOpenAvailable: true}
 	if got := readWorker(secondSocket); got != wantSecond {
 		t.Fatalf("second website worker: got %+v, want %+v", got, wantSecond)
 	}
+	testPrivateExecutableThroughFPM(t, dir, firstSocket, secondSocket, variable, secondValue)
+}
+
+func testPrivateExecutableThroughFPM(t *testing.T, dir, blockedSocket, allowedSocket, name, value string) {
+	t.Helper()
+	if os.Getenv("LITECP_TEST_PHP_HEALTH") != "1" {
+		return
+	}
+	if _, err := os.Stat("/usr/bin/bwrap"); err != nil {
+		t.Fatal("the private check fixture needs bubblewrap")
+	}
+	dispatch := filepath.Join(dir, ".fixture-dispatch.php")
+	if err := os.WriteFile(dispatch, phpWorkerHealthScript, 0644); err != nil {
+		t.Fatal(err)
+	}
+	copyTool := func(tool string) string {
+		t.Helper()
+		original, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, tool)
+		if err := os.WriteFile(path, data, 0755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	probe := func(socket string, spec phpHealthSpec, expected string) {
+		t.Helper()
+		if err := validatePHPHealthSpec(&spec); err != nil {
+			t.Fatal(err)
+		}
+		spec.Home = dir
+		input, _ := json.Marshal(spec)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		result, err := privateFPMRequest(ctx, socket, dispatch, dir, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status map[string]string
+		if json.Unmarshal(result, &status) != nil || status["status"] != expected {
+			t.Fatalf("check status was %q, expected %s", status["status"], expected)
+		}
+	}
+	response := value + "\n"
+	spec := phpHealthSpec{Executable: copyTool("printenv"), Arguments: []string{name}, ExpectedResponse: &response}
+	probe(blockedSocket, spec, "policy_denied")
+	probe(allowedSocket, spec, "passed")
+	missing := filepath.Join(dir, "missing")
+	probe(allowedSocket, phpHealthSpec{Executable: missing}, "executable_unavailable")
+	file, err := os.CreateTemp("/tmp", "litecp-private-other-site-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(file.Name())
+	_ = file.Close()
+	_ = os.Chmod(file.Name(), 0644)
+	probe(allowedSocket, phpHealthSpec{Executable: copyTool("test"), Arguments: []string{"!", "-r", file.Name()}}, "passed")
+	probe(allowedSocket, phpHealthSpec{Executable: copyTool("sleep"), Arguments: []string{"15"}}, "timeout")
 }

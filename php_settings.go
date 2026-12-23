@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -92,7 +93,18 @@ func mergeCustomPHPSettings(settings map[string]string, custom string) (map[stri
 }
 
 func validatePHPSettings(settings map[string]string) error {
+	customNames := map[string]bool{}
 	for key, value := range settings {
+		if name, _, custom := phpCustomEnvironmentKey(key); custom {
+			scope := name
+			if strings.HasPrefix(key, phpHostingWorkerPrefix) {
+				scope = phpHostingWorkerPrefix + name
+			}
+			if customNames[scope] || len(customNames) >= 24 {
+				return fmt.Errorf("duplicate or excessive custom worker variables")
+			}
+			customNames[scope] = true
+		}
 		if isPHPWorkerSetting(key) {
 			if err := validatePHPWorkerSetting(key, value); err != nil {
 				return err
@@ -171,17 +183,7 @@ func phpPoolSettings(settings map[string]string) string {
 // Inspect the selected FPM SAPI rather than the CLI, whose INI settings can differ.
 func (s *System) phpRuntimeDefaults(ctx context.Context, version string) (map[string]string, bool, []string) {
 	if !s.demo && regexp.MustCompile(`^7\.[34]$|^8\.[1-5]$`).MatchString(version) {
-		binary := "/usr/sbin/php-fpm" + version
-		args := []string{"-i"}
-		if s.usesPHP73Container(version) {
-			binary = "/usr/bin/podman"
-			args = []string{"exec", "litecp-php73", "/usr/local/sbin/php-fpm", "-i"}
-		} else if s.os.ID == "almalinux" {
-			binary = "/usr/sbin/php-fpm"
-			if s.phpUnitForVersion(version) != "php-fpm" {
-				binary = "/opt/remi/php" + strings.ReplaceAll(version, ".", "") + "/root/usr/sbin/php-fpm"
-			}
-		}
+		binary, args := s.phpFPMCommand(version, "-i")
 		if output, err := runCommand(ctx, 4*time.Second, binary, args...); err == nil {
 			values, disabledFunctions := parsePHPFPMRuntimeInfo(output)
 			if len(values) == len(phpSettingDefaults) {
@@ -281,6 +283,12 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if input.Worker != nil && input.Worker.CustomEnvironment != nil {
+		if err := a.system.updatePHPCustomEnvironment(merged, site.PHPSettings, *input.Worker.CustomEnvironment, hostingHome != ""); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	input.Settings = merged
 	if err := validatePHPSettings(input.Settings); err != nil {
 		writeError(w, 400, err.Error())
@@ -294,11 +302,11 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		return a.system.ensureSitePHPPool(ctx, *site)
 	}
 	if err := a.system.ensureSitePHPPool(r.Context(), updated); err != nil {
-		if restoreErr := rollback(); restoreErr != nil {
-			writeError(w, 500, "PHP settings failed; runtime recovery also failed. Check service logs.")
+		if errors.Is(err, errPHPPoolRollback) {
+			writeError(w, 500, "PHP settings failed and runtime recovery needs administrator attention.")
 			return
 		}
-		writeError(w, 502, "PHP settings could not be applied; previous settings restored.")
+		writeError(w, 502, "PHP settings could not be applied. The previous configuration was retained.")
 		return
 	}
 	if err := a.store.UpdateSite(site.ID, func(value *Site) { value.PHPSettings = input.Settings }); err != nil {

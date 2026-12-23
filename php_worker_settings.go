@@ -22,8 +22,9 @@ var phpWorkerLiteral = regexp.MustCompile("^[A-Za-z0-9_./:+@-]{1,512}$")
 var phpWorkerLocale = regexp.MustCompile("^[A-Za-z0-9_.@-]{1,64}$")
 
 type phpWorkerSettingsInput struct {
-	Environment       map[string]string `json:"environment"`
-	DisabledFunctions []string          `json:"disabledFunctions"`
+	CustomEnvironment *[]phpCustomEnvironmentVariable `json:"customEnvironment,omitempty"`
+	Environment       map[string]string               `json:"environment"`
+	DisabledFunctions []string                        `json:"disabledFunctions"`
 }
 
 type phpWorkerSettingsView struct {
@@ -38,7 +39,8 @@ type phpWorkerSettingsView struct {
 
 func isPHPWorkerSetting(key string) bool {
 	key = strings.TrimPrefix(key, phpHostingWorkerPrefix)
-	return strings.HasPrefix(key, phpWorkerEnvPrefix) || key == phpWorkerDisabledFunctions
+	_, _, custom := phpCustomEnvironmentKey(key)
+	return custom || strings.HasPrefix(key, phpWorkerEnvPrefix) || key == phpWorkerDisabledFunctions
 }
 
 func phpINISettings(settings map[string]string) map[string]string {
@@ -64,6 +66,8 @@ func phpWorkerSettingsForSite(settings map[string]string, runtimeDisabled []stri
 		SubprocessFunctions:      phpSubprocessFunctions,
 		RuntimeDisabledFunctions: runtimeDisabled,
 	}
+	custom := phpCustomEnvironment(settings, hosting)
+	view.CustomEnvironment = &custom
 	prefix := ""
 	if hosting {
 		prefix = phpHostingWorkerPrefix
@@ -105,7 +109,8 @@ func mergePHPWorkerSettings(settings, existing map[string]string, input *phpWork
 		}
 		ownerKey, _ := strings.CutPrefix(key, phpHostingWorkerPrefix)
 		ownerVariable := tenant && strings.HasPrefix(ownerKey, phpWorkerEnvPrefix) && existing[ownerKey] != ""
-		if input == nil || tenant != (hostingHome != "") || ownerVariable {
+		_, _, custom := phpCustomEnvironmentKey(key)
+		if input == nil || custom || tenant != (hostingHome != "") || ownerVariable {
 			settings[key] = value
 		}
 	}
@@ -161,7 +166,13 @@ func validateHostingWorkerPath(home, name, value string) error {
 func effectivePHPWorkerSettings(settings map[string]string) map[string]string {
 	result := make(map[string]string, len(settings))
 	for key, value := range settings {
-		if !strings.HasPrefix(key, phpHostingWorkerPrefix) {
+		name, sensitive, custom := phpCustomEnvironmentKey(key)
+		tenant := strings.HasPrefix(key, phpHostingWorkerPrefix)
+		if custom {
+			if !sensitive && (!tenant || !phpOwnerCustomVariable(settings, name)) {
+				result[phpWorkerEnvPrefix+name] = value
+			}
+		} else if !tenant {
 			result[key] = value
 		}
 	}
@@ -179,6 +190,12 @@ func effectivePHPWorkerSettings(settings map[string]string) map[string]string {
 }
 
 func validatePHPWorkerSetting(key, value string) error {
+	if name, sensitive, custom := phpCustomEnvironmentKey(key); custom {
+		if validPHPCustomEnvironmentName(name) && (sensitive && phpEncryptedEnvValue.MatchString(value) || !sensitive && validPHPCustomEnvironmentValue(value)) {
+			return nil
+		}
+		return fmt.Errorf("invalid custom PHP worker variable")
+	}
 	key = strings.TrimPrefix(key, phpHostingWorkerPrefix)
 	if key == phpWorkerDisabledFunctions {
 		return validatePHPSubprocessFunctions(strings.Split(value, ","))

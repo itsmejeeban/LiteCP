@@ -717,9 +717,14 @@ def export(request):
         warnings = ['LiteCP website files, PHP runtime settings and registered databases captured. Mail, DNS, SSL, cron and application credentials require separate configuration.', str(len(skipped)) + ' links or special entries omitted.']
         if private_files:
             warnings.append('The private Laravel application was captured for automatic restore.')
+        php_settings = site.get('phpSettings') or {}
+        portable_php = {key: value for key, value in php_settings.items()
+                        if not key.startswith(('sensitive_env.', 'hosting.sensitive_env.'))}
+        if len(portable_php) != len(php_settings):
+            warnings.append('Re-enter sensitive PHP worker variables on the destination server.')
         report_export_stage('verify')
         description = describe(archive)
-        return {'native':description, 'portable':description, 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':site.get('phpSettings') or {}, 'warnings':warnings}
+        return {'native':description, 'portable':description, 'sourceExport':str(root), 'phpVersion':site.get('phpVersion') or '', 'appVersion':site.get('appVersion') or '', 'phpSettings':portable_php, 'warnings':warnings}
     if platform == 'cpanel':
         log_path = root / 'export.log'
         args = ['/usr/local/cpanel/scripts/pkgacct']

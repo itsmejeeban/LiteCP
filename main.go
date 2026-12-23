@@ -425,6 +425,8 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/sites/convert-whmcs", only(http.MethodPost, a.withAuth(a.convertWebsiteWHMCS)))
 	mux.HandleFunc("/api/sites/php", only(http.MethodPost, a.withAuth(a.changeSitePHP)))
 	mux.HandleFunc("/api/sites/php-settings", a.withAuth(a.sitePHPSettings))
+	mux.HandleFunc("/api/sites/php-health", a.withAuth(a.phpHealthSettings))
+	mux.HandleFunc("/api/sites/php-health/run", only(http.MethodPost, a.withAuth(a.runPHPHealthCheck)))
 	mux.HandleFunc("/api/sites/redis", a.withAuth(a.websiteRedis))
 	mux.HandleFunc("/api/sites/dns", a.withAuth(a.websiteDNS))
 	mux.HandleFunc("/api/sites/resource-limits", a.withAuth(a.websiteResourceLimits))
@@ -634,7 +636,7 @@ func (a *App) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		// Serialize state-changing operations so file, service and config writes cannot race.
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/logout" && r.URL.Path != "/api/live-migrations/cancel" && r.URL.Path != "/api/terminal/session" && r.URL.Path != "/api/files/upload-url" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/logout" && r.URL.Path != "/api/live-migrations/cancel" && r.URL.Path != "/api/terminal/session" && r.URL.Path != "/api/files/upload-url" && r.URL.Path != phpHealthRunRoute {
 			a.mutationMu.Lock()
 			defer a.mutationMu.Unlock()
 			if limited && !a.validSession(cookie.Value) || !limited && (cookie == nil || !a.validSession(cookie.Value)) && !a.trustedRequest(r) {

@@ -110,6 +110,8 @@
   "/api/sites/redis",
   "/api/sites/domain",
   "/api/sites/php",
+  "/api/sites/php-health",
+  "/api/sites/php-health/run",
   "/api/sites/php-settings",
   "/api/sites/resource-limits",
   "/api/sites/resource-limits/bulk",

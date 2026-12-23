@@ -1164,13 +1164,14 @@ func (s *System) phpPoolConfig(site Site) string {
 		// while the worker user/group directives accept isolated numeric IDs.
 		socketOwner, socketGroup = "www-data", "www-data"
 	}
-	settings := site.PHPSettings
+	settings, _ := s.materializePHPCustomEnvironment(site.PHPSettings)
 	if s.newPoolMaxChildren() == 1 && strings.TrimSpace(settings["memory_limit"]) == "" {
-		settings = map[string]string{}
-		for k, v := range site.PHPSettings {
-			settings[k] = v
+		lowMemory := map[string]string{}
+		for k, v := range settings {
+			lowMemory[k] = v
 		}
-		settings["memory_limit"] = "128M"
+		lowMemory["memory_limit"] = "128M"
+		settings = lowMemory
 	}
 	return fmt.Sprintf(`[litecp_%s]
 user = %d
@@ -1210,56 +1211,64 @@ func (s *System) ensureSitePHPPool(ctx context.Context, site Site) error {
 	if site.RuntimeUID == 0 || site.RuntimeGID == 0 {
 		return errors.New("website runtime identity is missing")
 	}
+	if err := validatePHPSettings(site.PHPSettings); err != nil {
+		return err
+	}
+	if _, err := s.materializePHPCustomEnvironment(site.PHPSettings); err != nil {
+		return err
+	}
 	configPath := s.phpPoolConfigPath(site)
 	if err := os.MkdirAll(filepath.Dir(configPath), 0750); err != nil {
 		return err
 	}
-	existingConfig, readErr := os.ReadFile(configPath)
-	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		return readErr
-	}
-	desiredConfig := s.phpPoolConfigWithTuning(site, string(existingConfig))
-	configUnchanged := readErr == nil && string(existingConfig) == desiredConfig
-	if !configUnchanged {
-		if readErr == nil {
-			recovery, e := os.CreateTemp(filepath.Dir(configPath), ".litecp-pool-before-change-*")
-			if e != nil {
-				return e
-			}
-			_, e = recovery.Write(existingConfig)
-			closeErr := recovery.Close()
-			if e != nil {
-				return e
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-		}
-		if err := writeAtomic(configPath, []byte(desiredConfig), 0640); err != nil {
-			return err
-		}
-	}
-	if configUnchanged {
-		if _, err := os.Stat(s.sitePHPSocket(site)); err == nil {
-			return nil
-		}
-	}
-	if s.usesPHP73Container(site.PHPVersion) {
-		if err := s.syncPHP73Pools(); err != nil {
-			return err
-		}
-	}
-	if err := applyPHPPoolRuntime(ctx, s.phpUnitForVersion(site.PHPVersion), s.usesPHP73Container(site.PHPVersion), runCommand); err != nil {
+	existing, err := os.ReadFile(configPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
+	desired := s.phpPoolConfigWithTuning(site, string(existing))
+	if string(existing) == desired {
 		if _, err := os.Stat(s.sitePHPSocket(site)); err == nil {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	return fmt.Errorf("isolated PHP socket was not created: %s", s.sitePHPSocket(site))
+	legacy := s.usesPHP73Container(site.PHPVersion)
+	sync := func() error {
+		if legacy {
+			return s.syncPHP73Pools()
+		}
+		return nil
+	}
+	validate := func(ctx context.Context) error {
+		if err := sync(); err != nil {
+			return err
+		}
+		binary, args := s.phpFPMCommand(site.PHPVersion, "-t")
+		_, err := runCommand(ctx, 15*time.Second, binary, args...)
+		if err != nil {
+			return errors.New("PHP-FPM configuration validation failed")
+		}
+		return nil
+	}
+	reload := func(ctx context.Context) error {
+		if err := applyPHPPoolRuntime(ctx, s.phpUnitForVersion(site.PHPVersion), legacy, runCommand); err != nil {
+			return errors.New("PHP-FPM could not reload")
+		}
+		if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+			if _, err := os.Stat(s.sitePHPSocket(site)); err == nil {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		return errors.New("website PHP-FPM socket did not become ready")
+	}
+	return replacePHPPoolConfig(ctx, configPath, []byte(desired), validate, reload, sync)
 }
 
 func (s *System) removeSitePHPPool(ctx context.Context, site Site) error {
