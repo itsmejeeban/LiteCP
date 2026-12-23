@@ -7,7 +7,12 @@
  document.querySelector('.main-content').append(page);
  const link=document.createElement('a');link.className='nav-item';link.dataset.page='php-settings';link.href='#php-settings';link.innerHTML='<img src="logo-php.svg" width="22" height="20" alt=""><span>PHP.ini Settings</span>';link.onclick=e=>{e.preventDefault();cp.navigate('php-settings')};document.querySelector('.nav').append(link);
  const picker=page.querySelector('[data-picker]'),select=picker.querySelector('select'),editor=page.querySelector('[data-editor]'),status=page.querySelector('[data-status]'),worker=editor.querySelector('[data-worker-settings]'),workerControls=worker.querySelector('[data-worker-controls]');let active='',generation=0,busy=false;
- const privateTools=window.LiteCPPHPWorkerTools?.setup(editor);
+ let privateTools;
+ try {
+  privateTools=window.LiteCPPHPWorkerTools?.setup(editor);
+ } catch (error) {
+  console.error('Could not initialize PHP worker tools.', error);
+ }
  const labels={memory_limit:'Memory limit (MiB)',upload_max_filesize:'Maximum upload size (MiB)',post_max_size:'Maximum POST size (MiB)',max_execution_time:'Execution timeout (seconds)',max_input_time:'Input timeout (seconds)',max_input_vars:'Maximum input variables',display_errors:'Display PHP errors',log_errors:'Log PHP errors','date.timezone':'PHP time zone'};
  function render(){const old=select.value;select.innerHTML=(cp.state()?.sites||[]).map(s=>`<option value="${esc(s.id)}">${esc(s.domain)}</option>`).join('');if([...select.options].some(o=>o.value===old))select.value=old;picker.querySelector('button').disabled=busy||!select.options.length;if(active&&!cp.state()?.sites?.some(site=>site.id===active)){generation++;active='';editor.hidden=true;status.textContent='Website no longer exists.';}}
  function renderField(key,data){

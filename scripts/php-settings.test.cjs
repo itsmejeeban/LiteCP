@@ -105,3 +105,102 @@ test('saving PHP-FPM settings submits the displayed environment and checked func
  await context.editor.onsubmit({preventDefault(){}});
  assert.deepEqual(body.worker,{environment:{},disabledFunctions:[]});
 });
+test('both PHP.ini scripts load and open the assigned website for a hosting account', async () => {
+ const node = (selectors = {}, fields = {}) => ({
+  querySelector: selector => selectors[selector],
+  insertAdjacentHTML() {},
+  ...fields
+ });
+ const controls = node({
+  '[data-worker-custom]': node(),
+  '[data-add-variable]': node()
+ });
+ let toggle;
+ const disclosure = node({
+  '[data-worker-access-message]': node(),
+  '[data-worker-environment]': node(),
+  '[data-worker-functions]': node(),
+  '[data-worker-isolation]': node(),
+  '[data-worker-runtime]': node(),
+  '[data-worker-controls]': controls
+ }, {
+  open: false,
+  addEventListener(event, callback) {
+   assert.equal(event, 'toggle');
+   toggle = callback;
+  }
+ });
+ const registration = node();
+ const checks = node({
+  '[data-check-status]': node(),
+  '[data-check-list]': node(),
+  '[data-check-create]': node({}, {reset() {}}),
+  '[data-check-registration]': registration
+ });
+ const editor = node({'[data-worker-settings]': disclosure, '[data-worker-controls]': controls}, {
+  hidden: true,
+  elements: {custom: {value: ''}},
+  parentElement: node({'[data-php-checks]': checks})
+ });
+ const status = node();
+ const fields = node();
+ const contextLabel = node();
+ const select = node({}, {value: 'assigned', options: [{value: 'assigned'}]});
+ const page = node({
+  '[data-picker]': node({select, button: node()}),
+  '[data-editor]': editor,
+  '[data-status]': status,
+  '[data-fields]': fields,
+  '[data-context]': contextLabel,
+  '[data-supported-custom]': node()
+ }, {dataset: {}, classList: {add() {}}});
+
+ const state = {accessRole: 'hosting', sites: [{id: 'assigned', domain: 'site.example'}]};
+ const paths = [];
+ const cp = {
+  escapeHTML: String,
+  state: () => state,
+  hostingTools: {},
+  navigate(route) { this.hostingTools[route](state); },
+  async api(path) {
+   paths.push(path);
+   if (path.startsWith('/api/sites/php-settings?')) {
+    return {workerAccess: 'hosting', worker: {clearEnvironment: true}, version: '8.3'};
+   }
+   return [{id: 'registered', name: 'Worker readiness'}];
+  }
+ };
+ const document = node({
+  '.main-content': {append() {}},
+  '.nav': {append() {}},
+  '#sitesTable': {addEventListener() {}}
+ }, {createElement: tag => tag === 'section' ? page : node({}, {dataset: {}})});
+ const vmContext = vm.createContext({
+  window: {LiteCP: cp, LiteCPFeatures: {render() {}}},
+  document,
+  location: {hash: '#php-settings'}
+ });
+ for (const file of ['web/php-worker-tools.js', 'web/php-settings.js']) {
+  vm.runInContext(fs.readFileSync(file, 'utf8'), vmContext, {filename: file});
+ }
+ await new Promise(resolve => setImmediate(resolve));
+
+ assert.deepEqual(paths, [
+  '/api/sites/php-settings?siteId=assigned',
+  '/api/sites/php-health?siteId=assigned'
+ ]);
+ assert.equal(editor.hidden, false);
+ assert.equal(status.textContent, '');
+ assert.equal(contextLabel.textContent, 'site.example · PHP 8.3');
+ assert.match(fields.innerHTML, /name="memory_limit"/);
+ assert.equal(registration.hidden, true);
+ assert.equal(checks.hidden, true);
+ disclosure.open = true;
+ toggle();
+ assert.equal(checks.hidden, false);
+ assert.match(checks.querySelector('[data-check-list]').innerHTML, /data-run-check="registered"/);
+ assert.doesNotMatch(checks.querySelector('[data-check-list]').innerHTML, /data-remove-check/);
+ disclosure.open = false;
+ toggle();
+ assert.equal(checks.hidden, true);
+});

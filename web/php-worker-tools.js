@@ -13,7 +13,9 @@
   };
 
   function setup(editor) {
+    const disclosure = editor.querySelector('[data-worker-settings]');
     const worker = editor.querySelector('[data-worker-controls]');
+    if (!disclosure || !worker) return;
     worker.insertAdjacentHTML('beforeend', '<fieldset><legend>Custom worker variables</legend><div data-worker-custom></div><button type="button" data-add-variable class="button button-secondary">Add variable</button></fieldset>');
     editor.insertAdjacentHTML('afterend', '<section class="settings-body" data-php-checks hidden><h2>Private executable checks</h2><p data-check-status role="status"></p><div data-check-list></div><details data-check-registration><summary>Register a check</summary><form data-check-create><label class="field">Name<input name="checkName" required maxlength="80"></label><label class="field">Private executable<input name="executable" required maxlength="1024"></label><label class="field">Arguments, one per line<textarea name="args" rows="3" maxlength="4096"></textarea></label><label class="field">Test input<textarea name="checkInput" rows="3" maxlength="4096"></textarea></label><label class="field">Timeout in seconds<input name="timeout" type="number" value="4" min="1" max="10" required></label><label class="field">Expected exit code<input name="exitCode" type="number" value="0" min="0" max="255" required></label><label><input name="matchResponse" type="checkbox"> Match exact response</label><label class="field">Expected response<textarea name="response" rows="3" maxlength="4096"></textarea></label><button class="button button-primary">Register check</button></form></details></section>');
     const custom = worker.querySelector('[data-worker-custom]');
@@ -124,7 +126,6 @@
         canRegister = data?.workerAccess === 'owner';
         checks.querySelector('[data-check-registration]').hidden = !canRegister;
         siteID = (canRegister || data?.workerAccess === 'hosting') && data.version !== '7.3' ? id : '';
-        checks.hidden = !siteID;
         checkStatus.textContent = '';
         list.innerHTML = '';
         checks.hidden = !siteID || !disclosure.open;
