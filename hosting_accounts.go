@@ -181,7 +181,7 @@ func hostingRouteAllowed(method, route string) bool {
 			"/api/files/download", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/dns", "/api/sites/redis", "/api/sites/php-settings",
 			"/api/website-cron", "/api/website-ftp", "/api/website-backups",
-			"/api/hosting-terminal/capabilities", hostingTerminalPath:
+			"/api/hosting-terminal/capabilities", "/api/sites/php-health", hostingTerminalPath:
 			return true
 		}
 	case http.MethodPost:
@@ -190,7 +190,7 @@ func hostingRouteAllowed(method, route string) bool {
 			"/api/files/directory", "/api/files/rename", "/api/files/transfer",
 			"/api/files/archive", "/api/files/extract", "/api/files/download-selected", "/api/files/trash",
 			"/api/application-hosting", "/api/sites/cron", "/api/sites/php", "/api/sites/redis", "/api/sites/ssl",
-			"/api/website-cron", "/api/website-cron/run", "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore", hostingTerminalPath:
+			"/api/website-cron", "/api/website-cron/run", phpHealthRunRoute, "/api/website-ftp", "/api/website-backups", "/api/website-backups/restore", hostingTerminalPath:
 			return true
 		}
 	case http.MethodPut:
@@ -223,7 +223,7 @@ func (a *App) serveHostingRequest(w http.ResponseWriter, r *http.Request, token 
 	// disconnects out of the server-wide mutation lock.
 	terminalIO := r.URL.Path == hostingTerminalPath && (r.Method == http.MethodDelete || r.URL.Query().Get("id") != "")
 	pmaIO := strings.HasPrefix(r.URL.Path, pmaPath) && r.URL.Path != pmaSignonPath
-	if mutation && r.URL.Path != "/api/logout" && !terminalIO && !pmaIO {
+	if mutation && r.URL.Path != "/api/logout" && !terminalIO && !pmaIO && r.URL.Path != phpHealthRunRoute {
 		a.mutationMu.Lock()
 		defer a.mutationMu.Unlock()
 	}

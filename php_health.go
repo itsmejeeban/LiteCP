@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed deploy/php-worker-health.php
@@ -22,13 +24,62 @@ var phpWorkerHealthScript []byte
 const phpHealthRunRoute = "/api/sites/php-health/run"
 
 var phpHealthID = regexp.MustCompile("^[A-Za-z0-9_-]{1,96}$")
-var phpHealthSlots = struct {
+
+type phpHealthLimiter struct {
 	sync.Mutex
-	sites map[string]bool
-}{sites: map[string]bool{}}
+	sites, runtimes map[string]*phpHealthUsage
+	active          int
+}
+
+type phpHealthUsage struct {
+	active int
+	last   time.Time
+}
+
+var phpHealthSlots = phpHealthLimiter{sites: map[string]*phpHealthUsage{}, runtimes: map[string]*phpHealthUsage{}}
+
+func (l *phpHealthLimiter) reserve(site, runtime string, now time.Time) (func(), bool) {
+	l.Lock()
+	defer l.Unlock()
+	usage := func(entries map[string]*phpHealthUsage, key string) *phpHealthUsage {
+		for id, entry := range entries {
+			if entry.active == 0 && now.Sub(entry.last) > time.Minute {
+				delete(entries, id)
+			}
+		}
+		if entries[key] == nil {
+			entries[key] = &phpHealthUsage{}
+		}
+		return entries[key]
+	}
+	if l.active >= 4 {
+		return nil, false
+	}
+	siteUsage, runtimeUsage := usage(l.sites, site), usage(l.runtimes, runtime)
+	if siteUsage.active != 0 || runtimeUsage.active >= 2 ||
+		now.Sub(siteUsage.last) < 3*time.Second || now.Sub(runtimeUsage.last) < 500*time.Millisecond {
+		return nil, false
+	}
+	siteUsage.active++
+	runtimeUsage.active++
+	l.active++
+	siteUsage.last, runtimeUsage.last = now, now
+	return func() {
+		l.Lock()
+		defer l.Unlock()
+		siteUsage.active--
+		runtimeUsage.active--
+		l.active--
+	}, true
+}
 
 type phpHealthSpec struct {
 	Executable       string   `json:"executable"`
+	ExecutableHash   string   `json:"executableHash"`
+	TimeoutSeconds   int      `json:"timeoutSeconds"`
+	WorkerUID        int      `json:"workerUid"`
+	WorkerGID        int      `json:"workerGid"`
+	WorkerPHP        string   `json:"workerPhp"`
 	Arguments        []string `json:"arguments"`
 	Input            string   `json:"input"`
 	ExpectedExitCode int      `json:"expectedExitCode"`
@@ -75,7 +126,28 @@ func approvedPHPHealthExecutable(home, target string) error {
 	}
 }
 
+func phpHealthExecutableHash(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", errPHPExecutableUnavailable
+	}
+	defer f.Close()
+	digest := sha256.New()
+	const limit = 64 << 20
+	n, err := io.Copy(digest, io.LimitReader(f, limit+1))
+	if err != nil || n > limit {
+		return "", errPHPExecutableUnavailable
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
 func validatePHPHealthSpec(spec *phpHealthSpec) error {
+	if spec.TimeoutSeconds == 0 {
+		spec.TimeoutSeconds = 4
+	}
+	if spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 10 {
+		return errors.New("Choose a check timeout from 1 to 10 seconds.")
+	}
 	if len(spec.Executable) > 1024 || strings.ContainsAny(spec.Executable, "\r\n\x00") || len(spec.Arguments) > 16 ||
 		len(spec.Input) > 4096 || spec.ExpectedExitCode < 0 || spec.ExpectedExitCode > 255 ||
 		spec.ExpectedExitCode == 137 || spec.ExpectedExitCode >= 124 && spec.ExpectedExitCode <= 127 {
@@ -102,11 +174,14 @@ func validatePHPHealthSpec(spec *phpHealthSpec) error {
 }
 
 func (a *App) phpHealthWebsite(w http.ResponseWriter, r *http.Request) *Site {
-	if !a.canManagePHPWorkerSettings(r) {
-		writeError(w, http.StatusForbidden, "Only the panel owner can manage or run private PHP checks.")
+	owner := a.canManagePHPWorkerSettings(r)
+	account := hostingAccountFromRequest(r)
+	readOrRun := r.Method == http.MethodGet || r.URL.Path == phpHealthRunRoute && r.Method == http.MethodPost
+	if !owner && (account == nil || !readOrRun || validExternalAPIGrant(r)) {
+		writeError(w, http.StatusForbidden, "Only the panel owner can register or remove checks. Hosting users can view and run checks for their website.")
 		return nil
 	}
-	site := a.store.SiteByID(r.URL.Query().Get("siteId"))
+	site := a.hostingSiteForRequest(r, r.URL.Query().Get("siteId"))
 	if site == nil {
 		writeError(w, http.StatusNotFound, "Website not found.")
 		return nil
@@ -180,6 +255,12 @@ func (a *App) phpHealthSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Choose a readable root-managed executable inside this website’s approved private directory.")
 			return
 		}
+		hash, err := phpHealthExecutableHash(input.Spec.Executable)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Could not approve the executable.")
+			return
+		}
+		input.Spec.ExecutableHash = hash
 		id, err := randomToken(16)
 		input.Spec.Home = siteHome(*site)
 		encoded, _ := json.Marshal(input.Spec)
@@ -245,19 +326,16 @@ func (a *App) runPHPHealthCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Check not found for this website.")
 		return
 	}
-	phpHealthSlots.Lock()
-	if phpHealthSlots.sites[site.ID] || len(phpHealthSlots.sites) >= 2 {
-		phpHealthSlots.Unlock()
-		writeError(w, http.StatusTooManyRequests, "A private check is already running.")
+	runtime := a.system.phpUnitForVersion(site.PHPVersion)
+	if resourceEnabled(*site) {
+		runtime = resourceUnit(site.ID, "php")
+	}
+	release, ok := phpHealthSlots.reserve(site.ID, runtime, time.Now())
+	if !ok {
+		writeError(w, http.StatusTooManyRequests, "Private check limit reached. Try again shortly.")
 		return
 	}
-	phpHealthSlots.sites[site.ID] = true
-	phpHealthSlots.Unlock()
-	defer func() {
-		phpHealthSlots.Lock()
-		delete(phpHealthSlots.sites, site.ID)
-		phpHealthSlots.Unlock()
-	}()
+	defer release()
 
 	spec, err := a.system.DecryptSecret(record.Sealed)
 	if err != nil {
@@ -267,6 +345,49 @@ func (a *App) runPHPHealthCheck(w http.ResponseWriter, r *http.Request) {
 	status := a.system.executePHPHealthCheck(r.Context(), *site, []byte(spec))
 	_ = a.store.AddActivity("Private PHP check completed", site.Domain+" · "+status, "info")
 	writeJSON(w, http.StatusOK, map[string]string{"status": status})
+}
+
+func (s *System) verifiedPHPHealthSocket(site Site) (string, error) {
+	socket, config := s.sitePHPSocket(site), s.phpPoolConfigPath(site)
+	dedicated := resourceEnabled(site)
+	if dedicated {
+		if !resourceRuntimeRead(site.ID).Enforced {
+			return "", errors.New("dedicated PHP-FPM runtime is unavailable")
+		}
+		socket, config = resourceSocket(site.ID, "php"), filepath.Join(resourceDirectory(site.ID), "php.conf")
+	} else if s.newPoolMaxChildren() < 2 {
+		return "", errors.New("low-memory shared PHP-FPM runtime has no spare worker capacity")
+	}
+	configInfo, err := os.Lstat(config)
+	if err != nil || !configInfo.Mode().IsRegular() || !updateCredentialRootOwned(configInfo) || configInfo.Mode().Perm()&0022 != 0 {
+		return "", errors.New("PHP-FPM pool configuration could not be verified")
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		return "", errors.New("PHP-FPM pool configuration could not be read")
+	}
+	want := s.phpPoolConfigWithTuning(site, string(data))
+	if dedicated {
+		want, _, _ = resourceNativeConfigs(s, resourceRuntimePlan{Site: site, Policy: *site.ResourceLimits})
+	}
+	if string(data) != want {
+		return "", errors.New("managed PHP-FPM pool configuration does not match this website")
+	}
+	info, err := os.Lstat(socket)
+	if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm()&0002 != 0 {
+		return "", errors.New("PHP-FPM socket could not be verified")
+	}
+	return socket, nil
+}
+
+func phpHealthDependencies(paths ...string) bool {
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || !updateCredentialRootOwned(info) || info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0022 != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *System) executePHPHealthCheck(ctx context.Context, site Site, input []byte) string {
@@ -281,18 +402,25 @@ func (s *System) executePHPHealthCheck(ctx context.Context, site Site, input []b
 		}
 		return "policy_denied"
 	}
-	if spec.Home != home {
+	if spec.Home != home || spec.ExecutableHash == "" || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 10 {
 		return "policy_denied"
 	}
+	if !phpHealthDependencies("/usr/bin/timeout", "/usr/bin/bwrap") {
+		return "startup_failed"
+	}
+	socket, err := s.verifiedPHPHealthSocket(site)
+	if err != nil {
+		return "policy_denied"
+	}
+	spec.WorkerUID, spec.WorkerGID, spec.WorkerPHP = site.RuntimeUID, site.RuntimeGID, site.PHPVersion
+	input, _ = json.Marshal(spec)
 	directory := filepath.Join(home, ".litecp-health")
 	script := filepath.Join(directory, ".litecp-dispatch.php")
 	if err := writeAtomic(script, phpWorkerHealthScript, 0644); err != nil {
 		return "startup_failed"
 	}
-	socket := s.sitePHPSocket(site)
-	if resourceEnabled(site) {
-		socket = filepath.Join(resourceDirectory(site.ID), "php.sock")
-	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(spec.TimeoutSeconds+4)*time.Second)
+	defer cancel()
 	data, err := privateFPMRequest(ctx, socket, script, directory, input)
 	return phpHealthResult(data, err)
 }

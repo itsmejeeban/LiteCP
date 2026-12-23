@@ -15,13 +15,13 @@
   function setup(editor) {
     const worker = editor.querySelector('[data-worker-controls]');
     worker.insertAdjacentHTML('beforeend', '<fieldset><legend>Custom worker variables</legend><div data-worker-custom></div><button type="button" data-add-variable class="button button-secondary">Add variable</button></fieldset>');
-    editor.insertAdjacentHTML('afterend', '<section class="settings-body" data-php-checks hidden><h2>Private executable checks</h2><p data-check-status role="status"></p><div data-check-list></div><details><summary>Register a check</summary><form data-check-create><label class="field">Name<input name="checkName" required maxlength="80"></label><label class="field">Private executable<input name="executable" required maxlength="1024"></label><label class="field">Arguments, one per line<textarea name="args" rows="3" maxlength="4096"></textarea></label><label class="field">Test input<textarea name="checkInput" rows="3" maxlength="4096"></textarea></label><label class="field">Expected exit code<input name="exitCode" type="number" value="0" min="0" max="255" required></label><label><input name="matchResponse" type="checkbox"> Match exact response</label><label class="field">Expected response<textarea name="response" rows="3" maxlength="4096"></textarea></label><button class="button button-primary">Register check</button></form></details></section>');
+    editor.insertAdjacentHTML('afterend', '<section class="settings-body" data-php-checks hidden><h2>Private executable checks</h2><p data-check-status role="status"></p><div data-check-list></div><details data-check-registration><summary>Register a check</summary><form data-check-create><label class="field">Name<input name="checkName" required maxlength="80"></label><label class="field">Private executable<input name="executable" required maxlength="1024"></label><label class="field">Arguments, one per line<textarea name="args" rows="3" maxlength="4096"></textarea></label><label class="field">Test input<textarea name="checkInput" rows="3" maxlength="4096"></textarea></label><label class="field">Timeout in seconds<input name="timeout" type="number" value="4" min="1" max="10" required></label><label class="field">Expected exit code<input name="exitCode" type="number" value="0" min="0" max="255" required></label><label><input name="matchResponse" type="checkbox"> Match exact response</label><label class="field">Expected response<textarea name="response" rows="3" maxlength="4096"></textarea></label><button class="button button-primary">Register check</button></form></details></section>');
     const custom = worker.querySelector('[data-worker-custom]');
     const checks = editor.parentElement.querySelector('[data-php-checks]');
     const checkStatus = checks.querySelector('[data-check-status]');
     const list = checks.querySelector('[data-check-list]');
     const form = checks.querySelector('[data-check-create]');
-    let siteID = '';
+    let siteID = '', canRegister = false;
     let generation = 0;
     const endpoint = id => '/api/sites/php-health?siteId=' + encodeURIComponent(id);
 
@@ -53,7 +53,7 @@
       try {
         const items = await cp.api(endpoint(id));
         if (request !== generation) return;
-        list.innerHTML = items.map(item => `<p><strong>${esc(item.name)}</strong> <button type="button" class="button button-secondary" data-run-check="${esc(item.id)}">Run check</button> <button type="button" class="button button-secondary" data-remove-check="${esc(item.id)}">Remove</button></p>`).join('') || '<p>No private checks registered.</p>';
+        list.innerHTML = items.map(item => `<p><strong>${esc(item.name)}</strong> <button type="button" class="button button-secondary" data-run-check="${esc(item.id)}">Run check</button> ${canRegister ? `<button type="button" class="button button-secondary" data-remove-check="${esc(item.id)}">Remove</button>` : ''}</p>`).join('') || '<p>No private checks registered.</p>';
       } catch (error) {
         if (request === generation) checkStatus.textContent = error.message;
       }
@@ -68,6 +68,7 @@
         executable: values.executable.value,
         arguments: values.args.value ? values.args.value.replace(/\r\n/g, '\n').split('\n') : [],
         input: values.checkInput.value,
+        timeoutSeconds: Number(values.timeout.value),
         expectedExitCode: Number(values.exitCode.value)
       };
       if (values.matchResponse.checked) spec.expectedResponse = values.response.value;
@@ -112,16 +113,21 @@
       }
     };
 
+    disclosure.addEventListener('toggle', () => { checks.hidden = !siteID || !disclosure.open; });
+
     return {
       render(data, id) {
         custom.innerHTML = '';
         (data?.worker?.customEnvironment || []).forEach(appendVariable);
         form.reset();
         generation++;
-        siteID = data?.workerAccess === 'owner' && data.version !== '7.3' ? id : '';
+        canRegister = data?.workerAccess === 'owner';
+        checks.querySelector('[data-check-registration]').hidden = !canRegister;
+        siteID = (canRegister || data?.workerAccess === 'hosting') && data.version !== '7.3' ? id : '';
         checks.hidden = !siteID;
         checkStatus.textContent = '';
         list.innerHTML = '';
+        checks.hidden = !siteID || !disclosure.open;
         if (siteID) refreshChecks();
       },
       variables() {

@@ -17,7 +17,10 @@ func privateFPMRequest(ctx context.Context, socket, script, directory string, in
 		return nil, err
 	}
 	defer conn.Close()
-	deadline := time.Now().Add(8 * time.Second)
+	if uid, err := unixPeerUID(conn); err != nil || uid != 0 {
+		return nil, errors.New("private FPM socket peer could not be verified")
+	}
+	deadline := time.Now().Add(14 * time.Second)
 	if earlier, ok := ctx.Deadline(); ok && earlier.Before(deadline) {
 		deadline = earlier
 	}

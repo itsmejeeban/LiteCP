@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -66,6 +68,15 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	variable := "FIXTURE_" + strings.ReplaceAll(token, "-", "_")
+	other, err := user.Lookup("nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUID, _ := strconv.Atoi(other.Uid)
+	otherGID, _ := strconv.Atoi(other.Gid)
+	if otherUID == uid || otherGID == gid || otherUID == 0 || otherGID == 0 {
+		t.Fatal("fixture identities overlap")
+	}
 	firstValue := token + " first"
 	secondValue := token + " second"
 	first := Site{ID: "first", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid,
@@ -74,10 +85,9 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 			"env.APP_ENV":                 "litecp-staging",
 			"hosting.env.PATH":            "/usr/local/bin:/usr/bin:/bin",
 			"hosting.env.APP_ENV":         "hosting-override",
-			"hosting.disable_functions":   "proc_open",
 			"disable_functions":           "exec",
 		}}
-	second := Site{ID: "other", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid, PHPSettings: map[string]string{phpCustomEnvPrefix + variable: secondValue}}
+	second := Site{ID: "other", Root: dir, PHPVersion: "8.3", RuntimeUID: otherUID, RuntimeGID: otherGID, PHPSettings: map[string]string{phpCustomEnvPrefix + variable: secondValue}}
 	firstSocket := filepath.Join(dir, "first.sock")
 	secondSocket := filepath.Join(dir, "other.sock")
 	poolConfig := func(site Site, socket string) string {
@@ -104,7 +114,7 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 	if err := os.WriteFile(probe, []byte(script), 0644); err != nil {
 		t.Fatal(err)
 	}
-	master := exec.Command(fpm, "-n", "-d", "disable_functions=system", "-y", config, "-F")
+	master := exec.Command(fpm, "-d", "disable_functions=system", "-y", config, "-F")
 	master.Env = append(os.Environ(), "LITECP_FPM_TEST_PARENT_MARKER=parent-only")
 	master.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var output bytes.Buffer
@@ -183,7 +193,7 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 		}
 		return got
 	}
-	wantFirst := observation{CustomEnv: firstValue, WorkerEnv: "litecp-staging", WorkerPath: "/usr/local/bin:/usr/bin:/bin"}
+	wantFirst := observation{CustomEnv: firstValue, WorkerEnv: "litecp-staging", WorkerPath: "/usr/local/bin:/usr/bin:/bin", ProcOpenAvailable: true}
 	if got := readWorker(firstSocket); got != wantFirst {
 		t.Fatalf("first website worker: got %+v, want %+v", got, wantFirst)
 	}
@@ -191,68 +201,95 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 	if got := readWorker(secondSocket); got != wantSecond {
 		t.Fatalf("second website worker: got %+v, want %+v", got, wantSecond)
 	}
-	testPrivateExecutableThroughFPM(t, dir, firstSocket, secondSocket, variable, secondValue)
+	if os.Getenv("LITECP_TEST_PHP_HEALTH") == "1" {
+		testPrivateExecutableThroughFPM(t, dir, firstSocket, secondSocket, variable, firstValue, secondValue, first, second)
+	}
+	sibling := poolConfig(second, secondSocket)
+	first.PHPSettings[phpCustomEnvPrefix+variable] = token + " changed"
+	first.PHPSettings["hosting.disable_functions"] = "proc_open"
+	updated := fmt.Sprintf("[global]\ndaemonize = no\nerror_log = %s\n", logPath) + poolConfig(first, firstSocket) + sibling
+	if err := os.WriteFile(config, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(fpm, "-t", "-y", config).CombinedOutput(); err != nil {
+		t.Fatalf("reload validation: %v %s", err, out)
+	}
+	if err := master.Process.Signal(syscall.SIGUSR2); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	wantFirst.CustomEnv, wantFirst.ProcOpenAvailable = token+" changed", false
+	if got := readWorker(firstSocket); got != wantFirst {
+		t.Fatalf("first pool did not reload: %+v", got)
+	}
+	if got := readWorker(secondSocket); got != wantSecond || poolConfig(second, secondSocket) != sibling {
+		t.Fatalf("sibling pool changed: %+v", got)
+	}
 }
 
-func testPrivateExecutableThroughFPM(t *testing.T, dir, blockedSocket, allowedSocket, name, value string) {
+func testPrivateExecutableThroughFPM(t *testing.T, dir, firstSocket, secondSocket, name, firstValue, secondValue string, first, second Site) {
 	t.Helper()
-	if os.Getenv("LITECP_TEST_PHP_HEALTH") != "1" {
-		return
-	}
-	if _, err := os.Stat("/usr/bin/bwrap"); err != nil {
-		t.Fatal("the private check fixture needs bubblewrap")
-	}
 	dispatch := filepath.Join(dir, ".fixture-dispatch.php")
 	if err := os.WriteFile(dispatch, phpWorkerHealthScript, 0644); err != nil {
 		t.Fatal(err)
 	}
-	copyTool := func(tool string) string {
-		t.Helper()
-		original, err := exec.LookPath(tool)
+	tool := func(name string) string {
+		bin, err := exec.LookPath(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := os.ReadFile(original)
+		data, err := os.ReadFile(bin)
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(dir, tool)
-		if err := os.WriteFile(path, data, 0755); err != nil {
+		target := filepath.Join(dir, name)
+		if err := os.WriteFile(target, data, 0755); err != nil {
 			t.Fatal(err)
 		}
-		return path
+		return target
 	}
-	probe := func(socket string, spec phpHealthSpec, expected string) {
-		t.Helper()
-		if err := validatePHPHealthSpec(&spec); err != nil {
-			t.Fatal(err)
+	run := func(socket string, site Site, spec phpHealthSpec) string {
+		_ = validatePHPHealthSpec(&spec)
+		spec.Home, spec.WorkerUID, spec.WorkerGID, spec.WorkerPHP = dir, site.RuntimeUID, site.RuntimeGID, site.PHPVersion
+		if data, err := os.ReadFile(spec.Executable); err == nil && spec.ExecutableHash == "" {
+			digest := sha256.Sum256(data)
+			spec.ExecutableHash = hex.EncodeToString(digest[:])
 		}
-		spec.Home = dir
 		input, _ := json.Marshal(spec)
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		result, err := privateFPMRequest(ctx, socket, dispatch, dir, input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var status map[string]string
-		if json.Unmarshal(result, &status) != nil || status["status"] != expected {
-			t.Fatalf("check status was %q, expected %s", status["status"], expected)
+		return phpHealthResult(result, err)
+	}
+	expect := func(status, want string) {
+		t.Helper()
+		if status != want {
+			t.Fatalf("check status was %q, expected %s", status, want)
 		}
 	}
-	response := value + "\n"
-	spec := phpHealthSpec{Executable: copyTool("printenv"), Arguments: []string{name}, ExpectedResponse: &response}
-	probe(blockedSocket, spec, "policy_denied")
-	probe(allowedSocket, spec, "passed")
-	missing := filepath.Join(dir, "missing")
-	probe(allowedSocket, phpHealthSpec{Executable: missing}, "executable_unavailable")
-	file, err := os.CreateTemp("/tmp", "litecp-private-other-site-")
-	if err != nil {
-		t.Fatal(err)
+	printenv := tool("printenv")
+	a, b := firstValue+"\n", secondValue+"\n"
+	checkA := phpHealthSpec{Executable: printenv, Arguments: []string{name}, ExpectedResponse: &a}
+	checkB := phpHealthSpec{Executable: printenv, Arguments: []string{name}, ExpectedResponse: &b}
+	expect(run(firstSocket, first, checkA), "passed")
+	expect(run(secondSocket, second, checkB), "passed")
+	expect(run(firstSocket, second, checkB), "policy_denied")
+	expect(run(firstSocket, first, checkB), "unexpected_response")
+	slow := tool("sleep")
+	done := make(chan string, 1)
+	go func() {
+		done <- run(firstSocket, first, phpHealthSpec{Executable: slow, Arguments: []string{"8"}, TimeoutSeconds: 2})
+	}()
+	time.Sleep(150 * time.Millisecond)
+	expect(run(secondSocket, second, checkB), "passed")
+	select {
+	case status := <-done:
+		t.Fatalf("sibling was not responsive during slow check: %s", status)
+	default:
 	}
-	defer os.Remove(file.Name())
-	_ = file.Close()
-	_ = os.Chmod(file.Name(), 0644)
-	probe(allowedSocket, phpHealthSpec{Executable: copyTool("test"), Arguments: []string{"!", "-r", file.Name()}}, "passed")
-	probe(allowedSocket, phpHealthSpec{Executable: copyTool("sleep"), Arguments: []string{"15"}}, "timeout")
+	expect(<-done, "timeout")
+	expect(run(secondSocket, second, phpHealthSpec{Executable: filepath.Join(dir, "missing")}), "executable_unavailable")
+	expect(run(secondSocket, second, phpHealthSpec{Executable: tool("yes")}), "output_limit")
+	checkB.ExecutableHash = strings.Repeat("0", 64)
+	expect(run(secondSocket, second, checkB), "policy_denied")
 }

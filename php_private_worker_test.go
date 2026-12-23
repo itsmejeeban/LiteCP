@@ -162,3 +162,68 @@ func TestPHPHealthFastCGITimeoutIsSanitized(t *testing.T) {
 		t.Fatal("invalid PHP output escaped the status whitelist")
 	}
 }
+
+func TestPHPHealthHostingAuthorizationAndLimits(t *testing.T) {
+	app := apiTestApp(t)
+	app.system.demo = false
+	app.system.dataDir = t.TempDir()
+	first := Site{ID: "health-a", Domain: "check-a.example", Root: defaultSiteRoot("check-a.example"), PHPVersion: "8.3", RuntimeUID: 100010, RuntimeGID: 100010}
+	second := Site{ID: "health-b", Domain: "check-b.example", Root: defaultSiteRoot("check-b.example"), PHPVersion: "8.3", RuntimeUID: 100011, RuntimeGID: 100011}
+	app.store.cfg.Sites = []Site{first, second}
+	for _, site := range []Site{first, second} {
+		_, file, _ := app.system.loadPHPHealth(site.ID)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal([]phpHealthRecord{{ID: site.ID, Name: site.ID}})
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(method, url, body string, handler http.HandlerFunc, code int) {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r = r.WithContext(context.WithValue(r.Context(), hostingAccountContextKey{}, &HostingAccount{SiteID: first.ID}))
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != code {
+			t.Fatalf("%s got %d, want %d: %s", url, w.Code, code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), second.ID) {
+			t.Fatal("other website check leaked")
+		}
+	}
+	if !hostingRouteAllowed(http.MethodGet, "/api/sites/php-health") || !hostingRouteAllowed(http.MethodPost, phpHealthRunRoute) ||
+		hostingRouteAllowed(http.MethodPut, "/api/sites/php-health") {
+		t.Fatal("incorrect hosting check route permissions")
+	}
+	request(http.MethodGet, "/api/sites/php-health?siteId="+first.ID, "", app.phpHealthSettings, http.StatusOK)
+	request(http.MethodGet, "/api/sites/php-health?siteId="+second.ID, "", app.phpHealthSettings, http.StatusNotFound)
+	request(http.MethodPost, phpHealthRunRoute+"?siteId="+second.ID, `{"id":"health-b"}`, app.runPHPHealthCheck, http.StatusNotFound)
+	request(http.MethodPost, phpHealthRunRoute+"?siteId="+first.ID, `{"id":"health-b"}`, app.runPHPHealthCheck, http.StatusNotFound)
+	request(http.MethodPut, "/api/sites/php-health?siteId="+first.ID, "{}", app.phpHealthSettings, http.StatusForbidden)
+	if phpHealthDependencies(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("missing runtime dependency accepted")
+	}
+	l := phpHealthLimiter{sites: map[string]*phpHealthUsage{}, runtimes: map[string]*phpHealthUsage{}}
+	now := time.Now()
+	release, ok := l.reserve("a", "php", now)
+	if !ok {
+		t.Fatal("first check rejected")
+	}
+	defer release()
+	if _, ok := l.reserve("b", "php", now); ok {
+		t.Fatal("runtime frequency limit bypassed")
+	}
+	releaseB, ok := l.reserve("b", "php", now.Add(time.Second))
+	if !ok {
+		t.Fatal("sibling check rejected")
+	}
+	if _, ok := l.reserve("c", "php", now.Add(2*time.Second)); ok {
+		t.Fatal("runtime concurrency limit bypassed")
+	}
+	releaseB()
+	if _, ok := l.reserve("b", "php", now.Add(2*time.Second)); ok {
+		t.Fatal("website cooldown bypassed")
+	}
+}

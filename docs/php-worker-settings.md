@@ -34,7 +34,7 @@ when changing PHP settings.
 
 ## Private executable checks
 
-The panel owner registers, runs and removes checks from **Private executable
+The panel owner registers and removes checks. A hosting account can list and run checks for its assigned website. Open **Private executable
 checks** below the website's PHP.ini editor. Checks are available for isolated
 managed websites using native PHP-FPM 7.4 or newer. PHP 7.3 lacks the array form
 of PHP process launch used here. A running application container has its own
@@ -51,7 +51,7 @@ directory is outside the web root.
 Register a name, an absolute path to the approved executable, optional fixed
 arguments and input, and an expected exit code. Enable **Match exact response**
 to check stdout byte for byte as well. Exit codes 124–127 and 137 are reserved
-for the launcher. Select **Run check** beside the registered entry. The request
+for the launcher. Choose a timeout from 1 to 10 seconds. Select **Run check** beside the registered entry. The request
 carries its ID only. To change the invocation, remove the check and register a
 replacement. The panel stores the invocation encrypted and shows only its name
 and a sanitized outcome. Raw output, expected responses, arguments and inputs
@@ -65,8 +65,7 @@ namespaces. LiteCP does not change those policies. A check fails closed if polic
 disables process launch or sandbox startup. The executable receives the worker
 environment and runs with a read-only mount of that site's home in a private
 filesystem and network namespace. Other website homes are outside that mount.
-The check has a four-second execution budget and a combined 16 KiB output
-limit. LiteCP allows one check per website and two concurrently on the server.
+Checks require the PHP POSIX extension to verify the actual worker UID and GID. They use a combined 16 KiB output limit. LiteCP allows one active check per website, two per PHP runtime, and four across the panel, with starts at least three seconds apart per website and half a second apart per runtime. The shared low-memory profile is ineligible. Re-register checks from older releases to approve the executable fingerprint.
 
 For the Linux integration tests, install PHP 8.3 FPM, PHP CLI, `cgi-fcgi`, GNU
 `timeout` and `bwrap`. Build the test executable with `go test -c`. Run

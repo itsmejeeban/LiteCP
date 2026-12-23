@@ -24,10 +24,22 @@ $check = json_decode(file_get_contents('php://input', false, null, 0, 20000), tr
 if (!is_array($check)) {
     checkResult('startup_failed');
 }
+if (!function_exists('posix_geteuid') || !function_exists('posix_getegid') ||
+    posix_geteuid() !== $check['workerUid'] || posix_getegid() !== $check['workerGid'] ||
+    PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $check['workerPhp']) {
+    checkResult('policy_denied');
+}
 $target = $check['executable'];
 if (@realpath($target) !== $target || !@is_file($target) ||
     !@is_readable($target) || !@is_executable($target)) {
     checkResult('executable_unavailable');
+}
+if (!function_exists('hash_file') || @hash_file('sha256', $target) !== $check['executableHash']) {
+    checkResult('policy_denied');
+}
+$seconds = $check['timeoutSeconds'];
+if (!is_int($seconds) || $seconds < 1 || $seconds > 10) {
+    checkResult('policy_denied');
 }
 if (!@function_exists('stream_select')) {
     checkResult('policy_denied');
@@ -36,7 +48,7 @@ if (!@function_exists('stream_select')) {
 // open_basedir does not apply once an external process has started.
 $home = $check['home'];
 $command = array_merge([
-    '/usr/bin/timeout', '--kill-after=1s', '4s',
+    '/usr/bin/timeout', '--kill-after=1s', (string) $seconds . 's',
     '/usr/bin/bwrap', '--die-with-parent', '--unshare-user', '--unshare-all',
     '--cap-drop', 'ALL', '--info-fd', '3', '--ro-bind', '/usr', '/usr',
     '--ro-bind-try', '/bin', '/bin', '--ro-bind-try', '/lib', '/lib',
@@ -55,7 +67,7 @@ foreach ($pipes as $pipe) {
 }
 $stdout = '';
 $bytes = 0;
-$end = microtime(true) + 5.5;
+$end = microtime(true) + $seconds + 1.5;
 $result = null;
 $sandboxReady = false;
 do {
