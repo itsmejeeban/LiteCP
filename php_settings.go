@@ -92,6 +92,12 @@ func mergeCustomPHPSettings(settings map[string]string, custom string) (map[stri
 
 func validatePHPSettings(settings map[string]string) error {
 	for key, value := range settings {
+		if isPHPWorkerSetting(key) {
+			if err := validatePHPWorkerSetting(key, value); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, ok := phpSettingDefaults[key]; !ok {
 			if err := validateCustomPHPSetting(key, value); err != nil {
 				return err
@@ -151,13 +157,17 @@ func phpPoolSettings(settings map[string]string) string {
 	sort.Strings(keys)
 	var result strings.Builder
 	for _, k := range keys {
-		fmt.Fprintf(&result, "php_admin_value[%s] = %s\n", k, settings[k])
+		if name, ok := strings.CutPrefix(k, phpWorkerEnvPrefix); ok {
+			fmt.Fprintf(&result, "env[%s] = \"%s\"\n", name, settings[k])
+		} else {
+			fmt.Fprintf(&result, "php_admin_value[%s] = %s\n", k, settings[k])
+		}
 	}
 	return result.String()
 }
 
 // Inspect the selected FPM SAPI rather than the CLI, whose INI settings can differ.
-func (s *System) phpRuntimeDefaults(ctx context.Context, version string) (map[string]string, bool) {
+func (s *System) phpRuntimeDefaults(ctx context.Context, version string) (map[string]string, bool, []string) {
 	if !s.demo && regexp.MustCompile(`^7\.[34]$|^8\.[1-5]$`).MatchString(version) {
 		binary := "/usr/sbin/php-fpm" + version
 		args := []string{"-i"}
@@ -165,26 +175,38 @@ func (s *System) phpRuntimeDefaults(ctx context.Context, version string) (map[st
 			binary = "/usr/bin/podman"
 			args = []string{"exec", "litecp-php73", "/usr/local/sbin/php-fpm", "-i"}
 		} else if s.os.ID == "almalinux" {
-			binary = "/opt/remi/php" + strings.ReplaceAll(version, ".", "") + "/root/usr/sbin/php-fpm"
+			binary = "/usr/sbin/php-fpm"
+			if s.phpUnitForVersion(version) != "php-fpm" {
+				binary = "/opt/remi/php" + strings.ReplaceAll(version, ".", "") + "/root/usr/sbin/php-fpm"
+			}
 		}
 		if output, err := runCommand(ctx, 4*time.Second, binary, args...); err == nil {
-			values := map[string]string{}
-			for _, line := range strings.Split(output, "\n") {
-				parts := strings.Split(line, " => ")
-				if len(parts) != 3 {
-					continue
-				}
-				key := strings.TrimSpace(parts[0])
-				if _, ok := phpSettingDefaults[key]; ok {
-					values[key] = strings.TrimSpace(parts[2])
-				}
-			}
+			values, disabledFunctions := parsePHPFPMRuntimeInfo(output)
 			if len(values) == len(phpSettingDefaults) {
-				return values, true
+				return values, true, disabledFunctions
 			}
+			return phpSettingDefaults, false, disabledFunctions
 		}
 	}
-	return phpSettingDefaults, false
+	return phpSettingDefaults, false, nil
+}
+
+func parsePHPFPMRuntimeInfo(output string) (map[string]string, []string) {
+	values := map[string]string{}
+	var disabledFunctions []string
+	for _, line := range strings.Split(output, "\n") {
+		parts := strings.SplitN(line, " => ", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		key, value := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[2])
+		if _, ok := phpSettingDefaults[key]; ok {
+			values[key] = value
+		} else if key == phpWorkerDisabledFunctions {
+			disabledFunctions = runtimePHPSubprocessRestrictions(value)
+		}
+	}
+	return values, disabledFunctions
 }
 
 func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
@@ -197,15 +219,21 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Website not found")
 		return
 	}
+	workerAllowed := a.signedInAPIOwner(r)
 	if r.Method == http.MethodGet {
+		settings := phpINISettings(site.PHPSettings)
 		custom := map[string]string{}
-		for k, v := range site.PHPSettings {
+		for k, v := range settings {
 			if _, ok := phpSettingDefaults[k]; !ok {
 				custom[k] = v
 			}
 		}
-		defaults, verified := a.system.phpRuntimeDefaults(r.Context(), site.PHPVersion)
-		writeJSON(w, 200, map[string]any{"defaultsVerified": verified, "settings": site.PHPSettings, "customSettings": custom, "supportedCustom": customPHPSettingTypes, "defaults": defaults, "version": site.PHPVersion})
+		defaults, verified, runtimeDisabled := a.system.phpRuntimeDefaults(r.Context(), site.PHPVersion)
+		result := map[string]any{"defaultsVerified": verified, "settings": settings, "customSettings": custom, "supportedCustom": customPHPSettingTypes, "defaults": defaults, "version": site.PHPVersion}
+		if workerAllowed {
+			result["worker"] = phpWorkerSettingsForSite(site.PHPSettings, runtimeDisabled)
+		}
+		writeJSON(w, http.StatusOK, result)
 		return
 	}
 	if resourceEnabled(*site) {
@@ -213,16 +241,25 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Settings map[string]string `json:"settings"`
-		Custom   string            `json:"custom"`
+		Settings map[string]string       `json:"settings"`
+		Custom   string                  `json:"custom"`
+		Worker   *phpWorkerSettingsInput `json:"worker"`
 	}
 	if decodeJSONWithLimit(r, &input, 16<<10) != nil {
 		writeError(w, 400, "Invalid settings")
 		return
 	}
+	if input.Worker != nil && !workerAllowed {
+		writeError(w, http.StatusForbidden, "Only the panel owner can change PHP-FPM worker settings.")
+		return
+	}
 	merged, err := mergeCustomPHPSettings(input.Settings, input.Custom)
 	if err != nil {
 		writeError(w, 400, err.Error())
+		return
+	}
+	if err := mergePHPWorkerSettings(merged, site.PHPSettings, input.Worker); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	input.Settings = merged

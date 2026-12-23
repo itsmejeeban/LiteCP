@@ -404,13 +404,17 @@ func (s *Store) PublicState() PublicState {
 	for i := range mailboxes {
 		mailboxes[i].PasswordHash = ""
 	}
+	sites := append([]Site{}, s.cfg.Sites...)
+	for i := range sites {
+		sites[i].PHPSettings = phpINISettings(sites[i].PHPSettings)
+	}
 	activities := append([]Activity{}, s.cfg.Activities...)
 	if len(activities) > 10 {
 		activities = activities[:10]
 	}
 	return PublicState{
 		Username: s.cfg.Admin.Username, Settings: s.cfg.Settings,
-		Sites: append([]Site{}, s.cfg.Sites...), Backups: append([]Backup{}, s.cfg.Backups...),
+		Sites: sites, Backups: append([]Backup{}, s.cfg.Backups...),
 		BackupDestinations: destinations, Databases: append([]ManagedDatabase{}, s.cfg.Databases...),
 		FirewallRules: append([]FirewallRule{}, s.cfg.FirewallRules...),
 		MailDomains:   append([]MailDomain{}, s.cfg.MailDomains...), Mailboxes: mailboxes,

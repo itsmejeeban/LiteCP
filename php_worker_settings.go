@@ -1,0 +1,170 @@
+package main
+
+import (
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+const phpWorkerEnvPrefix = "env."
+const phpWorkerDisabledFunctions = "disable_functions"
+
+var phpWorkerEnvironmentNames = []string{"APP_ENV", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "PATH", "TMPDIR", "TZ"}
+var phpSubprocessFunctions = []string{"exec", "passthru", "pcntl_exec", "popen", "proc_open", "shell_exec", "system"}
+
+// The accepted values are literals. In particular, PHP-FPM expands both
+// process environment references and its pool name when values contain '$'.
+var phpWorkerLiteral = regexp.MustCompile("^[A-Za-z0-9_./:+@-]{1,512}$")
+var phpWorkerLocale = regexp.MustCompile("^[A-Za-z0-9_.@-]{1,64}$")
+
+type phpWorkerSettingsInput struct {
+	Environment       map[string]string `json:"environment"`
+	DisabledFunctions []string          `json:"disabledFunctions"`
+}
+
+type phpWorkerSettingsView struct {
+	phpWorkerSettingsInput
+	ClearEnvironment         bool     `json:"clearEnvironment"`
+	EnvironmentNames         []string `json:"environmentNames"`
+	SubprocessFunctions      []string `json:"subprocessFunctions"`
+	RuntimeDisabledFunctions []string `json:"runtimeDisabledFunctions"`
+}
+
+func isPHPWorkerSetting(key string) bool {
+	return strings.HasPrefix(key, phpWorkerEnvPrefix) || key == phpWorkerDisabledFunctions
+}
+
+func phpINISettings(settings map[string]string) map[string]string {
+	for key := range settings {
+		if isPHPWorkerSetting(key) {
+			filtered := make(map[string]string, len(settings)-1)
+			for name, value := range settings {
+				if !isPHPWorkerSetting(name) {
+					filtered[name] = value
+				}
+			}
+			return filtered
+		}
+	}
+	return settings
+}
+
+func phpWorkerSettingsForSite(settings map[string]string, runtimeDisabled []string) phpWorkerSettingsView {
+	view := phpWorkerSettingsView{
+		phpWorkerSettingsInput:   phpWorkerSettingsInput{Environment: map[string]string{}, DisabledFunctions: []string{}},
+		ClearEnvironment:         true,
+		EnvironmentNames:         phpWorkerEnvironmentNames,
+		SubprocessFunctions:      phpSubprocessFunctions,
+		RuntimeDisabledFunctions: runtimeDisabled,
+	}
+	for _, name := range phpWorkerEnvironmentNames {
+		if value := settings[phpWorkerEnvPrefix+name]; value != "" {
+			view.Environment[name] = value
+		}
+	}
+	if disabled := settings[phpWorkerDisabledFunctions]; disabled != "" {
+		view.DisabledFunctions = strings.Split(disabled, ",")
+	}
+	return view
+}
+
+func mergePHPWorkerSettings(settings, existing map[string]string, input *phpWorkerSettingsInput) error {
+	for key := range settings {
+		if isPHPWorkerSetting(key) {
+			return fmt.Errorf("set worker options using the PHP-FPM worker fields")
+		}
+	}
+	if input == nil {
+		for key, value := range existing {
+			if isPHPWorkerSetting(key) {
+				settings[key] = value
+			}
+		}
+		return nil
+	}
+	if len(input.Environment) > len(phpWorkerEnvironmentNames) || len(input.DisabledFunctions) > len(phpSubprocessFunctions) {
+		return fmt.Errorf("too many PHP-FPM worker settings")
+	}
+	for name, value := range input.Environment {
+		if !slices.Contains(phpWorkerEnvironmentNames, name) {
+			return fmt.Errorf("unsupported PHP-FPM environment variable")
+		}
+		if value != "" {
+			settings[phpWorkerEnvPrefix+name] = value
+		}
+	}
+	if len(input.DisabledFunctions) != 0 {
+		if err := validatePHPSubprocessFunctions(input.DisabledFunctions); err != nil {
+			return err
+		}
+		functions := slices.Clone(input.DisabledFunctions)
+		slices.Sort(functions)
+		settings[phpWorkerDisabledFunctions] = strings.Join(functions, ",")
+	}
+	return nil
+}
+
+func validatePHPWorkerSetting(key, value string) error {
+	if key == phpWorkerDisabledFunctions {
+		return validatePHPSubprocessFunctions(strings.Split(value, ","))
+	}
+	name := strings.TrimPrefix(key, phpWorkerEnvPrefix)
+	if !slices.Contains(phpWorkerEnvironmentNames, name) {
+		return fmt.Errorf("unsupported PHP-FPM environment variable")
+	}
+	if !phpWorkerLiteral.MatchString(value) {
+		return fmt.Errorf("invalid literal value for PHP-FPM environment variable %s", name)
+	}
+	switch name {
+	case "PATH", "HOME", "TMPDIR":
+		directories := []string{value}
+		if name == "PATH" {
+			directories = strings.Split(value, ":")
+		}
+		for _, directory := range directories {
+			if !path.IsAbs(directory) || directory == "/" || path.Clean(directory) != directory || strings.ContainsAny(directory, ":@") {
+				return fmt.Errorf("%s must use absolute directory paths without dot components", name)
+			}
+		}
+	case "TZ":
+		if _, err := time.LoadLocation(value); err != nil {
+			return fmt.Errorf("TZ must be a valid time zone")
+		}
+	default:
+		if !phpWorkerLocale.MatchString(value) {
+			return fmt.Errorf("invalid value for PHP-FPM environment variable %s", name)
+		}
+	}
+	return nil
+}
+
+func validatePHPSubprocessFunctions(functions []string) error {
+	if len(functions) > len(phpSubprocessFunctions) {
+		return fmt.Errorf("too many PHP subprocess functions")
+	}
+	seen := make(map[string]bool, len(functions))
+	for _, name := range functions {
+		if !slices.Contains(phpSubprocessFunctions, name) || seen[name] {
+			return fmt.Errorf("select each supported subprocess function at most once")
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+func runtimePHPSubprocessRestrictions(value string) []string {
+	disabled := []string{}
+	inherited := strings.Split(strings.ToLower(value), ",")
+	for _, function := range phpSubprocessFunctions {
+		for _, entry := range inherited {
+			if strings.TrimSpace(entry) == function {
+				disabled = append(disabled, function)
+				break
+			}
+		}
+	}
+	return disabled
+}

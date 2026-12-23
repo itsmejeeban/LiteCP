@@ -14,16 +14,80 @@ test('PHP settings locks all editor fields until save completes',async()=>{
  const fields={memory_limit:{value:'256M',dataset:{}},post_max_size:{value:'128M',dataset:{inherited:'128M'}}};
  const editor={elements:{namedItem:key=>fields[key],custom:{value:''}},querySelectorAll:()=>controls,querySelector:()=>saveButton};
  const select={disabled:false,options:[{}]},picker={querySelector:()=>saveButton},status={textContent:''};
- const context=vm.createContext({editor,select,picker,status,labels:{memory_limit:'Memory',post_max_size:'POST size'},open:async()=>{},encodeURIComponent,cp:{state:()=>({sites:[{id:'qa'}]}),api:async(url,options)=>{submitted=options.body;await new Promise(done=>finish=done);}}});
+ const context=vm.createContext({editor,worker:{hidden:true},select,picker,status,labels:{memory_limit:'Memory',post_max_size:'POST size'},open:async()=>{},encodeURIComponent,cp:{state:()=>({sites:[{id:'qa'}]}),api:async(url,options)=>{submitted=options.body;await new Promise(done=>finish=done);}}});
  vm.runInContext(`let busy=false,active='qa';${source.slice(source.indexOf(' editor.onsubmit='),source.indexOf(" document.querySelector('#sitesTable')"))}`,context);
  const pending=editor.onsubmit({preventDefault(){}});
- assert.ok(controls.every(c=>c.disabled));assert.equal(select.disabled,true);assert.equal(submitted.settings.memory_limit,'256M');assert.equal(submitted.settings.post_max_size,undefined);
+ assert.ok(controls.every(c=>c.disabled));assert.equal(select.disabled,true);assert.equal(submitted.settings.memory_limit,'256M');assert.equal(submitted.settings.post_max_size,undefined);assert.equal('worker' in submitted,false);
  finish();await pending;assert.ok(controls.every(c=>!c.disabled));assert.equal(select.disabled,false);assert.equal(status.textContent,'PHP settings saved.');
 });
 test('PHP settings unlocks fields after failed save and reports error',async()=>{
  const source=fs.readFileSync('web/php-settings.js','utf8');const controls=[{disabled:false}];const button={disabled:false};
  const editor={elements:{custom:{value:''}},querySelectorAll:()=>controls,querySelector:()=>button};const select={options:[{}]},status={};
- const context=vm.createContext({editor,select,picker:{querySelector:()=>button},status,labels:{},encodeURIComponent,cp:{state:()=>({sites:[{id:'qa'}]}),api:async()=>{throw Error('runtime failed');}}});
+ const context=vm.createContext({editor,worker:{hidden:true},select,picker:{querySelector:()=>button},status,labels:{},encodeURIComponent,cp:{state:()=>({sites:[{id:'qa'}]}),api:async()=>{throw Error('runtime failed');}}});
  vm.runInContext(`let busy=false,active='qa';${source.slice(source.indexOf(' editor.onsubmit='),source.indexOf(" document.querySelector('#sitesTable')"))}`,context);
  await editor.onsubmit({preventDefault(){}});assert.equal(controls[0].disabled,false);assert.equal(status.textContent,'runtime failed');
+});
+
+test('authorized PHP-FPM controls show effective runtime restrictions and configured values',()=>{
+ const source=fs.readFileSync('web/php-settings.js','utf8');
+ const elements=Object.fromEntries(['isolation','environment','runtime','functions'].map(name=>['[data-worker-'+name+']',{}]));
+ const worker={hidden:true,querySelector:key=>elements[key]};
+ const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+ const start=source.indexOf(' function renderWorkerSettings(');
+ const end=source.indexOf(' function readWorkerSettings(');
+ const render=vm.runInNewContext(source.slice(start,end)+';renderWorkerSettings',{worker,esc});
+ const response={
+  clearEnvironment:true,
+  environment:{PATH:'/usr/bin:/opt/tool"&<>'},
+  environmentNames:['PATH','LANG'],
+  subprocessFunctions:['exec','proc_open','shell_exec'],
+  disabledFunctions:['proc_open'],
+  runtimeDisabledFunctions:['exec','unrelated']
+ };
+ render(response);
+ assert.equal(worker.hidden,false);
+ assert.match(elements['[data-worker-isolation]'].textContent,/clears the inherited service environment/);
+ assert.match(elements['[data-worker-environment]'].innerHTML,/data-worker-variable="PATH" value="\/usr\/bin:\/opt\/tool&quot;&amp;&lt;&gt;"/);
+ assert.match(elements['[data-worker-environment]'].innerHTML,/data-worker-variable="LANG" value=""/);
+ assert.match(elements['[data-worker-functions]'].innerHTML,/value="proc_open" data-worker-function checked/);
+ assert.doesNotMatch(elements['[data-worker-functions]'].innerHTML,/value="exec" data-worker-function checked/);
+ assert.equal(elements['[data-worker-runtime]'].textContent,'The runtime disables exec.');
+ render({...response,runtimeDisabledFunctions:null});
+ assert.match(elements['[data-worker-runtime]'].textContent,/could not verify/);
+ render({...response,runtimeDisabledFunctions:[]});
+ assert.match(elements['[data-worker-runtime]'].textContent,/reports no disabled functions/);
+ render(undefined);
+ assert.equal(worker.hidden,true);
+ assert.equal(elements['[data-worker-environment]'].innerHTML,'');
+ assert.equal(elements['[data-worker-functions]'].innerHTML,'');
+});
+
+test('saving PHP-FPM settings submits the displayed environment and checked functions only',async()=>{
+ const source=fs.readFileSync('web/php-settings.js','utf8');
+ const code=source.slice(source.indexOf(' function readWorkerSettings('),source.indexOf(' async function open('));
+ const submit=source.slice(source.indexOf(' editor.onsubmit='),source.indexOf(" document.querySelector('#sitesTable')"));
+ const fields=[{dataset:{workerVariable:'PATH'},value:'/usr/local/bin:/usr/bin'}, {dataset:{workerVariable:'LANG'},value:''}];
+ const checked=[{value:'proc_open'}];
+ const worker={hidden:false,querySelectorAll:selector=>selector==='[data-worker-variable]'?fields:checked};
+ const status={};
+ let body;
+ const context={
+  worker,status,labels:{},
+  editor:{elements:{custom:{value:'output_buffering = 4096'}},querySelectorAll:()=>[]},
+  picker:{querySelector:()=>({})},
+  select:{options:[{}]},
+  cp:{state:()=>({sites:[{id:'qa'}]}),api:async(url,options)=>{
+   assert.equal(url,'/api/sites/php-settings?siteId=qa');
+   assert.equal(options.method,'PUT');
+   body=JSON.parse(JSON.stringify(options.body));
+  }},
+  open:async()=>{}
+ };
+ vm.runInNewContext("let busy=false,active='qa';"+code+submit,context);
+ await context.editor.onsubmit({preventDefault(){}});
+ assert.deepEqual(body,{settings:{},custom:'output_buffering = 4096',worker:{environment:{PATH:'/usr/local/bin:/usr/bin'},disabledFunctions:['proc_open']}});
+ fields[0].value='';
+ checked.length=0;
+ await context.editor.onsubmit({preventDefault(){}});
+ assert.deepEqual(body.worker,{environment:{},disabledFunctions:[]});
 });

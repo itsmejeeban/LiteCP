@@ -687,7 +687,11 @@ func (a *App) externalAPI(w http.ResponseWriter, r *http.Request) {
 		a.issueAdminSSOTicket(w, r, id, input.Action)
 		return
 	case "sites.list":
-		writeJSON(w, 200, map[string]any{"items": a.store.Sites()})
+		sites := a.store.Sites()
+		for i := range sites {
+			sites[i].PHPSettings = phpINISettings(sites[i].PHPSettings)
+		}
+		writeJSON(w, 200, map[string]any{"items": sites})
 		return
 	case "databases.list":
 		a.store.mu.RLock()
