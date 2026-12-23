@@ -3,7 +3,7 @@
  const cp=window.LiteCP,esc=cp.escapeHTML,page=document.createElement('section');
  page.className='page';page.dataset.pageView='php-settings';
  if(location.hash==='#php-settings')page.classList.add('active');
- page.innerHTML='<div class="page-heading"><h1>PHP.ini Settings</h1></div><article class="panel"><form class="settings-body website-tool-picker" data-picker><label class="field"><span>Website</span><select required aria-label="Website for PHP settings"></select></label><button class="button button-primary">Open settings</button></form><form class="settings-body" data-editor hidden><p data-context></p><p>Settings affect this website only. Saving reloads the PHP runtime and may affect websites using the same runtime. A legacy runtime may restart. Fields show the current value. Clear a text field or select the default option to inherit the runtime setting.</p><div class="form-grid" data-fields></div><details><summary>Advanced custom PHP.ini settings</summary><label class="field"><span>Custom directives (one per line)</span><textarea name="custom" rows="7" maxlength="8192" spellcheck="false" placeholder="max_file_uploads = 50&#10;session.cookie_httponly = On"></textarea></label><p>Use directive = value. Protected security, file-path and extension-loader settings cannot be changed here.</p><details><summary>Supported custom directives</summary><p data-supported-custom></p></details></details><details data-worker-settings><summary>PHP-FPM worker environment and subprocesses</summary><p data-worker-access-message hidden></p><div data-worker-controls hidden><p data-worker-isolation></p><fieldset><legend>Worker environment variables</legend><p>Set values for this website. Leave a field blank to remove its website override.</p><div class="settings-grid" data-worker-environment></div></fieldset><fieldset><legend>Disable PHP subprocess functions</legend><p>Select functions to disable for this website. Server-wide restrictions still apply.</p><p data-worker-runtime></p><div class="settings-grid" data-worker-functions></div></fieldset></div></details><button class="button button-primary">Save PHP settings</button></form><p class="settings-body" data-status role="status"></p></article>';
+ page.innerHTML='<div class="page-heading"><h1>PHP.ini Settings</h1></div><article class="panel"><form class="settings-body website-tool-picker" data-picker><label class="field"><span>Website</span><select required aria-label="Website for PHP settings"></select></label><button class="button button-primary">Open settings</button></form><form class="settings-body" data-editor hidden><p data-context></p><p>Settings affect this website only. Saving reloads the PHP runtime and may affect websites using the same runtime. A legacy runtime may restart. Fields show the current value. Clear a text field or select the default option to inherit the runtime setting.</p><div class="form-grid" data-fields></div><details><summary>Advanced custom PHP.ini settings</summary><label class="field"><span>Custom directives (one per line)</span><textarea name="custom" rows="7" maxlength="8192" spellcheck="false" placeholder="max_file_uploads = 50&#10;session.cookie_httponly = On"></textarea></label><p>Use directive = value. Protected security, file-path and extension-loader settings cannot be changed here.</p><details><summary>Supported custom directives</summary><p data-supported-custom></p></details></details><details data-worker-settings><summary>PHP-FPM worker environment and subprocesses</summary><p data-worker-access-message hidden></p><div data-worker-controls hidden><p data-worker-isolation></p><fieldset><legend>Worker environment variables</legend><p>Set values for this website. Leave a field blank to remove its website override.</p><div class="settings-grid" data-worker-environment></div></fieldset><fieldset><legend>Disable PHP subprocess functions</legend><p>Select functions to disable for this website. Administrator and server-wide restrictions still apply.</p><p data-worker-runtime></p><div class="settings-grid" data-worker-functions></div></fieldset></div></details><button class="button button-primary">Save PHP settings</button></form><p class="settings-body" data-status role="status"></p></article>';
  document.querySelector('.main-content').append(page);
  const link=document.createElement('a');link.className='nav-item';link.dataset.page='php-settings';link.href='#php-settings';link.innerHTML='<img src="logo-php.svg" width="22" height="20" alt=""><span>PHP.ini Settings</span>';link.onclick=e=>{e.preventDefault();cp.navigate('php-settings')};document.querySelector('.nav').append(link);
  const picker=page.querySelector('[data-picker]'),select=picker.querySelector('select'),editor=page.querySelector('[data-editor]'),status=page.querySelector('[data-status]'),worker=editor.querySelector('[data-worker-settings]'),workerControls=worker.querySelector('[data-worker-controls]');let active='',generation=0,busy=false;
@@ -31,8 +31,8 @@
   const functionFields = worker.querySelector('[data-worker-functions]');
   if (!canEdit) {
    accessMessage.textContent = access === 'restricted'
-    ? 'Only the panel owner can manage these settings.'
-    : 'Worker settings are unavailable. Sign in as the panel owner and check for LiteCP updates.';
+    ? 'These settings are available to the panel owner and to hosting users for their assigned website.'
+    : 'Worker settings are unavailable. Check for LiteCP updates.';
    environmentFields.innerHTML = '';
    functionFields.innerHTML = '';
    worker.querySelector('[data-worker-isolation]').textContent = '';
@@ -42,9 +42,14 @@
   worker.querySelector('[data-worker-isolation]').textContent = data.clearEnvironment
    ? 'PHP-FPM clears the inherited service environment before adding these variables.'
    : 'PHP-FPM inherits the service environment.';
-  environmentFields.innerHTML = (data.environmentNames || []).map(name =>
-   `<label class="field"><span><code>${esc(name)}</code></span><input data-worker-variable="${esc(name)}" value="${esc(data.environment?.[name] ?? '')}" maxlength="512" autocomplete="off" spellcheck="false"></label>`
-  ).join('');
+  environmentFields.innerHTML = (data.environmentNames || []).map(name => {
+   const ownerValue = data.ownerEnvironment?.[name];
+   const label = `<span><code>${esc(name)}</code></span>`;
+   if (ownerValue !== undefined) {
+    return `<div class="field">${label}<code>${esc(ownerValue)}</code><small>Set by the panel administrator</small></div>`;
+   }
+   return `<label class="field">${label}<input data-worker-variable="${esc(name)}" value="${esc(data.environment?.[name] ?? '')}" maxlength="512" autocomplete="off" spellcheck="false"></label>`;
+  }).join('');
   const functions = data.subprocessFunctions || [];
   const disabled = new Set(data.disabledFunctions || []);
   const runtimeDisabled = Array.isArray(data.runtimeDisabledFunctions)
@@ -55,6 +60,9 @@
    : runtimeDisabled.length
     ? 'The runtime disables ' + runtimeDisabled.join(', ') + '.'
     : 'The runtime reports no disabled functions from this list.';
+  if (data.ownerDisabledFunctions?.length) {
+   worker.querySelector('[data-worker-runtime]').textContent += ' The panel administrator disables ' + data.ownerDisabledFunctions.join(', ') + ' for this website.';
+  }
   functionFields.innerHTML = functions.map(name =>
    `<p><label><input type="checkbox" value="${esc(name)}" data-worker-function${disabled.has(name) ? ' checked' : ''}> <code>${esc(name)}</code></label></p>`
   ).join('');

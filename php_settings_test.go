@@ -59,7 +59,7 @@ func TestPHPWorkerControlsValidateAndRenderPool(t *testing.T) {
 		Environment:       map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin", "APP_ENV": "staging", "LANG": "en_US.UTF-8", "TZ": "Asia/Kolkata"},
 		DisabledFunctions: []string{"proc_open", "exec"},
 	}
-	if err := mergePHPWorkerSettings(settings, nil, options); err != nil {
+	if err := mergePHPWorkerSettings(settings, nil, options, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := validatePHPSettings(settings); err != nil {
@@ -88,7 +88,7 @@ func TestPHPWorkerControlsValidateAndRenderPool(t *testing.T) {
 			}
 		}
 	}
-	if err := mergePHPWorkerSettings(map[string]string{}, nil, &phpWorkerSettingsInput{DisabledFunctions: []string{"exec,system"}}); err == nil {
+	if err := mergePHPWorkerSettings(map[string]string{}, nil, &phpWorkerSettingsInput{DisabledFunctions: []string{"exec,system"}}, ""); err == nil {
 		t.Fatal("worker function array accepted a combined entry")
 	}
 	values, disabled := parsePHPFPMRuntimeInfo("memory_limit => 128M => 256M\ndisable_functions => EXEC, popen, ini_set => EXEC, popen, ini_set\n")

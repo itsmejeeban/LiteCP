@@ -176,6 +176,31 @@ func TestHostingAccountLoginScopeAndRevocation(t *testing.T) {
 	assertCode(makeRequest("GET", "/api/sites/dns?site=own&export=1", "", customer), http.StatusOK)
 	assertCode(makeRequest("GET", "/api/sites/php-settings?siteId=own", "", customer), http.StatusOK)
 	assertCode(makeRequest("PUT", "/api/sites/php-settings?siteId=own", `{"settings":{"memory_limit":"160M"}}`, customer), http.StatusOK)
+	const phpSettingsPath = "/api/sites/php-settings?siteId=own"
+	const tenantWorkers = `{"worker":{"environment":{"PATH":"/usr/local/bin:/usr/bin"},"disabledFunctions":["popen"]}}`
+	const ownerWorkers = `{"worker":{"environment":{"APP_ENV":"owner-production"},"disabledFunctions":["proc_open"]}}`
+	assertCode(makeRequest("PUT", phpSettingsPath, ownerWorkers, admin), http.StatusOK)
+	assertCode(makeRequest("PUT", phpSettingsPath, tenantWorkers, customer), http.StatusOK)
+	assertCode(makeRequest("PUT", "/api/sites/php-settings?siteId=foreign", tenantWorkers, customer), http.StatusNotFound)
+	assertCode(makeRequest("PUT", phpSettingsPath, `{"worker":{"environment":{"PATH":"/home/litecp/foreign.example/bin"}}}`, customer), http.StatusBadRequest)
+	assertCode(makeRequest("PUT", phpSettingsPath, `{"worker":{"environment":{"APP_ENV":"tenant-override"}}}`, customer), http.StatusBadRequest)
+	hostingPHP := makeRequest("GET", phpSettingsPath, "", customer)
+	assertCode(hostingPHP, http.StatusOK)
+	for _, value := range []string{`"workerAccess":"hosting"`, `"PATH":"/usr/local/bin:/usr/bin"`, `"ownerEnvironment":{"APP_ENV":"owner-production"}`, `"ownerDisabledFunctions":["proc_open"]`} {
+		if !strings.Contains(hostingPHP.Body.String(), value) {
+			t.Fatalf("missing hosting worker setting %s: %s", value, hostingPHP.Body)
+		}
+	}
+	config := phpPoolSettings(app.store.SiteByID("own").PHPSettings)
+	if !strings.Contains(config, "php_admin_value[disable_functions] = popen,proc_open") ||
+		!strings.Contains(config, "env[APP_ENV] = \"owner-production\"") || strings.Contains(config, "hosting.") {
+		t.Fatalf("unexpected combined hosting worker config: %s", config)
+	}
+	assertCode(makeRequest("PUT", phpSettingsPath, `{"worker":{}}`, customer), http.StatusOK)
+	config = phpPoolSettings(app.store.SiteByID("own").PHPSettings)
+	if strings.Contains(config, "popen") || strings.Contains(config, "env[PATH]") || !strings.Contains(config, "disable_functions] = proc_open") {
+		t.Fatalf("resetting hosting settings changed owner policy: %s", config)
+	}
 	root := app.system.ftpRoot()
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)

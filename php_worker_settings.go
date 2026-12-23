@@ -11,6 +11,7 @@ import (
 
 const phpWorkerEnvPrefix = "env."
 const phpWorkerDisabledFunctions = "disable_functions"
+const phpHostingWorkerPrefix = "hosting."
 
 var phpWorkerEnvironmentNames = []string{"APP_ENV", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "PATH", "TMPDIR", "TZ"}
 var phpSubprocessFunctions = []string{"exec", "passthru", "pcntl_exec", "popen", "proc_open", "shell_exec", "system"}
@@ -27,13 +28,16 @@ type phpWorkerSettingsInput struct {
 
 type phpWorkerSettingsView struct {
 	phpWorkerSettingsInput
-	ClearEnvironment         bool     `json:"clearEnvironment"`
-	EnvironmentNames         []string `json:"environmentNames"`
-	SubprocessFunctions      []string `json:"subprocessFunctions"`
-	RuntimeDisabledFunctions []string `json:"runtimeDisabledFunctions"`
+	ClearEnvironment         bool              `json:"clearEnvironment"`
+	EnvironmentNames         []string          `json:"environmentNames"`
+	SubprocessFunctions      []string          `json:"subprocessFunctions"`
+	OwnerEnvironment         map[string]string `json:"ownerEnvironment,omitempty"`
+	OwnerDisabledFunctions   []string          `json:"ownerDisabledFunctions,omitempty"`
+	RuntimeDisabledFunctions []string          `json:"runtimeDisabledFunctions"`
 }
 
 func isPHPWorkerSetting(key string) bool {
+	key = strings.TrimPrefix(key, phpHostingWorkerPrefix)
 	return strings.HasPrefix(key, phpWorkerEnvPrefix) || key == phpWorkerDisabledFunctions
 }
 
@@ -52,7 +56,7 @@ func phpINISettings(settings map[string]string) map[string]string {
 	return settings
 }
 
-func phpWorkerSettingsForSite(settings map[string]string, runtimeDisabled []string) phpWorkerSettingsView {
+func phpWorkerSettingsForSite(settings map[string]string, runtimeDisabled []string, hosting bool) phpWorkerSettingsView {
 	view := phpWorkerSettingsView{
 		phpWorkerSettingsInput:   phpWorkerSettingsInput{Environment: map[string]string{}, DisabledFunctions: []string{}},
 		ClearEnvironment:         true,
@@ -60,29 +64,52 @@ func phpWorkerSettingsForSite(settings map[string]string, runtimeDisabled []stri
 		SubprocessFunctions:      phpSubprocessFunctions,
 		RuntimeDisabledFunctions: runtimeDisabled,
 	}
+	prefix := ""
+	if hosting {
+		prefix = phpHostingWorkerPrefix
+		view.OwnerEnvironment = map[string]string{}
+		if disabled := settings[phpWorkerDisabledFunctions]; disabled != "" {
+			view.OwnerDisabledFunctions = strings.Split(disabled, ",")
+		}
+	}
 	for _, name := range phpWorkerEnvironmentNames {
-		if value := settings[phpWorkerEnvPrefix+name]; value != "" {
+		key := phpWorkerEnvPrefix + name
+		if hosting && settings[key] != "" {
+			view.OwnerEnvironment[name] = settings[key]
+			continue
+		}
+		if value := settings[prefix+key]; value != "" {
 			view.Environment[name] = value
 		}
 	}
-	if disabled := settings[phpWorkerDisabledFunctions]; disabled != "" {
+	if disabled := settings[prefix+phpWorkerDisabledFunctions]; disabled != "" {
 		view.DisabledFunctions = strings.Split(disabled, ",")
 	}
 	return view
 }
 
-func mergePHPWorkerSettings(settings, existing map[string]string, input *phpWorkerSettingsInput) error {
+func mergePHPWorkerSettings(settings, existing map[string]string, input *phpWorkerSettingsInput, hostingHome string) error {
 	for key := range settings {
 		if isPHPWorkerSetting(key) {
 			return fmt.Errorf("set worker options using the PHP-FPM worker fields")
 		}
 	}
-	if input == nil {
-		for key, value := range existing {
-			if isPHPWorkerSetting(key) {
-				settings[key] = value
-			}
+	prefix := ""
+	if hostingHome != "" {
+		prefix = phpHostingWorkerPrefix
+	}
+	for key, value := range existing {
+		tenant := strings.HasPrefix(key, phpHostingWorkerPrefix)
+		if !isPHPWorkerSetting(key) {
+			continue
 		}
+		ownerKey, _ := strings.CutPrefix(key, phpHostingWorkerPrefix)
+		ownerVariable := tenant && strings.HasPrefix(ownerKey, phpWorkerEnvPrefix) && existing[ownerKey] != ""
+		if input == nil || tenant != (hostingHome != "") || ownerVariable {
+			settings[key] = value
+		}
+	}
+	if input == nil {
 		return nil
 	}
 	if len(input.Environment) > len(phpWorkerEnvironmentNames) || len(input.DisabledFunctions) > len(phpSubprocessFunctions) {
@@ -92,8 +119,17 @@ func mergePHPWorkerSettings(settings, existing map[string]string, input *phpWork
 		if !slices.Contains(phpWorkerEnvironmentNames, name) {
 			return fmt.Errorf("unsupported PHP-FPM environment variable")
 		}
+		key := phpWorkerEnvPrefix + name
+		if hostingHome != "" {
+			if existing[key] != "" {
+				return fmt.Errorf("%s is set by the panel administrator", name)
+			}
+			if err := validateHostingWorkerPath(hostingHome, name, value); err != nil {
+				return err
+			}
+		}
 		if value != "" {
-			settings[phpWorkerEnvPrefix+name] = value
+			settings[prefix+key] = value
 		}
 	}
 	if len(input.DisabledFunctions) != 0 {
@@ -102,12 +138,48 @@ func mergePHPWorkerSettings(settings, existing map[string]string, input *phpWork
 		}
 		functions := slices.Clone(input.DisabledFunctions)
 		slices.Sort(functions)
-		settings[phpWorkerDisabledFunctions] = strings.Join(functions, ",")
+		settings[prefix+phpWorkerDisabledFunctions] = strings.Join(functions, ",")
 	}
 	return nil
 }
 
+func validateHostingWorkerPath(home, name, value string) error {
+	if value == "" || (name != "HOME" && name != "TMPDIR" && name != "PATH") {
+		return nil
+	}
+	for _, directory := range strings.Split(value, ":") {
+		switch {
+		case directory == home || strings.HasPrefix(directory, home+"/"):
+		case name == "PATH" && slices.Contains([]string{"/bin", "/usr/bin", "/usr/local/bin"}, directory):
+		default:
+			return fmt.Errorf("%s must use directories inside your website home or standard executable directories for PATH", name)
+		}
+	}
+	return nil
+}
+
+func effectivePHPWorkerSettings(settings map[string]string) map[string]string {
+	result := make(map[string]string, len(settings))
+	for key, value := range settings {
+		if !strings.HasPrefix(key, phpHostingWorkerPrefix) {
+			result[key] = value
+		}
+	}
+	for _, name := range phpWorkerEnvironmentNames {
+		key := phpWorkerEnvPrefix + name
+		if value := settings[phpHostingWorkerPrefix+key]; result[key] == "" && value != "" {
+			result[key] = value
+		}
+	}
+	disabled := runtimePHPSubprocessRestrictions(settings[phpWorkerDisabledFunctions] + "," + settings[phpHostingWorkerPrefix+phpWorkerDisabledFunctions])
+	if len(disabled) != 0 {
+		result[phpWorkerDisabledFunctions] = strings.Join(disabled, ",")
+	}
+	return result
+}
+
 func validatePHPWorkerSetting(key, value string) error {
+	key = strings.TrimPrefix(key, phpHostingWorkerPrefix)
 	if key == phpWorkerDisabledFunctions {
 		return validatePHPSubprocessFunctions(strings.Split(value, ","))
 	}

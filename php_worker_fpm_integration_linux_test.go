@@ -63,9 +63,11 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 	system := &System{os: OSInfo{ID: "ubuntu"}}
 	first := Site{ID: "first", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid,
 		PHPSettings: map[string]string{
-			"env.APP_ENV":       "litecp-staging",
-			"env.PATH":          "/usr/local/bin:/usr/bin:/bin",
-			"disable_functions": "exec",
+			"env.APP_ENV":               "litecp-staging",
+			"hosting.env.PATH":          "/usr/local/bin:/usr/bin:/bin",
+			"hosting.env.APP_ENV":       "hosting-override",
+			"hosting.disable_functions": "proc_open",
+			"disable_functions":         "exec",
 		}}
 	second := Site{ID: "other", Root: dir, PHPVersion: "8.3", RuntimeUID: uid, RuntimeGID: gid}
 	firstSocket := filepath.Join(dir, "first.sock")
@@ -87,6 +89,7 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 		'workerPath' => getenv('PATH', true) ?: '',
 		'inherited' => getenv('LITECP_FPM_TEST_PARENT_MARKER', true) !== false,
 		'execAvailable' => function_exists('exec'),
+		'procOpenAvailable' => function_exists('proc_open'),
 		'systemAvailable' => function_exists('system'),
 	]);`
 	if err := os.WriteFile(probe, []byte(script), 0644); err != nil {
@@ -140,11 +143,12 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 	}
 
 	type observation struct {
-		WorkerEnv       string
-		WorkerPath      string
-		Inherited       bool
-		ExecAvailable   bool
-		SystemAvailable bool
+		WorkerEnv         string
+		WorkerPath        string
+		Inherited         bool
+		ExecAvailable     bool
+		ProcOpenAvailable bool
+		SystemAvailable   bool
 	}
 	readWorker := func(socket string) observation {
 		t.Helper()
@@ -173,7 +177,7 @@ func TestInstalledPHPFPMWorkerSettings(t *testing.T) {
 	if got := readWorker(firstSocket); got != wantFirst {
 		t.Fatalf("first website worker: got %+v, want %+v", got, wantFirst)
 	}
-	wantSecond := observation{ExecAvailable: true}
+	wantSecond := observation{ExecAvailable: true, ProcOpenAvailable: true}
 	if got := readWorker(secondSocket); got != wantSecond {
 		t.Fatalf("second website worker: got %+v, want %+v", got, wantSecond)
 	}

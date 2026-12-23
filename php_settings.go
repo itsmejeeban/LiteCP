@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -150,6 +151,7 @@ func phpPoolSettings(settings map[string]string) string {
 	if validatePHPSettings(settings) != nil {
 		return ""
 	}
+	settings = effectivePHPWorkerSettings(settings)
 	keys := make([]string, 0, len(settings))
 	for k := range settings {
 		keys = append(keys, k)
@@ -228,7 +230,15 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Website not found")
 		return
 	}
-	workerAllowed := a.canManagePHPWorkerSettings(r)
+	access, hostingHome := "restricted", ""
+	if account := hostingAccountFromRequest(r); account != nil && !validExternalAPIGrant(r) {
+		hostingHome = filepath.ToSlash(siteHome(*site))
+		if hostingHome != "" {
+			access = "hosting"
+		}
+	} else if a.canManagePHPWorkerSettings(r) {
+		access = "owner"
+	}
 	if r.Method == http.MethodGet {
 		settings := phpINISettings(site.PHPSettings)
 		custom := map[string]string{}
@@ -238,10 +248,9 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		defaults, verified, runtimeDisabled := a.system.phpRuntimeDefaults(r.Context(), site.PHPVersion)
-		result := map[string]any{"defaultsVerified": verified, "settings": settings, "customSettings": custom, "supportedCustom": customPHPSettingTypes, "defaults": defaults, "version": site.PHPVersion, "workerAccess": "restricted"}
-		if workerAllowed {
-			result["workerAccess"] = "owner"
-			result["worker"] = phpWorkerSettingsForSite(site.PHPSettings, runtimeDisabled)
+		result := map[string]any{"defaultsVerified": verified, "settings": settings, "customSettings": custom, "supportedCustom": customPHPSettingTypes, "defaults": defaults, "version": site.PHPVersion, "workerAccess": access}
+		if access != "restricted" {
+			result["worker"] = phpWorkerSettingsForSite(site.PHPSettings, runtimeDisabled, access == "hosting")
 		}
 		writeJSON(w, http.StatusOK, result)
 		return
@@ -259,8 +268,8 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Invalid settings")
 		return
 	}
-	if input.Worker != nil && !workerAllowed {
-		writeError(w, http.StatusForbidden, "Only the panel owner can change PHP-FPM worker settings.")
+	if input.Worker != nil && access == "restricted" {
+		writeError(w, http.StatusForbidden, "PHP-FPM worker settings require a panel owner or an eligible hosting account.")
 		return
 	}
 	merged, err := mergeCustomPHPSettings(input.Settings, input.Custom)
@@ -268,7 +277,7 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	if err := mergePHPWorkerSettings(merged, site.PHPSettings, input.Worker); err != nil {
+	if err := mergePHPWorkerSettings(merged, site.PHPSettings, input.Worker, hostingHome); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
