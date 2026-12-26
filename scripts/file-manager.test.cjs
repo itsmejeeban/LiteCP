@@ -205,6 +205,75 @@ test('full download action accepts multiple files and keeps single-item actions 
   await assert.rejects(action('download'),/at most 250/);
 });
 
+const manualFolder = {type:'directory',path:'backups/manual',manualBackupFolder:true};
+
+async function deleteSelection({items=[manualFolder],site='site-one',role,listing={},currentPath='backups',result={moved:2,skipped:1}}={}) {
+  const source=fs.readFileSync(path.join(__dirname,'../web/file-manager.js'),'utf8');
+  const start=source.indexOf('  async function action(name)');
+  const code=source.slice(start,source.indexOf('  async function showTrash()',start));
+  const ui={dialogs:[],requests:[],toasts:[],refreshes:0};
+  const sandbox={
+    listing:{siteId:'site-one',publicPath:'public_html',path:'backups',...listing},
+    allowsFileAction,selected:new Set(),folders:new Map(),folderErrors:new Map(),
+    closeMenu(){},picked:()=>items,siteID:()=>site,
+    cp:{
+      state:()=>({accessRole:role}),path:()=>currentPath,fileManagerURL:fileManagerURLFor(role),
+      api:async (url,request)=>{ui.requests.push([url,JSON.parse(JSON.stringify(request))]);return result;},
+      showToast:(...args)=>ui.toasts.push(args)
+    },
+    openDialog:options=>ui.dialogs.push(options),pathList:(_,entries)=>entries.map(entry=>entry.path).join(' '),
+    refresh:async()=>{ui.refreshes++;},
+  };
+  const action=vm.runInNewContext(code+';action',sandbox);
+  await action('delete');
+  return ui;
+}
+
+test('Delete on the managed manual backup folder requires explicit consent and reports skipped items', async () => {
+  const ui=await deleteSelection();
+  assert.equal(ui.requests.length,0);
+  const [dialog]=ui.dialogs;
+  assert.equal(dialog.danger,true);
+  assert.equal(dialog.submit,'Move to Trash');
+  assert.match(dialog.fields,/backups\/manual/);
+  assert.match(dialog.description,/completed local-only.*folder.*remote copies.*unfinished.*restore.*permanently.*free disk space/i);
+  await dialog.perform();
+  assert.deepEqual(ui.requests,[['/api/files',{method:'DELETE',body:{siteId:'site-one',path:'backups/manual',trashLocalBackups:true}}]]);
+  assert.match(ui.toasts[0][1],/Moved 2 backups to Trash.*Skipped 1 item\./);
+  assert.equal(ui.refreshes,1);
+  const empty=await deleteSelection({result:{moved:0,skipped:0}});
+  await empty.dialogs[0].perform();
+  assert.match(empty.toasts[0][1],/No completed local-only backups moved/);
+  assert.equal(empty.refreshes,1);
+});
+
+test('manual backup Trash action blocks mixed, stale, unauthorized or misidentified selections', async () => {
+  const mixed=await deleteSelection({items:[{type:'file',path:'backups/notes.txt'},manualFolder]});
+  assert.equal(mixed.dialogs.length,0);
+  assert.equal(mixed.requests.length,0);
+  assert.match(mixed.toasts[0][1],/Select only backups\/manual/);
+  for (const options of [
+    {role:'hosting',listing:{hostingHome:true}}, {role:'operator'}, {listing:{publicPath:''}},
+    {items:[{type:'directory',path:'backups/manual'}]}, {site:'server-explorer'}
+  ]) {
+    const ui=await deleteSelection(options);
+    assert.equal(ui.dialogs.length,0);
+    assert.equal(ui.requests.length,0);
+  }
+  await assert.rejects(deleteSelection({site:'site-two'}),/Refresh/);
+  await assert.rejects(deleteSelection({currentPath:'other'}),/Refresh/);
+  await assert.rejects(deleteSelection({items:[{...manualFolder,path:'backups/scheduled'}]}),/Refresh/);
+});
+
+test('ordinary folders named manual in public and legacy roots retain the normal Trash request', async () => {
+  for (const [publicPath,entryPath] of [['public_html','public_html/backups/manual'],['','backups/manual']]) {
+    const ui=await deleteSelection({listing:{publicPath},items:[{type:'directory',path:entryPath}]});
+    assert.equal(ui.dialogs[0].title,'Trash');
+    await ui.dialogs[0].perform();
+    assert.deepEqual(ui.requests,[['/api/files',{method:'DELETE',body:{siteId:'site-one',path:entryPath}}]]);
+  }
+});
+
 test('Trash toolbar exposes permanent deletion only for a selection and resets outside Trash', () => {
   const fs=require('node:fs'),vm=require('node:vm');
   const source=fs.readFileSync(require('node:path').join(__dirname,'../web/file-manager.js'),'utf8');

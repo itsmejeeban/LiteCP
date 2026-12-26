@@ -48,6 +48,10 @@ func (s *System) siteTrashRoot(site Site) string {
 }
 
 func (s *System) MoveManagedPathToTrash(site Site, relative string) (TrashEntry, error) {
+	return s.moveManagedPathToTrash(site, relative, "")
+}
+
+func (s *System) moveManagedPathToTrash(site Site, relative, idPrefix string) (TrashEntry, error) {
 	if protectedSitePath(site, relative) {
 		return TrashEntry{}, errors.New("managed website folders cannot be moved to trash")
 	}
@@ -74,10 +78,13 @@ func (s *System) MoveManagedPathToTrash(site Site, relative string) (TrashEntry,
 	if err != nil {
 		return TrashEntry{}, err
 	}
-	id = safeSiteID(id)
+	id = safeSiteID(idPrefix + id)
 	siteTrash := s.siteTrashRoot(site)
 	itemRoot := filepath.Join(siteTrash, id)
-	if err := os.MkdirAll(itemRoot, 0700); err != nil {
+	if err := os.MkdirAll(siteTrash, 0700); err != nil {
+		return TrashEntry{}, fmt.Errorf("create trash folder: %w", err)
+	}
+	if err := os.Mkdir(itemRoot, 0700); err != nil {
 		return TrashEntry{}, fmt.Errorf("create trash entry: %w", err)
 	}
 	entry := TrashEntry{
@@ -175,6 +182,9 @@ func nameTrashEntries(result []TrashEntry) []TrashEntry {
 	counts := make(map[string]int)
 	for i := range result {
 		name := filepath.Base(result[i].OriginalPath)
+		if strings.HasPrefix(result[i].ID, manualBackupTrashPrefix) {
+			name = "Manual backup " + name
+		}
 		counts[name]++
 		result[i].Name = name
 		if counts[name] > 1 {
@@ -196,6 +206,12 @@ func (s *System) RestoreTrashEntry(site Site, id, destination string) (string, e
 	}
 	if strings.TrimSpace(destination) == "" {
 		destination = entry.OriginalPath
+	}
+	if strings.HasPrefix(id, manualBackupTrashPrefix) {
+		backupID, validPath := strings.CutPrefix(entry.OriginalPath, manualBackupFolder+"/")
+		if !validPath || !liveJobIDPattern.MatchString(backupID) || destination != entry.OriginalPath || site.hostingPublicFiles {
+			return "", errors.New("manual backups can only be restored to their original location")
+		}
 	}
 	_, cleanDestination, err := resolveManagedPath(managedSiteRoot(site), destination, true)
 	if err != nil || cleanDestination == "" {

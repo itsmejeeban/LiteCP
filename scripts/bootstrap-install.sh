@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy this launcher beside LiteCP-2.0.6-source.tar.gz and run: bash install-litecp.sh
 set -Eeuo pipefail
-version=9.0.0
+version=9.0.1
 [[ "$(id -u)" -eq 0 ]] || { echo 'Run this installer as root.' >&2; exit 1; }
 log_path=/var/log/litecp-install.log
 bootstrap_log=

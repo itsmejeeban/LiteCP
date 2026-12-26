@@ -148,7 +148,8 @@ func (walker *websiteBackupWalker) included(parts []string, relative string) boo
 		if parts[0] != "logs" && parts[0] != "tmp" && parts[0] != ".trash" {
 			return false
 		}
-		if parts[0] == ".trash" && len(parts) > 1 && strings.HasPrefix(parts[len(parts)-1], ".litecp-restore-") {
+		// Don't nest complete backup archives inside subsequent website backups.
+		if parts[0] == ".trash" && len(parts) > 1 && (strings.HasPrefix(parts[1], manualBackupTrashPrefix) || strings.HasPrefix(parts[len(parts)-1], ".litecp-restore-")) {
 			return false
 		}
 		if walker.hostingUID <= 0 || parts[0] != ".trash" || len(parts) == 1 {

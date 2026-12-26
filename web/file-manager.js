@@ -552,7 +552,42 @@
       });
       return;
     }
-    if (name==="delete") { openDialog({title:"Trash",description:"Are you sure you want to move the following files to the trash?",fields:pathList("",items),submit:"Confirm",danger:true,perform:async()=>{try {for(const entry of items)await api("/api/files","DELETE",{path:entry.path});} finally {folders.clear();await refresh();}}}); return; }
+    if (name==="delete") {
+      const managedHome = listing?.publicPath === "public_html" && !listing.hostingHome;
+      const manual = items.find(entry => entry.manualBackupFolder || (managedHome && entry.path === "backups/manual"));
+      if (manual) {
+        if (items.length !== 1) {
+          cp.showToast("Select manual backups separately","Select only backups/manual to move completed local-only backups to Trash.","info");
+          return;
+        }
+        if (!managedHome || !manual.manualBackupFolder || cp.state()?.accessRole) {
+          cp.showToast("Managed backup folder","Only the panel owner can move completed local-only backups to Trash.","info");
+          return;
+        }
+        if (manual.type !== "directory" || manual.path !== "backups/manual" || listing.siteId !== activeSite || listing.path !== "backups" || currentPath !== listing.path) {
+          throw new Error("Refresh this website's backup folder before trying again.");
+        }
+        openDialog({
+          title:"Move local backups to Trash?",
+          description:"Move all completed local-only backups to Trash? The folder, backups with remote copies and unfinished jobs will stay in place. Use View Trash to restore a backup or delete it permanently to free disk space.",
+          fields:pathList("Backup folder",items),submit:"Move to Trash",danger:true,
+          perform:async()=>{
+            try {
+              const {moved,skipped}=await api("/api/files","DELETE",{path:manual.path,trashLocalBackups:true});
+              const summary = moved ? `Moved ${moved} backup${moved===1?"":"s"} to Trash.` : "No completed local-only backups moved.";
+              cp.showToast("Manual backups",summary+(skipped ? ` Skipped ${skipped} item${skipped===1?"":"s"}.` : ""),moved?"success":"info");
+            } finally {
+              if (siteID()===activeSite && cp.path()===currentPath) {
+                selected.clear();folders.clear();folderErrors.clear();await refresh();
+              }
+            }
+          }
+        });
+        return;
+      }
+      openDialog({title:"Trash",description:"Are you sure you want to move the following files to the trash?",fields:pathList("",items),submit:"Confirm",danger:true,perform:async()=>{try {for(const entry of items)await api("/api/files","DELETE",{path:entry.path});} finally {folders.clear();await refresh();}}});
+      return;
+    }
     if (name==="empty-trash") openDialog({title:"Permanently empty Trash?",description:"Every item in this website’s Trash will be permanently removed. This cannot be undone.",fields:field("Type EMPTY to confirm","confirmation"),submit:"Delete permanently",danger:true,perform:async form=>{if(form.get("confirmation")!=="EMPTY")throw new Error("Type EMPTY exactly to confirm.");await api("/api/files/trash","DELETE",{id:""});await showTrash();}});
   }
   async function showTrash() {

@@ -9,6 +9,8 @@ Actions include new files/folders, drag-and-drop uploads with transfer progress,
 - Click a folder to open it; double-click a file to edit it.
 - Use checkboxes, Ctrl/Cmd-click, or Shift-click for selection. Ctrl/Cmd+A selects visible items when focus is in the workspace.
 - F2 opens Rename. Delete opens a confirmation dialog; it does not immediately remove anything.
+- To clear local manual backups as the panel owner, open **File Manager → backups**, select **manual** by itself, then choose **Delete → Move to Trash**. LiteCP keeps the folder and moves each completed local-only backup with its restore information. It skips remote-backed backups, running or failed jobs, incomplete records and unrelated items. Scheduled backups stay in place.
+- Use **View Trash → Restore** to return a backup to its original location and the website backup list. Moving backups to Trash does not free space. To reclaim space, select the specific backups in Trash and confirm **Delete permanently**. New website backups exclude these trashed archives.
 - Destination paths are relative to `/public`; traversal outside the website is rejected by both the interface and server.
 - Upload up to four files, each at most 512 MiB. Multi-file uploads reject existing names; a single-file upload can replace its existing file after the user submits the upload dialog.
 - Browser editing remains limited to UTF-8 text files up to 4 MiB. Extraction supports ZIP; the Archive type label does not imply TAR extraction support.

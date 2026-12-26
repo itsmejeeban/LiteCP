@@ -81,11 +81,18 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 		if site.hostingPublicFiles {
 			listing.Home = "/"
 		}
+		if listing.Path == "backups" && a.canTrashManualBackups(r, *site) {
+			for i := range listing.Entries {
+				entry := &listing.Entries[i]
+				entry.ManualBackupFolder = entry.Path == manualBackupFolder && entry.Type == "directory"
+			}
+		}
 		writeJSON(w, http.StatusOK, listing)
 	case http.MethodDelete:
 		var input struct {
-			SiteID string `json:"siteId"`
-			Path   string `json:"path"`
+			SiteID            string `json:"siteId"`
+			Path              string `json:"path"`
+			TrashLocalBackups bool   `json:"trashLocalBackups"`
 		}
 		if err := decodeJSON(r, &input); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -94,6 +101,22 @@ func (a *App) files(w http.ResponseWriter, r *http.Request) {
 		site := a.hostingFileSite(r, input.SiteID)
 		if site == nil {
 			writeError(w, http.StatusNotFound, "Website not found.")
+			return
+		}
+		if input.TrashLocalBackups {
+			if input.Path != manualBackupFolder || !a.canTrashManualBackups(r, *site) {
+				writeError(w, http.StatusForbidden, "Only the panel owner can clear a website's manual backup folder.")
+				return
+			}
+			result, err := a.system.trashLocalManualBackups(r.Context(), *site)
+			if result.Moved > 0 {
+				a.store.AddActivity("Local website backups moved to Trash", fmt.Sprintf("%s — %d moved, %d skipped", site.Domain, result.Moved, result.Skipped), "warning")
+			}
+			if err != nil {
+				writeError(w, http.StatusConflict, fmt.Sprintf("Stopped after moving %d backups to Trash. %s", result.Moved, err))
+				return
+			}
+			writeJSON(w, http.StatusOK, result)
 			return
 		}
 		entry, err := a.trashFileManagerPath(r, *site, input.Path)

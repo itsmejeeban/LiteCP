@@ -24,12 +24,13 @@ const (
 )
 
 type FileEntry struct {
-	Name     string    `json:"name"`
-	Path     string    `json:"path"`
-	Type     string    `json:"type"`
-	Size     int64     `json:"size"`
-	Mode     string    `json:"mode"`
-	Modified time.Time `json:"modified"`
+	ManualBackupFolder bool      `json:"manualBackupFolder,omitempty"`
+	Name               string    `json:"name"`
+	Path               string    `json:"path"`
+	Type               string    `json:"type"`
+	Size               int64     `json:"size"`
+	Mode               string    `json:"mode"`
+	Modified           time.Time `json:"modified"`
 }
 
 type FileListing struct {

@@ -15,7 +15,8 @@ import (
 func TestWebsiteBackupOperationalFilesStaySeparate(t *testing.T) {
 	home := t.TempDir()
 	for _, name := range []string{".env", "app/private.php", "public_html/index.php", "logs/access.log",
-		"tmp/session", ".trash/old/payload", "backups/previous.zip", ".litecp-write-in-progress/payload"} {
+		"tmp/session", ".trash/old/payload", "backups/previous.zip", ".litecp-write-in-progress/payload",
+		".trash/" + manualBackupTrashPrefix + "old/metadata.json", ".trash/" + manualBackupTrashPrefix + "old/payload/website.zip"} {
 		writeWebsiteBackupCaptureFixture(t, home, name, name)
 	}
 	destination := t.TempDir()
