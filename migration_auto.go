@@ -878,16 +878,16 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		}
 		movedPrivate = append(movedPrivate, entry.Name())
 	}
-	if switchPHPVersion {
-		// Until the store accepts the new website state, roll back the
-		// file swap as well as the runtime on any activation error.
+	if switchPHPVersion || len(imported.pending) > 0 {
+		// Do not leave active files pointing at an uncommitted runtime
+		// or at database accounts still awaiting assignment.
 		undoRuntime := failCommit
 		failCommit = func(cause error) { undoRuntime(undoFiles(cause)) }
 	}
 	if job.Source.Platform == "backup" {
 		// Reapply the normal account scaffolding after the atomic move.
 		if err = a.system.ensureSiteHome(site); err != nil {
-			fail(err)
+			failCommit(err)
 			return
 		}
 	}
