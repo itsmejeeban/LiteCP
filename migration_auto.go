@@ -203,6 +203,119 @@ func (a *App) performAutoMigration(job *LiveMigrationJob, overwrite bool) {
 	a.performAutoMigrationContext(context.Background(), job, overwrite)
 }
 
+func migrationPrivateSource(root, platform string) string {
+	if platform == "backup" {
+		return filepath.Join(root, "files", "home")
+	}
+	return filepath.Join(root, "files", "private_home")
+}
+
+// A retained backup can supply the runtime for a missing website, never
+// override the runtime chosen by the administrator for an existing target.
+func migrationPHPVersions(job *LiveMigrationJob, existing *Site, app string) (phpVersion, appVersion string, useSource bool, err error) {
+	if job.Source.Platform == "backup" && existing == nil && job.SourcePHPVersion == "" {
+		return "", "", false, errors.New("the backup has no saved PHP version. Create the website with the required PHP version in Websites, then restore this backup again")
+	}
+	useSource = job.SourcePHPVersion != "" && (job.Source.Platform == "litecp" || (job.Source.Platform == "backup" && existing == nil))
+	if !useSource {
+		if existing != nil {
+			return existing.PHPVersion, existing.AppVersion, false, nil
+		}
+		return "8.3", "9.0", false, nil
+	}
+	phpVersion, appVersion = job.SourcePHPVersion, job.SourceAppVersion
+	if app == "whmcs" && appVersion == "" {
+		appVersion = "8.13"
+	}
+	if err := validateSiteOptions(app, appVersion, phpVersion); err != nil {
+		return "", "", false, fmt.Errorf("source PHP runtime cannot be configured: %w", err)
+	}
+	return phpVersion, appVersion, true, nil
+}
+
+// Keep the saved PHP version unchanged until the final website state write.
+// Undo a successful switch even if the request was cancelled in the meantime.
+func switchMigrationPHP(ctx context.Context, previous Site, version string, apply func(context.Context, Site, string) error) (func(error) error, error) {
+	if err := apply(ctx, previous, version); err != nil {
+		return nil, err
+	}
+	changed := previous
+	changed.PHPVersion = version
+	return func(cause error) error {
+		recoveryCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		if err := apply(recoveryCtx, changed, previous.PHPVersion); err != nil {
+			return errors.Join(cause, fmt.Errorf("restore previous PHP runtime: %w", err))
+		}
+		return cause
+	}, nil
+}
+
+// During an overwrite, keep newly imported schemas recoverable but outside
+// the live site's permissions and backups until the website commit succeeds.
+type migrationDatabaseBatch struct {
+	store     *Store
+	overwrite bool
+	pending   []ManagedDatabase
+}
+
+func (b *migrationDatabaseBatch) add(db ManagedDatabase) error {
+	if !b.overwrite {
+		return b.store.AddDatabase(db)
+	}
+	db.SiteID, db.Domain = "", ""
+	if err := b.store.AddDatabase(db); err != nil {
+		return err
+	}
+	b.pending = append(b.pending, db)
+	return nil
+}
+
+func (b *migrationDatabaseBatch) commit(site Site, update func(*Site)) error {
+	s := b.store
+	if len(b.pending) == 0 {
+		return s.UpdateSite(site.ID, update)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, current := range s.cfg.Sites {
+		if current.ID != site.ID || current.Domain != site.Domain {
+			continue
+		}
+		sites := append([]Site(nil), s.cfg.Sites...)
+		update(&sites[i])
+		databases := append([]ManagedDatabase(nil), s.cfg.Databases...)
+		for _, staged := range b.pending {
+			found := false
+			for j, db := range databases {
+				if db.ID != staged.ID {
+					continue
+				}
+				if found || db != staged {
+					return errDatabaseAssignmentConflict
+				}
+				found = true
+				databases[j].SiteID, databases[j].Domain = site.ID, site.Domain
+				if err := verifyHostingDatabaseRecord(sites[i], databases[j], sites, databases); err != nil {
+					return fmt.Errorf("%w: %v", errDatabaseAssignmentConflict, err)
+				}
+			}
+			if !found {
+				return errMissingManagedDatabase
+			}
+		}
+		oldSites, oldDatabases := s.cfg.Sites, s.cfg.Databases
+		s.cfg.Sites, s.cfg.Databases = sites, databases
+		if err := s.saveLocked(); err != nil {
+			s.cfg.Sites, s.cfg.Databases = oldSites, oldDatabases
+			return err
+		}
+		b.pending = nil
+		return nil
+	}
+	return errMissingDatabaseWebsite
+}
+
 func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigrationJob, overwrite bool) {
 	fail := func(err error) {
 		if errors.Is(err, context.Canceled) || a.liveMigrationCancelled(job.ID) {
@@ -318,10 +431,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	}
 	recreateEmpty := migrationCanRecreateEmptyDatabases(*job, preview.Databases)
 	source := filepath.Join(root, "files", filepath.FromSlash(preview.Roots[0]))
-	privateSource := filepath.Join(root, "files", "private_home")
-	if job.Source.Platform == "backup" {
-		privateSource = filepath.Join(root, "files", "home")
-	}
+	privateSource := migrationPrivateSource(root, job.Source.Platform)
 	if job.Source.Platform == "litecp" || job.Source.Platform == "plesk" {
 		if err = validateCapturedLaravelApplication(source, privateSource); err != nil {
 			fail(err)
@@ -389,12 +499,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 			customDatabases = map[string]string{db: ""}
 		}
 	} else {
-		private := filepath.Join(root, "files", "private_home")
-		if recreateEmpty {
-			customConfigs, customDatabases, err = planGenericMigrationDatabases(source, private, preview.Databases, true)
-		} else {
-			customConfigs, customDatabases, err = genericMigrationDatabasePlan(source, private, preview.Databases)
-		}
+		customConfigs, customDatabases, err = planGenericMigrationDatabases(source, privateSource, preview.Databases, recreateEmpty)
 		if recreateEmpty && errors.Is(err, errMigrationDatabaseConfigMissing) {
 			warning := "No supported local database configuration was found in this cPanel account. Website files will be restored with their original configuration and no database mapping."
 			if !containsString(job.Warnings, warning) {
@@ -436,24 +541,14 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	setLiveJobStage(job, "restore", "restoring", "Restoring website files and database. DNS remains unchanged.")
 	_ = a.saveLiveJob(job)
 	migratePHPSettings := job.Source.Platform == "litecp" && job.PHPSettings != nil
-	phpVersion, appVersion := "8.3", "9.0"
-	migratePHPVersion := job.Source.Platform == "litecp" && job.SourcePHPVersion != ""
-	if migratePHPVersion {
-		phpVersion = job.SourcePHPVersion
-		if app == "whmcs" {
-			appVersion = job.SourceAppVersion
-			if appVersion == "" {
-				appVersion = "8.13"
-			}
-		}
-		if err := validateSiteOptions(app, appVersion, phpVersion); err != nil {
-			fail(fmt.Errorf("source PHP runtime cannot be configured: %w", err))
-			return
-		}
-		if !a.system.phpRuntimeAvailable(phpVersion) {
-			fail(fmt.Errorf("source PHP %s is unavailable on the destination", phpVersion))
-			return
-		}
+	phpVersion, appVersion, migratePHPVersion, err := migrationPHPVersions(job, existing, app)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if migratePHPVersion && !a.system.phpRuntimeAvailable(phpVersion) {
+		fail(fmt.Errorf("source PHP %s is unavailable on the destination. Install the required runtime before restoring", phpVersion))
+		return
 	}
 	switchPHPVersion := migratePHPVersion && existing != nil && existing.PHPVersion != phpVersion
 	if switchPHPVersion {
@@ -471,7 +566,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		}
 	}
 	if migratePHPSettings {
-		if err := validatePHPSettings(*job.PHPSettings); err != nil {
+		if err := a.system.validateSitePHPSettings(ctx, phpVersion, *job.PHPSettings); err != nil {
 			fail(fmt.Errorf("invalid source PHP settings: %w", err))
 			return
 		}
@@ -504,22 +599,9 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		}
 	} else {
 		site = *existing
-		if switchPHPVersion {
-			if err = a.system.SetPHPVersion(ctx, site, phpVersion); err != nil {
-				fail(err)
-				return
-			}
-			if err = a.store.UpdateSite(site.ID, func(value *Site) { value.PHPVersion = phpVersion }); err != nil {
-				changed := site
-				changed.PHPVersion = phpVersion
-				recoveryCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-				err = errors.Join(err, a.system.SetPHPVersion(recoveryCtx, changed, site.PHPVersion))
-				cancel()
-				fail(err)
-				return
-			}
-			site.PHPVersion = phpVersion
-		}
+		// Prepare database credentials for the target runtime. Leave the
+		// running website and its stored version alone until commit.
+		site.PHPVersion = phpVersion
 	}
 	stage, err := os.MkdirTemp(filepath.Dir(site.Root), ".auto-migration-")
 	if err != nil {
@@ -540,8 +622,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		fail(err)
 		return
 	}
-	// The exporters place application-owned files that belong beside the
-	// document root in private_home.
+	// Keep private application files separate from the document root.
 	privateStage := ""
 	if len(privateEntries) != 0 {
 		home := filepath.Dir(site.Root)
@@ -567,6 +648,7 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 			}
 		}
 	}
+	imported := migrationDatabaseBatch{store: a.store, overwrite: existing != nil}
 	var database *ManagedDatabase
 	if sqlPath != "" {
 		credentials, e := a.system.createDatabase(ctx, domain, site.PHPVersion)
@@ -579,9 +661,9 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 			fail(e)
 			return
 		}
-		value := ManagedDatabase{ID: id, SiteID: site.ID, Domain: domain, Name: credentials.Name, Username: credentials.Username, CreatedAt: time.Now().UTC()}
+		value := ManagedDatabase{ID: id, SiteID: site.ID, Domain: domain, Name: credentials.Name, Username: credentials.Username, LegacyAuth: legacyPHPDatabaseAuth(site.PHPVersion), CreatedAt: time.Now().UTC()}
 		database = &value
-		if e = a.store.AddDatabase(value); e != nil {
+		if e = imported.add(value); e != nil {
 			fail(e)
 			return
 		}
@@ -623,8 +705,8 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 				fail(e)
 				return
 			}
-			value := ManagedDatabase{ID: id, SiteID: site.ID, Domain: domain, Name: credentials.Name, Username: credentials.Username, CreatedAt: time.Now().UTC()}
-			if e = a.store.AddDatabase(value); e != nil {
+			value := ManagedDatabase{ID: id, SiteID: site.ID, Domain: domain, Name: credentials.Name, Username: credentials.Username, LegacyAuth: legacyPHPDatabaseAuth(site.PHPVersion), CreatedAt: time.Now().UTC()}
+			if e = imported.add(value); e != nil {
 				fail(e)
 				return
 			}
@@ -735,25 +817,42 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	liveJobMu.Lock()
 	delete(liveCancels, job.ID)
 	liveJobMu.Unlock()
+	failCommit := fail
+	if switchPHPVersion {
+		undo, switchErr := switchMigrationPHP(ctx, *existing, phpVersion, a.system.SetPHPVersion)
+		if switchErr != nil {
+			fail(switchErr)
+			return
+		}
+		failCommit = func(cause error) { fail(undo(cause)) }
+	}
 	// Rename rather than delete: previous files remain available for recovery.
 	previous := stage + "-previous"
 	if err = os.Rename(site.Root, previous); err != nil {
-		fail(err)
+		failCommit(err)
 		return
 	}
 	if err = os.Rename(stage, site.Root); err != nil {
-		_ = os.Rename(previous, site.Root)
-		fail(err)
+		failCommit(errors.Join(err, os.Rename(previous, site.Root)))
 		return
 	}
 	movedPrivate := []string{}
 	privatePrevious := map[string]string{}
+	undoFiles := func(cause error) error {
+		for index := len(movedPrivate) - 1; index >= 0; index-- {
+			name := movedPrivate[index]
+			cause = errors.Join(cause, os.Rename(filepath.Join(filepath.Dir(site.Root), name), filepath.Join(privateStage, name)))
+		}
+		cause = errors.Join(cause, os.Rename(site.Root, stage))
+		for name, old := range privatePrevious {
+			cause = errors.Join(cause, os.Rename(old, filepath.Join(filepath.Dir(site.Root), name)))
+		}
+		return errors.Join(cause, os.Rename(previous, site.Root))
+	}
 	if job.Source.Platform == "backup" && len(privateEntries) > 0 {
 		recovery, e := os.MkdirTemp(filepath.Dir(site.Root), ".restore-home-previous-")
 		if e != nil {
-			_ = os.Rename(site.Root, stage)
-			_ = os.Rename(previous, site.Root)
-			fail(e)
+			failCommit(undoFiles(e))
 			return
 		}
 		for _, entry := range privateEntries {
@@ -761,22 +860,12 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 			if _, e = os.Lstat(current); os.IsNotExist(e) {
 				continue
 			} else if e != nil {
-				for name, old := range privatePrevious {
-					_ = os.Rename(old, filepath.Join(filepath.Dir(site.Root), name))
-				}
-				_ = os.Rename(site.Root, stage)
-				_ = os.Rename(previous, site.Root)
-				fail(e)
+				failCommit(undoFiles(e))
 				return
 			}
 			saved := filepath.Join(recovery, entry.Name())
 			if e = os.Rename(current, saved); e != nil {
-				for name, old := range privatePrevious {
-					_ = os.Rename(old, filepath.Join(filepath.Dir(site.Root), name))
-				}
-				_ = os.Rename(site.Root, stage)
-				_ = os.Rename(previous, site.Root)
-				fail(e)
+				failCommit(undoFiles(e))
 				return
 			}
 			privatePrevious[entry.Name()] = saved
@@ -784,19 +873,16 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 	}
 	for _, entry := range privateEntries {
 		if err = secureMoveBetweenRoots(privateStage, entry.Name(), filepath.Dir(site.Root), entry.Name()); err != nil {
-			for index := len(movedPrivate) - 1; index >= 0; index-- {
-				name := movedPrivate[index]
-				_ = os.Rename(filepath.Join(filepath.Dir(site.Root), name), filepath.Join(privateStage, name))
-			}
-			_ = os.Rename(site.Root, stage)
-			for name, old := range privatePrevious {
-				_ = os.Rename(old, filepath.Join(filepath.Dir(site.Root), name))
-			}
-			_ = os.Rename(previous, site.Root)
-			fail(fmt.Errorf("restore private application directory %s: %w", entry.Name(), err))
+			failCommit(undoFiles(fmt.Errorf("restore private application directory %s: %w", entry.Name(), err)))
 			return
 		}
 		movedPrivate = append(movedPrivate, entry.Name())
+	}
+	if switchPHPVersion {
+		// Until the store accepts the new website state, roll back the
+		// file swap as well as the runtime on any activation error.
+		undoRuntime := failCommit
+		failCommit = func(cause error) { undoRuntime(undoFiles(cause)) }
 	}
 	if job.Source.Platform == "backup" {
 		// Reapply the normal account scaffolding after the atomic move.
@@ -806,38 +892,35 @@ func (a *App) performAutoMigrationContext(parent context.Context, job *LiveMigra
 		}
 	}
 	if err = a.system.labelSiteHome(ctx, site); err != nil {
-		fail(err)
+		failCommit(err)
 		return
 	}
 	updated := site
-	restorePHPPool := func(cause error) error {
-		recoveryCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		return errors.Join(cause, a.system.ensureSitePHPPool(recoveryCtx, site))
+	saveSite := func() error {
+		return imported.commit(site, func(value *Site) {
+			if database != nil {
+				value.Database = database.Name
+				value.DBUser = database.Username
+			}
+			value.AppType = app
+			if switchPHPVersion {
+				value.PHPVersion = site.PHPVersion
+			}
+			if migratePHPVersion && app == "whmcs" {
+				value.AppVersion = appVersion
+			}
+			value.ApacheAuthRoutes = site.ApacheAuthRoutes
+			value.PHPSettings = updated.PHPSettings
+		})
 	}
 	if migratePHPSettings {
 		updated.PHPSettings = *job.PHPSettings
-		if err = a.system.ensureSitePHPPool(ctx, updated); err != nil {
-			fail(restorePHPPool(fmt.Errorf("apply migrated PHP settings: %w", err)))
+		if err = a.system.applySitePHPPool(ctx, updated, site.PHPSettings, saveSite); err != nil {
+			failCommit(fmt.Errorf("apply migrated PHP settings: %w", err))
 			return
 		}
-	}
-	if err = a.store.UpdateSite(site.ID, func(value *Site) {
-		if database != nil {
-			value.Database = database.Name
-			value.DBUser = database.Username
-		}
-		value.AppType = app
-		if migratePHPVersion && app == "whmcs" {
-			value.AppVersion = appVersion
-		}
-		value.ApacheAuthRoutes = site.ApacheAuthRoutes
-		value.PHPSettings = updated.PHPSettings
-	}); err != nil {
-		if migratePHPSettings {
-			err = restorePHPPool(err)
-		}
-		fail(err)
+	} else if err = saveSite(); err != nil {
+		failCommit(err)
 		return
 	}
 	site.AppType = app

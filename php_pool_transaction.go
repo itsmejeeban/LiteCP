@@ -10,6 +10,7 @@ import (
 )
 
 var errPHPPoolRollback = errors.New("could not restore the previous PHP-FPM pool")
+var errPHPPoolSave = errors.New("could not save website PHP settings")
 
 func (s *System) phpFPMCommand(version, option string) (string, []string) {
 	if s.usesPHP73Container(version) {
@@ -25,7 +26,7 @@ func (s *System) phpFPMCommand(version, option string) (string, []string) {
 	return binary, []string{option}
 }
 
-func replacePHPPoolConfig(ctx context.Context, name string, desired []byte, validate, reload func(context.Context) error, sync func() error) error {
+func replacePHPPoolConfig(ctx context.Context, name string, desired []byte, validate, reload func(context.Context) error, sync, save func() error) error {
 	var previous []byte
 	mode := os.FileMode(0640)
 	info, err := os.Lstat(name)
@@ -74,6 +75,14 @@ func replacePHPPoolConfig(ctx context.Context, name string, desired []byte, vali
 		return err
 	}
 	if err := reload(ctx); err != nil {
+		if recovery := restore(true); recovery != nil {
+			return recovery
+		}
+		return err
+	}
+	// Re-rendering the old settings from the edited pool would retain the
+	// new override as tuning. Restore the exact pre-edit file instead.
+	if err := save(); err != nil {
 		if recovery := restore(true); recovery != nil {
 			return recovery
 		}

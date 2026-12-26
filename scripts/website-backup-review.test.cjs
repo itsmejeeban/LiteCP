@@ -11,6 +11,10 @@ test('both restore selectors default to the current website',()=>{
  const selectors=Array.from(section.innerHTML.matchAll(/<select name="targetSiteID"[^>]*>(.*?)<\/select>/g),m=>m[1]);
  assert.equal(selectors.length,2);
  for(const options of selectors){assert.match(options,/<option value="selected" selected>/);assert.doesNotMatch(options,/<option value="other" selected>/);}
+ review({files:1,bytes:10,databases:[],roots:['public_html'],hasPrivateFiles:true});
+ assert.match(section.innerHTML,/Restore private files/);
+ review({files:1,bytes:10,databases:[],roots:['public_html']});
+ assert.doesNotMatch(section.innerHTML,/Restore private files/);
 });
 
 test('restored components are scoped to the signed-in role',()=>{

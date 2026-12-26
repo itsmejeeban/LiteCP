@@ -53,15 +53,26 @@ func (s *System) backupSFTPOutput(ctx context.Context, destination BackupDestina
 	if err != nil {
 		return "", errors.New("SFTP host key differs from the saved fingerprint. Verify it before editing the destination")
 	}
-	directory, err := os.MkdirTemp(s.dataDir, "sftp-upload-")
+	return withBackupSFTPHostKey(s.dataDir, known, func(knownPath string) (string, error) {
+		return runPinnedBackupSFTP(ctx, destination, password, batch, knownPath)
+	})
+}
+
+func withBackupSFTPHostKey(dataDir, known string, run func(string) (string, error)) (string, error) {
+	directory, err := os.MkdirTemp(dataDir, "sftp-upload-")
 	if err != nil {
 		return "", err
 	}
+	defer os.RemoveAll(directory) // Only the directory created for this operation.
 	// Public host-key metadata only; passwords are sent through an anonymous pipe.
 	knownPath := filepath.Join(directory, "known_hosts")
 	if err := os.WriteFile(knownPath, []byte(known), 0600); err != nil {
 		return "", err
 	}
+	return run(knownPath)
+}
+
+func runPinnedBackupSFTP(ctx context.Context, destination BackupDestination, password, batch, knownPath string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	reader, writer, err := os.Pipe()

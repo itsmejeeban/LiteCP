@@ -14,13 +14,10 @@ func (a *App) uploadWebsiteZIP(ctx context.Context, directory string, item *webs
 	if err := os.Link(filepath.Join(directory, "website.zip"), transfer); err != nil {
 		return err
 	}
-	remote, err := a.system.UploadBackup(ctx, destination, transfer)
+	defer os.Remove(transfer) // Only the hard link created here, including failed transfers.
+	remote, err := a.system.uploadVerifiedBackup(ctx, destination, transfer, item.Size)
 	if err != nil {
 		return err
-	}
-	record := Backup{Path: transfer, RemotePath: remote, Size: item.Size}
-	if err = a.system.historyRemoteOperation(ctx, &destination, record, "stat", ""); err != nil {
-		return fmt.Errorf("remote verification failed; local backup retained: %w", err)
 	}
 	item.RemotePath, item.DestinationID, item.RemoteOnly = remote, destination.ID, remoteOnly
 	data, err := json.Marshal(item)
@@ -31,7 +28,7 @@ func (a *App) uploadWebsiteZIP(ctx context.Context, directory string, item *webs
 		return err
 	}
 	if remoteOnly {
-		for _, name := range append([]string{"public_html.zip", "databases.zip", "home_directories.zip", "website.zip", filepath.Base(transfer)}, temporaryFiles...) {
+		for _, name := range append([]string{"public_html.zip", "databases.zip", "home_directories.zip", "website.zip"}, temporaryFiles...) {
 			if filepath.Base(name) != name {
 				return fmt.Errorf("Invalid temporary backup filename")
 			}

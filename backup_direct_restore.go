@@ -43,7 +43,7 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 		} else if input.Kind == "history" {
 			for _, b := range a.store.PublicState().Backups {
 				if b.ID == input.ID && b.SiteID == input.SiteID && domainPattern.MatchString(b.Domain) {
-					site = &Site{ID: b.SiteID, Domain: b.Domain, PHPVersion: "8.3", AppType: "regular"}
+					site = &Site{ID: b.SiteID, Domain: b.Domain}
 					break
 				}
 			}
@@ -83,12 +83,12 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	job := LiveMigrationJob{ID: safeSiteID(id), Source: LiveSource{Platform: "backup"}, Account: site.ID, Accounts: []LiveAccount{{ID: site.ID, Domain: site.Domain}}, Status: "running", Stage: "verify", Message: "Restore requested. Waiting for other server changes to finish.", CreatedAt: time.Now().UTC()}
+	job := directRestoreJob(safeSiteID(id), *site)
 	if err = a.initializeBackupRestoreJob(&job); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	go func() {
+	go func(job LiveMigrationJob) {
 		a.mutationMu.Lock()
 		defer a.mutationMu.Unlock()
 		fail := func(err error) {
@@ -186,9 +186,20 @@ func (a *App) directBackupRestore(w http.ResponseWriter, r *http.Request) {
 		job.Status = "review"
 		_ = a.saveLiveJob(&job)
 		a.performAutoMigrationContext(ctx, &job, true)
-	}()
+	}(job)
 	writeJSON(w, http.StatusAccepted, job)
 }
+
+func directRestoreJob(id string, site Site) LiveMigrationJob {
+	return LiveMigrationJob{
+		ID: id, Source: LiveSource{Platform: "backup"}, Account: site.ID,
+		Accounts:         []LiveAccount{{ID: site.ID, Domain: site.Domain}},
+		SourcePHPVersion: site.PHPVersion, SourceAppVersion: site.AppVersion,
+		Status: "running", Stage: "verify", CreatedAt: time.Now().UTC(),
+		Message: "Restore requested. Waiting for other server changes to finish.",
+	}
+}
+
 func copyRestoreStage(ctx context.Context, source, target string) error {
 	source = filepath.Join(source, "files")
 	target = filepath.Join(target, "files")

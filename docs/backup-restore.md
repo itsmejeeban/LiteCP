@@ -68,8 +68,9 @@ linked databases, and Trash. Extract logs or temporary files from
 keeps active logs and sessions in place. For manual ZIPs, see
 [Restore manual website ZIP backups](manual-backup-restore.md).
 
-WordPress and WHMCS database configuration can be mapped automatically. Custom
-applications with database dumps stop for review rather than guessing credentials.
+LiteCP can map WordPress, WHMCS and recognized Laravel database settings,
+including a Laravel `.env` in the private website home. Unmatched database
+connections require review before restore.
 Component restore requires an existing target website. An operator must review
 the job if the panel restarts during a restore.
 
@@ -81,11 +82,19 @@ Website removal retains backup history and remote objects. Before deleting a man
 
 Restore accepts a retained or recorded backup even when its original website is absent. After confirmation, the normal restore worker provisions a missing domain and restores supported files and application data. Existing domains continue to require the replacement confirmation and recovery backup. Unknown custom database layouts still require an explicit adapter or manual mapping; the panel does not guess credentials. Remote copies are removed only by a separate explicit backup-removal action.
 
+When recreating a removed website, LiteCP uses the retained PHP version.
+If the version is missing, create the website with the required PHP version
+first and retry the restore. Restoring a backup over an existing website
+keeps that website's PHP version. If a domain has been recreated, the panel
+owner can use **Inspect components** to review the retained ZIP against the
+current website on that exact domain.
+
 Administrators can choose local, remote-only, or local-plus-remote creation.
 Remote choices require a configured website backup destination. Remote objects
 use domain and job ID filenames. LiteCP assembles the archive locally and
-verifies a remote-only upload before removing the new local archive and its
-intermediate files. Failed transfers retain the local backup. Hosting accounts
+checks the remote byte count before removing a remote-only archive.
+An unavailable or mismatched size leaves the local copy in place. Local
+retention preserves the records for existing remote copies. Hosting accounts
 create local ZIPs. Snapshot remote configuration remains separate.
 
 Allow space for both the completed archive and temporary capture or restore files.

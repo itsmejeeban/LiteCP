@@ -38,6 +38,7 @@ type MigrationPreview struct {
 	BackupCronJobs       []websiteBackupCronSummary    `json:"cronJobs,omitempty"`
 	BackupBuiltInCron    *websiteBackupApplicationCron `json:"builtInCron,omitempty"`
 	BackupComponentBytes int64                         `json:"backupComponentBytes,omitempty"`
+	HasPrivateFiles      bool                          `json:"hasPrivateFiles,omitempty"`
 	BackupMailboxes      []string                      `json:"mailboxes,omitempty"`
 	WebsiteBackup        *websiteBackupManifest        `json:"websiteBackup,omitempty"`
 	CreatedAt            time.Time                     `json:"createdAt"`
@@ -367,6 +368,11 @@ func (a *App) loadMigration(id string) (MigrationPreview, string, error) {
 	var preview MigrationPreview
 	if json.Unmarshal(content, &preview) != nil || preview.ID != id {
 		return preview, "", errors.New("migration manifest is invalid")
+	}
+	// Previously staged scheduled backups predate the private-files flag.
+	if preview.Platform == "LiteCP scheduled backup" && !preview.HasPrivateFiles {
+		home, err := os.Lstat(filepath.Join(root, "files", "home"))
+		preview.HasPrivateFiles = err == nil && home.IsDir()
 	}
 	return preview, root, nil
 }

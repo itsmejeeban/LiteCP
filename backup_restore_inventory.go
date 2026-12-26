@@ -12,18 +12,19 @@ import (
 )
 
 type restorableBackup struct {
-	ID             string    `json:"id"`
-	SiteID         string    `json:"siteId"`
-	Domain         string    `json:"domain"`
-	Name           string    `json:"name"`
-	Kind           string    `json:"kind"`
-	Size           int64     `json:"size"`
-	CreatedAt      time.Time `json:"createdAt"`
-	Local          bool      `json:"local"`
-	Remote         bool      `json:"remote"`
-	RemoteRecorded bool      `json:"remoteRecorded"`
-	Destination    string    `json:"destination"`
-	WebsiteExists  bool      `json:"websiteExists"`
+	ID               string    `json:"id"`
+	SiteID           string    `json:"siteId"`
+	Domain           string    `json:"domain"`
+	Name             string    `json:"name"`
+	Kind             string    `json:"kind"`
+	Size             int64     `json:"size"`
+	CreatedAt        time.Time `json:"createdAt"`
+	Local            bool      `json:"local"`
+	Remote           bool      `json:"remote"`
+	RemoteRecorded   bool      `json:"remoteRecorded"`
+	Destination      string    `json:"destination"`
+	WebsiteExists    bool      `json:"websiteExists"`
+	InspectionSiteID string    `json:"inspectionSiteId,omitempty"`
 }
 
 func availableHistoryLocal(b Backup) bool {
@@ -76,7 +77,15 @@ func (a *App) backupRestoreInventory(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seenManual[b.ID] = true
-			items = append(items, restorableBackup{ID: b.ID, SiteID: b.SiteID, Domain: site.Domain, Name: site.Domain + "-" + b.ID + ".zip", Kind: "website-zip", Size: b.Size, CreatedAt: b.CreatedAt, Local: !b.RemoteOnly, Remote: b.RemotePath != "", RemoteRecorded: b.RemotePath != "", Destination: b.DestinationID, WebsiteExists: a.store.SiteByDomain(site.Domain) != nil})
+			item := restorableBackup{ID: b.ID, SiteID: b.SiteID, Domain: site.Domain, Name: site.Domain + "-" + b.ID + ".zip", Kind: "website-zip", Size: b.Size, CreatedAt: b.CreatedAt, Local: !b.RemoteOnly, Remote: b.RemotePath != "", RemoteRecorded: b.RemotePath != "", Destination: b.DestinationID}
+			if current := a.store.SiteByDomain(site.Domain); current != nil {
+				item.WebsiteExists = true
+				if current.ID != b.SiteID {
+					// Never change the owner ID used for lookup, deletion or full restore.
+					item.InspectionSiteID = current.ID
+				}
+			}
+			items = append(items, item)
 		}
 	}
 	var mu sync.Mutex

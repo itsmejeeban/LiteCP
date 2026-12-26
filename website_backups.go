@@ -165,12 +165,16 @@ func zipWebsiteTree(ctx context.Context, root, destination, prefix string, exclu
 	}
 	return closeErr
 }
-func zipBackupParts(destination string, parts map[string]string) error {
+func zipBackupParts(destination string, parts map[string]string) (err error) {
 	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer output.Close()
+	defer func() {
+		if closeErr := output.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	archive := zip.NewWriter(output)
 	for name, path := range parts {
 		entry, err := archive.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
@@ -187,8 +191,58 @@ func zipBackupParts(destination string, parts map[string]string) error {
 			return copyErr
 		}
 	}
-	return archive.Close()
+	if err := archive.Close(); err != nil {
+		return err
+	}
+	return output.Sync()
 }
+
+// Check the final ZIP directory against this job's components before publishing
+// it. Read only the central directory so large archives do not need a second copy.
+func verifyWebsiteZIPParts(directory string, parts map[string]string) error {
+	archive, err := zip.OpenReader(filepath.Join(directory, "website.zip"))
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	seen := make(map[string]bool, len(parts))
+	for _, entry := range archive.File {
+		source, ok := parts[entry.Name]
+		if !ok || seen[entry.Name] {
+			return fmt.Errorf("unexpected website backup component")
+		}
+		info, err := os.Lstat(source)
+		if err != nil || !info.Mode().IsRegular() || uint64(info.Size()) != entry.UncompressedSize64 {
+			return fmt.Errorf("incomplete website backup component")
+		}
+		seen[entry.Name] = true
+	}
+	if len(seen) != len(parts) {
+		return fmt.Errorf("missing website backup component")
+	}
+	return nil
+}
+
+func cleanupWebsiteZIPParts(directory string, groups ...map[string]string) error {
+	for _, group := range groups {
+		for name, file := range group {
+			if name != filepath.Base(name) || name == "." || name == ".." ||
+				name == "website.zip" || name == "manifest.json" || name == "job.json" ||
+				file != filepath.Join(directory, name) {
+				return fmt.Errorf("unexpected website backup temporary path")
+			}
+		}
+	}
+	for _, group := range groups {
+		for _, file := range group {
+			if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		a.deleteWebsiteZIPBackup(w, r)
@@ -474,6 +528,10 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+		if err = verifyWebsiteZIPParts(directory, parts); err != nil {
+			fail(err)
+			return
+		}
 		info, err := os.Stat(filepath.Join(directory, "website.zip"))
 		if err != nil {
 			fail(err)
@@ -503,16 +561,14 @@ func (a *App) websiteBackups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if hosting {
-			for _, component := range parts {
-				_ = os.Remove(component)
-			}
-			for _, dump := range dumps {
-				_ = os.Remove(dump)
-			}
-		}
 		job.Status = "complete"
 		job.Message = "Backup ready"
+		if !item.RemoteOnly {
+			if err := cleanupWebsiteZIPParts(directory, parts, dumps); err != nil {
+				job.Message = "Backup ready. An administrator should review leftover temporary files."
+				a.recordOperationsEvent("backup", job.ID, "Website backup cleanup incomplete", site.Domain+": review the backup job directory.", "warning", "website-backups")
+			}
+		}
 		saveJob()
 		a.store.AddActivity("Website backup completed", site.Domain, "success")
 	}()

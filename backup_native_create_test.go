@@ -179,7 +179,7 @@ func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(preview.Databases, []string{"databases/primary.sql", "databases/secondary.sql"}) ||
-		!reflect.DeepEqual(preview.Roots, []string{"public_html"}) || preview.Bytes != files+extras+18 {
+		!reflect.DeepEqual(preview.Roots, []string{"public_html"}) || !preview.HasPrivateFiles || preview.Bytes != files+extras+18 {
 		t.Fatalf("incorrect restore contents: %+v", preview)
 	}
 	for path, want := range map[string]string{"public_html/index.php": body, "home/application/config.ini": private} {

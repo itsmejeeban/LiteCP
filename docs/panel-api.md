@@ -96,7 +96,7 @@ $status = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
 | `sites.list` | None; returns `items` with website IDs |
 | `sites.create` | `domain`, `appType` (`php`, `wordpress`, or supported panel application), `phpVersion`; optional `appVersion`, `createDatabase`, `enableCron`, `wordpressMode`, `wordpressUsername`, `wordpressPassword`, `wordpressEmail` |
 | `sites.suspend`, `sites.unsuspend` | `id`; suspension is selected by action, not caller input |
-| `sites.php` | `id`, `version`, optional `databasePassword` for legacy compatibility |
+| `sites.php` | `id`, `version`. For PHP 7.3 or 7.4, supply `databasePasswords` keyed by managed database ID with the current password of each linked database requiring legacy authentication. Omit databases already marked `legacyAuth`. The older `databasePassword` field works when exactly one account needs conversion. |
 | `sites.domain` | `id`, `domain` |
 | `sites.ssl` | `id`, `email`, optional `renew` |
 | `sites.delete` | `id`, exact `domain` confirmation; permanently removes website data using existing panel safeguards; backups are retained |

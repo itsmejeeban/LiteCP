@@ -117,6 +117,30 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(self.binary.read_bytes(), self.current)
         self.assertEqual(self.read_status()['state'], 'failed')
 
+    def test_invalid_config_aborts_before_stop(self):
+        opener = rollback.open_regular
+        def reject_config(path, *args):
+            if path.name == 'config.json':
+                raise ValueError('Invalid config metadata')
+            return opener(path, *args)
+        with patch.object(rollback, 'open_regular', side_effect=reject_config):
+            with self.assertRaisesRegex(ValueError, 'Invalid config metadata'):
+                self.run_restore()
+        self.calls.assert_not_called()
+        self.assertEqual(self.binary.read_bytes(), self.current)
+
+    def test_config_change_after_preflight_restarts_panel(self):
+        with patch.object(rollback, 'copy_retained', side_effect=[None, ValueError('Config changed')]):
+            with self.assertRaisesRegex(RuntimeError, 'previous running panel was restarted'):
+                self.run_restore()
+        self.assertEqual(self.calls.call_args_list[-2:], [
+            call('systemctl', 'stop', *rollback.SERVICES),
+            call('systemctl', 'start', 'litecp'),
+        ])
+        self.health.assert_called_once_with(('127.0.0.1', 9090), '8.0.13')
+        self.assertEqual(self.binary.read_bytes(), self.current)
+        self.assertEqual(self.read_status()['state'], 'failed')
+
     def test_shared_lock_failure_leaves_other_update_status_untouched(self):
         rollback.fcntl.flock.side_effect = BlockingIOError()
         status = self.root / 'panel-update.json'

@@ -14,7 +14,7 @@ import (
 )
 
 var phpSettingDefaults = map[string]string{
-	"memory_limit": "256M", "upload_max_filesize": "128M", "post_max_size": "128M",
+	"memory_limit": "256M", "upload_max_filesize": "64M", "post_max_size": "64M",
 	"max_execution_time": "120", "max_input_time": "60", "max_input_vars": "1000",
 	"display_errors": "Off", "log_errors": "On", "date.timezone": "Asia/Kolkata",
 }
@@ -93,6 +93,44 @@ func mergeCustomPHPSettings(settings map[string]string, custom string) (map[stri
 }
 
 func validatePHPSettings(settings map[string]string) error {
+	return validatePHPSettingsWithDefaults(settings, phpSettingDefaults)
+}
+
+func (s *System) validateSitePHPSettings(ctx context.Context, version string, settings map[string]string) error {
+	// Only a one-sided override depends on the selected FPM runtime.
+	if (settings["post_max_size"] == "") == (settings["upload_max_filesize"] == "") {
+		return validatePHPSettings(settings)
+	}
+	defaults, _, _ := s.phpRuntimeDefaults(ctx, version)
+	return validatePHPSettingsWithDefaults(settings, defaults)
+}
+
+// Inherited PHP quantities may use bytes, K, M or G. The editable fields
+// remain restricted to whole MiB.
+func phpSizeBytes(raw string) (uint64, error) {
+	value := strings.ToUpper(strings.TrimSpace(raw))
+	shift := 0
+	if n := len(value); n > 0 {
+		switch value[n-1] {
+		case 'K':
+			shift = 10
+		case 'M':
+			shift = 20
+		case 'G':
+			shift = 30
+		}
+		if shift != 0 {
+			value = strings.TrimSpace(value[:n-1])
+		}
+	}
+	n, err := strconv.ParseUint(value, 10, 64-shift)
+	if err != nil {
+		return 0, errors.New("Cannot determine the inherited PHP upload limits. Set both upload and POST sizes.")
+	}
+	return n << shift, nil
+}
+
+func validatePHPSettingsWithDefaults(settings, defaults map[string]string) error {
 	customNames := map[string]bool{}
 	for key, value := range settings {
 		if name, _, custom := phpCustomEnvironmentKey(key); custom {
@@ -144,23 +182,35 @@ func validatePHPSettings(settings map[string]string) error {
 			}
 		}
 	}
-	get := func(k string) int {
-		v := settings[k]
-		if v == "" {
-			v = phpSettingDefaults[k]
-		}
-		n, _ := strconv.Atoi(strings.TrimSuffix(v, "M"))
-		return n
+	post, upload := settings["post_max_size"], settings["upload_max_filesize"]
+	if post == "" && upload == "" || defaults == nil && (post == "" || upload == "") {
+		return nil
 	}
-	if get("post_max_size") < get("upload_max_filesize") {
+	if post == "" {
+		post = defaults["post_max_size"]
+	}
+	if upload == "" {
+		upload = defaults["upload_max_filesize"]
+	}
+	maxPost, err := phpSizeBytes(post)
+	if err != nil {
+		return err
+	}
+	maxUpload, err := phpSizeBytes(upload)
+	if err != nil {
+		return err
+	}
+	// An inherited post_max_size of zero disables PHP's POST limit.
+	if maxPost != 0 && maxPost < maxUpload {
 		return fmt.Errorf("post_max_size must be at least upload_max_filesize")
 	}
 	return nil
 }
 
 func phpPoolSettings(settings map[string]string) string {
-	// Imported snapshots must not inject arbitrary pool directives.
-	if validatePHPSettings(settings) != nil {
+	// Check all directives, but do not overwrite a site-specific validation
+	// result by comparing an inherited size against a different runtime.
+	if validatePHPSettingsWithDefaults(settings, nil) != nil {
 		return ""
 	}
 	settings = effectivePHPWorkerSettings(settings)
@@ -189,7 +239,13 @@ func (s *System) phpRuntimeDefaults(ctx context.Context, version string) (map[st
 			if len(values) == len(phpSettingDefaults) {
 				return values, true, disabledFunctions
 			}
-			return phpSettingDefaults, false, disabledFunctions
+			// A missing unrelated directive must not hide the observed sizes.
+			for key, fallback := range phpSettingDefaults {
+				if _, ok := values[key]; !ok {
+					values[key] = fallback
+				}
+			}
+			return values, false, disabledFunctions
 		}
 	}
 	return phpSettingDefaults, false, nil
@@ -290,31 +346,28 @@ func (a *App) sitePHPSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	input.Settings = merged
-	if err := validatePHPSettings(input.Settings); err != nil {
+	if err := a.system.validateSitePHPSettings(r.Context(), site.PHPVersion, input.Settings); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	updated := *site
 	updated.PHPSettings = input.Settings
-	rollback := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		return a.system.ensureSitePHPPool(ctx, *site)
+	save := func() error {
+		if err := a.store.UpdateSite(site.ID, func(value *Site) { value.PHPSettings = input.Settings }); err != nil {
+			return errPHPPoolSave
+		}
+		return nil
 	}
-	if err := a.system.ensureSitePHPPool(r.Context(), updated); err != nil {
+	if err := a.system.applySitePHPPool(r.Context(), updated, site.PHPSettings, save); err != nil {
+		if errors.Is(err, errPHPPoolSave) {
+			writeError(w, 500, "Saving failed. Previous PHP settings restored.")
+			return
+		}
 		if errors.Is(err, errPHPPoolRollback) {
 			writeError(w, 500, "PHP settings failed and runtime recovery needs administrator attention.")
 			return
 		}
 		writeError(w, 502, "PHP settings could not be applied. The previous configuration was retained.")
-		return
-	}
-	if err := a.store.UpdateSite(site.ID, func(value *Site) { value.PHPSettings = input.Settings }); err != nil {
-		if restoreErr := rollback(); restoreErr != nil {
-			writeError(w, 500, "Saving failed; runtime recovery also failed. Check service logs.")
-			return
-		}
-		writeError(w, 500, "Saving failed; previous PHP settings restored.")
 		return
 	}
 	_ = a.store.AddActivity("PHP settings updated", site.Domain, "info")

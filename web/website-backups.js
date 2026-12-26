@@ -1,12 +1,13 @@
 (() => {
  const cp=window.LiteCP,esc=cp.escapeHTML;
  const dialog=document.createElement('dialog');dialog.className='fm-dialog';document.body.append(dialog);
- let siteID='',busy=false,preview=null,popupRequest=0,listRequest=0;
+ let siteID='',retainedSiteID='',busy=false,preview=null,popupRequest=0,listRequest=0;
  const context=()=>({siteID,request:popupRequest});
  const current=active=>active.request===popupRequest&&active.siteID===siteID&&dialog.open;
- const endpoint=(suffix,activeSite=siteID)=>'/api/website-backups'+suffix+'?siteId='+encodeURIComponent(activeSite);
+ const endpoint=(suffix,activeSite=siteID)=>'/api/website-backups'+suffix+'?siteId='+encodeURIComponent(activeSite)+
+   (suffix==='/restore'&&retainedSiteID?'&retainedSiteId='+encodeURIComponent(retainedSiteID):'');
  const hosting=()=>cp.state()?.accessRole==='hosting';
- async function render(active){if(!current(active))return;const request=++listRequest;let data;try{data=await cp.api(endpoint('',active.siteID));}catch(error){if(current(active)&&request===listRequest)throw error;return;}if(!current(active)||request!==listRequest)return;const jobs=data.jobs||[];dialog.querySelectorAll('[data-backup-create]').forEach(button=>button.disabled=busy||jobs.some(job=>job.status==='running'));dialog.querySelector('[data-backup-list]').innerHTML=data.items.length?data.items.map(item=>`<div class="website-backup-row"><div class="website-backup-file"><strong>${esc(item.domain)}-${esc(item.id)}.zip</strong><small>${esc(cp.formatDateTime(item.createdAt))} | ${cp.formatBytes(item.size)} | ${item.remoteOnly?'Remote only':item.remotePath?'Local + remote':'Local'}</small>${(item.warnings||[]).map(warning=>`<small>${esc(warning)}</small>`).join('')}</div><a class="button button-secondary" href="${endpoint('',active.siteID)}&id=${encodeURIComponent(item.id)}">Download</a><button type="button" class="button button-secondary" data-backup-inspect="${esc(item.id)}">${hosting()?'Restore':'Inspect components'}</button>${hosting()?'':`<button type="button" class="button button-secondary" data-backup-restore-full="${esc(item.id)}">Restore website</button>`}<button type="button" class="button button-ghost" data-backup-delete="${esc(item.id)}">Delete</button></div>`).join(''):'<p>No manual ZIP backups yet.</p>';dialog.querySelector('[data-backup-list]').insertAdjacentHTML('afterbegin',jobs.map(job=>`<p role="status"><strong>${esc(job.status)}</strong> — ${esc(job.message)}</p>`).join(''));}
+ async function render(active){if(retainedSiteID||!current(active))return;const request=++listRequest;let data;try{data=await cp.api(endpoint('',active.siteID));}catch(error){if(current(active)&&request===listRequest)throw error;return;}if(!current(active)||request!==listRequest)return;const jobs=data.jobs||[];dialog.querySelectorAll('[data-backup-create]').forEach(button=>button.disabled=busy||jobs.some(job=>job.status==='running'));dialog.querySelector('[data-backup-list]').innerHTML=data.items.length?data.items.map(item=>`<div class="website-backup-row"><div class="website-backup-file"><strong>${esc(item.domain)}-${esc(item.id)}.zip</strong><small>${esc(cp.formatDateTime(item.createdAt))} | ${cp.formatBytes(item.size)} | ${item.remoteOnly?'Remote only':item.remotePath?'Local + remote':'Local'}</small>${(item.warnings||[]).map(warning=>`<small>${esc(warning)}</small>`).join('')}</div><a class="button button-secondary" href="${endpoint('',active.siteID)}&id=${encodeURIComponent(item.id)}">Download</a><button type="button" class="button button-secondary" data-backup-inspect="${esc(item.id)}">${hosting()?'Restore':'Inspect components'}</button>${hosting()?'':`<button type="button" class="button button-secondary" data-backup-restore-full="${esc(item.id)}">Restore website</button>`}<button type="button" class="button button-ghost" data-backup-delete="${esc(item.id)}">Delete</button></div>`).join(''):'<p>No manual ZIP backups yet.</p>';dialog.querySelector('[data-backup-list]').insertAdjacentHTML('afterbegin',jobs.map(job=>`<p role="status"><strong>${esc(job.status)}</strong> â€” ${esc(job.message)}</p>`).join(''));}
  function review(value){
    preview=value;
    const state=cp.state();
@@ -29,7 +30,7 @@
    };
    const mailboxLabels=(value.mailboxes||[]).map(mailbox=>esc(typeof mailbox==='string'?mailbox:mailbox.address));
    const components=[component.operations&&'logs, temporary files and Trash',component.mail&&(customer?'mailboxes (administrator restore)':'mailboxes'),component.dns&&(customer?'DNS zone (administrator restore)':'DNS zone'),component.cron&&(customer?'cron jobs (administrator restore)':'cron jobs')].filter(Boolean);
-   const dnsDetails='Changes apply to the website’s LiteCP-managed DNS zone.'+(Number.isInteger(value.dnsRecords)?' This backup contains '+value.dnsRecords+' DNS record(s).':'');
+   const dnsDetails='Changes apply to the websiteâ€™s LiteCP-managed DNS zone.'+(Number.isInteger(value.dnsRecords)?' This backup contains '+value.dnsRecords+' DNS record(s).':'');
    const cronJobs=(value.cronJobs||[]).map(job=>`<li>${esc(job.name)} <code>${esc(job.schedule)}</code></li>`).join('');
    const builtIn=value.builtInCron;
    const cronDetails='Imported custom commands stay disabled until reviewed.'+
@@ -37,11 +38,11 @@
      (cronJobs?`<ul class="backup-cron-jobs">${cronJobs}</ul>`:'');
    const panel=dialog.querySelector('[data-backup-review]');
    panel.innerHTML=`<h3>Restore inspected backup</h3>
-     <p>${value.files} files · ${cp.formatBytes(value.bytes)} · ${value.databases.length} SQL dump(s). Restore files and databases separately into empty targets. Update your application database credentials if they differ.</p>
+     <p>${value.files} files Â· ${cp.formatBytes(value.bytes)} Â· ${value.databases.length} SQL dump(s). Restore files and databases separately into empty targets. Update your application database credentials if they differ.</p>
      <form data-backup-files>${target}<button class="button button-primary" type="submit">Restore website files</button></form>
      ${components.length?`<p>Archive contains ${components.join(', ')}.</p>`:''}
      ${(component.warnings||[]).map(warning=>`<p role="status">${esc(warning)}</p>`).join('')}
-     ${(value.roots||[]).includes('home')?restoreComponent('home','Restore private files','Existing files stay in place.') : ''}
+     ${value.hasPrivateFiles||(value.roots||[]).includes('home')?restoreComponent('home','Restore private files','Existing files stay in place.') : ''}
      ${component.operations?restoreComponent('trash','Restore Trash','Deleted items return to their Trash view. Logs and temporary files are available inside operations.zip.') : ''}
      ${!state.accessRole&&component.mail?restoreComponent('mail','Restore mailboxes',mailboxLabels.length?'Mailboxes in this backup include '+mailboxLabels.join(', ')+'.':'Review the managed mailboxes before restoring.') : ''}
      ${!state.accessRole&&component.dns?restoreComponent('dns','Restore DNS zone',dnsDetails) : ''}
@@ -60,15 +61,16 @@
    if(!button)return;
    const state=cp.state();
    const customer=hosting();
+   if(customer&&(button.dataset.siteBackup!==state.sites[0]?.id||event.manualID||event.historyID))return;
    siteID=button.dataset.siteBackup;
-   if(customer&&(siteID!==state.sites[0]?.id||event.manualID||event.historyID))return;
+   retainedSiteID=event.retainedSiteId||'';
    popupRequest++;
    busy=false;
    preview=null;
    const active=context();
    const destinations=customer?[]:state.backupDestinations||[];
    const site=(state.sites||[]).find(item=>item.id===siteID);
-   const summary=customer?'Back up your website files, private folders, logs, temporary files, Trash and linked databases. The archive includes your website’s DNS and cron settings where available. Mailboxes are included when an administrator enables mail export.':'Back up website files, linked databases and managed mailboxes, DNS and cron. Generated backups and work files are skipped.';
+   const summary=customer?'Back up your website files, private folders, logs, temporary files, Trash and linked databases. The archive includes your websiteâ€™s DNS and cron settings where available. Mailboxes are included when an administrator enables mail export.':'Back up website files, linked databases and managed mailboxes, DNS and cron. Generated backups and work files are skipped.';
    dialog.innerHTML=`<header><h2>Website backups</h2><button type="button" data-backup-close aria-label="Close">&#215;</button></header>
      <div class="fm-dialog-body"><p>${summary}</p>
        <div class="feature-actions"><button type="button" class="button button-primary" data-backup-create="local">Create backup in local storage</button>
@@ -83,9 +85,15 @@
        </form>`:''}
        <p role="status" data-backup-status></p><div data-backup-list></div><section class="hidden" data-backup-review></section>
      </div>`;
+   if(retainedSiteID){
+     dialog.innerHTML=`<header><h2>Retained website backup</h2><button type="button" data-backup-close aria-label="Close">&#215;</button></header>
+       <div class="fm-dialog-body"><p>This backup belongs to an earlier installation of ${esc(site?.domain||'this website')}. Check each restore target before confirming.</p>
+       <p role="status" data-backup-status>Inspecting backupâ€¦</p><section class="hidden" data-backup-review></section></div>`;
+   }
    dialog.showModal();
    try{
-     await render(active);
+     if(!retainedSiteID)await render(active);
+     if(!current(active))return;
      if(event.manualID){
        const result=await cp.api(endpoint('/restore',active.siteID),{method:'POST',body:{action:'inspect',id:event.manualID}});
        if(current(active)){review(result);dialog.querySelector('[data-backup-status]').textContent='Backup inspected. Select restore targets below.';}
@@ -97,14 +105,14 @@
    }catch(error){if(current(active))dialog.querySelector('[data-backup-status]').textContent=error.message;}
  }
  document.querySelector('#sitesTable').addEventListener('click',openBackupDialog);
- window.addEventListener('litecp:restore-website-zip',event=>openBackupDialog({target:{closest:()=>({dataset:{siteBackup:event.detail.siteId}})},manualID:event.detail.id}));
+ window.addEventListener('litecp:restore-website-zip',event=>openBackupDialog({target:{closest:()=>({dataset:{siteBackup:event.detail.siteId}})},manualID:event.detail.id,retainedSiteId:event.detail.retainedSiteId}));
  window.addEventListener('litecp:restore-history',event=>openBackupDialog({target:{closest:()=>({dataset:{siteBackup:event.detail.siteId}})},historyID:event.detail.id}));
  dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
  dialog.addEventListener('submit',async event=>{event.preventDefault();if(busy)return;const form=event.target,data=new FormData(form);if(!form.reportValidity())return;
  if(form.matches('[data-backup-upload]')){const file=data.get('backup');if(!file||file.size>2*1024*1024*1024){dialog.querySelector('[data-backup-status]').textContent='Select a ZIP no larger than 2 GiB.';return;}await busyAction('Uploading and inspecting backup. Live data is unchanged...',async(status,active)=>{const result=await cp.api(endpoint('/upload',active.siteID),{method:'POST',body:data});if(!current(active))return;review(result);await render(active);if(!current(active))return;status.textContent='Backup uploaded and inspected. Choose what to restore below.';form.reset();});return;}
  if(form.matches('[data-backup-mail-setting]')){
    if(cp.state()?.accessRole)return;
-   await busyAction('Saving the mail export setting…',async(status,active)=>{
+   await busyAction('Saving the mail export settingâ€¦',async(status,active)=>{
      const {enabled}=await cp.api('/api/website-backups/mail-export',{method:'POST',body:{siteId:active.siteID,enabled:data.has('enabled')}});
      if(!current(active))return;
      form.elements.enabled.checked=enabled;
@@ -121,7 +129,7 @@
    if(!targetSiteID||!Object.hasOwn(labels,action)||(!['home','trash'].includes(action)&&cp.state()?.accessRole))return;
    if(!await window.LiteCPDialogs.confirm('Restore '+labels[action]+' for the selected website?'))return;
    if(!current(expected))return;
-   await busyAction('Restoring '+labels[action]+'…',async(status,active)=>{
+   await busyAction('Restoring '+labels[action]+'â€¦',async(status,active)=>{
      const result=await cp.api(endpoint('/restore',active.siteID),{method:'POST',body:{action,stageID:selectedPreview.id,targetSiteID,confirm:true}});
      if(current(active))status.textContent=result?.message||'Restore complete.';
    });

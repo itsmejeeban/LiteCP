@@ -99,7 +99,7 @@ func (a *App) enqueueBackupRun(site Site, destination *BackupDestination, starte
 			if !finish("uploading") {
 				return
 			}
-			path, err := a.system.UploadBackup(ctx, *destination, job.Path)
+			path, err := a.system.uploadVerifiedBackup(ctx, *destination, job.Path, job.Size)
 			if err != nil {
 				job.FailureReason = err.Error()
 				finish("remote failed")

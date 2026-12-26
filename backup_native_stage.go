@@ -94,6 +94,9 @@ func stageNativeBackup(ctx context.Context, source io.Reader, stage string, oute
 		}
 		preview.Files += count
 		preview.Bytes += size
+		if item.root == "home" {
+			preview.HasPrivateFiles = true
+		}
 	}
 	addDump := func(relative string) error {
 		source := filepath.Join(outer, filepath.FromSlash(relative))

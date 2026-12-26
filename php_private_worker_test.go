@@ -71,7 +71,7 @@ func TestPHPCustomEnvironmentInheritanceAndMasking(t *testing.T) {
 
 func TestPHPPoolValidationAndReloadRetainExactPreviousFile(t *testing.T) {
 	old, candidate := []byte("previous pool\n"), []byte("candidate pool\n")
-	for _, failAt := range []string{"validate", "reload"} {
+	for _, failAt := range []string{"validate", "reload", "save"} {
 		t.Run(failAt, func(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "pool.conf")
 			if err := os.WriteFile(target, old, 0600); err != nil {
@@ -91,17 +91,25 @@ func TestPHPPoolValidationAndReloadRetainExactPreviousFile(t *testing.T) {
 			}, func(context.Context) error {
 				reloads++
 				if reloads == 1 {
-					return wantErr
+					if failAt == "reload" {
+						return wantErr
+					}
+					return nil
 				}
 				data, err := os.ReadFile(target)
 				if err != nil || !bytes.Equal(data, old) {
 					t.Fatal("old pool was not restored before recovery reload")
 				}
 				return nil
-			}, func() error { return nil })
+			}, func() error { return nil }, func() error {
+				if failAt != "save" || reloads != 1 {
+					t.Fatal("save must run only after a successful reload")
+				}
+				return wantErr
+			})
 			data, readErr := os.ReadFile(target)
 			if !errors.Is(err, wantErr) || readErr != nil || !bytes.Equal(data, old) ||
-				failAt == "validate" && reloads != 0 || failAt == "reload" && reloads != 2 {
+				failAt == "validate" && reloads != 0 || failAt != "validate" && reloads != 2 {
 				t.Fatalf("unexpected rollback result: %v, reloads %d", err, reloads)
 			}
 		})

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-LITECP_VERSION="8.0.47"
+LITECP_VERSION="9.0.0"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 SOURCE_DIR="$(cd -- "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
 
@@ -458,17 +458,25 @@ fi
 
 
 ADMIN_USERNAME="${LITECP_ADMIN_USERNAME:-admin}"
+first_install_pending=/var/lib/litecp/.first-install-pending
+generated_admin=0
 if [[ ! -f /var/lib/litecp/config.json ]]; then
   info "Initializing the LiteCP administrator"
+  # Track incomplete first-time provisioning without storing a password.
+  (umask 077; : > "$first_install_pending")
   # Generate for every fresh installation, even if an old provisioning password
   # remains in the caller's environment. Never reset an existing administrator.
   set +x # Never expose generated credentials through shell tracing.
   ADMIN_PASSWORD="$(openssl rand -hex 24)"
   [[ ${#ADMIN_PASSWORD} -eq 48 && "${ADMIN_PASSWORD}" != *[!0-9a-f]* ]] || fail "Could not generate a secure administrator password."
   LITECP_DATA_DIR=/var/lib/litecp LITECP_ADMIN_PASSWORD="${ADMIN_PASSWORD}" /usr/local/bin/litecp init --username "${ADMIN_USERNAME}"
+  generated_admin=1
 else
   ADMIN_USERNAME="existing administrator"
   info "Existing LiteCP configuration found; administrator credentials were preserved."
+  if [[ -f "$first_install_pending" ]]; then
+    warn "Resuming interrupted setup. If you did not receive the password, run /usr/local/bin/litecp reset-admin-password after installation."
+  fi
 fi
 unset LITECP_ADMIN_PASSWORD
 
@@ -691,7 +699,11 @@ else
   systemctl enable --now firewalld
 fi
 
-if [[ "${FRESH_INSTALL}" -eq 1 ]]; then
+# Retry an unfinished port change only on the original default listener.
+if (( generated_admin )) || {
+  [[ -f "$first_install_pending" && ! -e /var/lib/litecp/ssh-port ]] &&
+  [[ "$(/usr/sbin/sshd -T | awk '$1=="port"{print $2}')" == 22 ]]
+}; then
   info "Configuring SSH on port 369"
   bash "${SCRIPT_DIR}/configure-ssh-port.sh" 369
 fi
@@ -795,7 +807,12 @@ if [[ -n "${DATABASE_VERSION}" ]]; then
 else
   printf 'Database engine: MySQL (%s package).\n' "${DATABASE_PACKAGE}"
 fi
-if [[ "${FRESH_INSTALL}" -eq 1 ]]; then
+if (( generated_admin )); then
   printf '\nAdministrator password: %s\nSave it now; LiteCP will not display it again.\n' "${ADMIN_PASSWORD}"
+else
+  printf 'Administrator credentials preserved. If the original password was never displayed, run /usr/local/bin/litecp reset-admin-password from the root console.\n'
 fi
 unset ADMIN_PASSWORD
+if [[ -f "$first_install_pending" ]]; then
+  rm -f -- "$first_install_pending"
+fi

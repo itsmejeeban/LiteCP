@@ -185,7 +185,9 @@ def restore(binary, address, previous_version, data_dir, status):
         status('running', 'Restarting LiteCP and verifying the restored version.', 3)
         run('systemctl', 'start', 'litecp')
         verify_running(address, previous_version)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    # Every failed step after stop must attempt recovery, including validation
+    # errors if the configuration changed since preflight.
+    except Exception as error:
         for number in SIGNALS:
             signal.signal(number, signal.SIG_IGN)
         try:
@@ -201,7 +203,7 @@ def restore(binary, address, previous_version, data_dir, status):
             finally:
                 run('systemctl', start_action, 'litecp')
             verify_running(address, current_version)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as recovery_error:
+        except Exception as recovery_error:
             raise RuntimeError(f'{error} The previous running panel could not be recovered ({recovery_error}). Recovery files are in {recovery}.') from None
         raise RuntimeError(f'{error} The previous running panel was restarted.') from None
     finally:
@@ -266,6 +268,13 @@ def main(args):
             address = health_address(metadata)
             with open_regular(root / 'previous-litecp') as binary:
                 verify_binary(binary, metadata['sha256'])
+                # Reject unsafe metadata before downtime. Reopen and validate
+                # the latest file again once the panel is quiescent.
+                try:
+                    with open_regular((data_dir or Path('/var/lib/litecp')) / 'config.json'):
+                        pass
+                except FileNotFoundError:
+                    pass
                 status('running', 'The restore point passed verification.', 1)
                 restore(binary, address, version, data_dir, status)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

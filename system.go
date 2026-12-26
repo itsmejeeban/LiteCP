@@ -826,7 +826,7 @@ func (s *System) RemoveSiteConfig(ctx context.Context, site Site) error {
 	return s.removeSitePHPPool(ctx, site)
 }
 
-func (s *System) ChangeSiteDomain(ctx context.Context, current, updated Site) error {
+func (s *System) ChangeSiteDomain(ctx context.Context, current, updated Site, commit func() error) (result error) {
 	if resourceEnabled(current) {
 		return errors.New("disable resource enforcement before renaming this website; re-enable it after the rename")
 	}
@@ -837,7 +837,7 @@ func (s *System) ChangeSiteDomain(ctx context.Context, current, updated Site) er
 		return errors.New("website identity cannot be changed")
 	}
 	if s.demo {
-		return nil
+		return commit()
 	}
 	oldConfig, oldEnabled := s.nginxPaths(current.Domain)
 	newConfig, newEnabled := s.nginxPaths(updated.Domain)
@@ -846,62 +846,93 @@ func (s *System) ChangeSiteDomain(ctx context.Context, current, updated Site) er
 	} else if newConfig != oldConfig && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect new domain configuration: %w", err)
 	}
+	if newEnabled != "" && newEnabled != oldEnabled {
+		if _, err := os.Lstat(newEnabled); err == nil {
+			return errors.New("the new domain already has an enabled Nginx configuration")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect new enabled website link: %w", err)
+		}
+	}
 	undoHome, err := s.relocateDomainHome(ctx, current, updated)
 	if err != nil {
 		return err
 	}
-	committed := false
+	reloadOriginal := false
 	defer func() {
-		if !committed {
-			undoHome()
+		if result == nil {
+			return
+		}
+		if undoErr := undoHome(); undoErr != nil {
+			result = errors.Join(result, fmt.Errorf("website home rollback failed: %w", undoErr))
+		}
+		// A failed commit occurs after Nginx has activated the new routing.
+		// Reload the previous configuration only after reversing the move.
+		if reloadOriginal {
+			if _, reloadErr := runCommand(context.Background(), 15*time.Second, "systemctl", "reload", "nginx"); reloadErr != nil {
+				result = errors.Join(result, fmt.Errorf("reload original domain routing: %w", reloadErr))
+			}
 		}
 	}()
+	return replaceDomainRouting(oldConfig, oldEnabled, newConfig, newEnabled, []byte(s.nginxConfig(updated)), func() error {
+		if _, err := runCommand(ctx, 15*time.Second, "nginx", "-t"); err != nil {
+			return err
+		}
+		reloadOriginal = true
+		if _, err := runCommand(ctx, 15*time.Second, "systemctl", "reload", "nginx"); err != nil {
+			return err
+		}
+		return commit()
+	})
+}
+
+func replaceDomainRouting(oldConfig, oldEnabled, newConfig, newEnabled string, config []byte, activate func() error) error {
 	suffix := fmt.Sprintf(".renamed-%d", time.Now().UnixNano())
 	archivedConfig := oldConfig + suffix
-	archivedEnabled := oldEnabled + suffix
+	// Debian and Ubuntu include every entry under sites-enabled, even a
+	// renamed symlink. Keep recovery links alongside the inactive configs.
+	archivedEnabled := archivedConfig + ".link"
 	if err := os.Rename(oldConfig, archivedConfig); err != nil {
 		return fmt.Errorf("preserve previous domain configuration: %w", err)
 	}
 	enabledMoved := false
 	if oldEnabled != "" {
 		if err := os.Rename(oldEnabled, archivedEnabled); err != nil && !errors.Is(err, os.ErrNotExist) {
-			_ = os.Rename(archivedConfig, oldConfig)
-			return fmt.Errorf("preserve previous enabled website link: %w", err)
+			return errors.Join(fmt.Errorf("preserve previous enabled website link: %w", err), os.Rename(archivedConfig, oldConfig))
 		} else if err == nil {
 			enabledMoved = true
 		}
 	}
+	createdLink := false
 	rollback := func(cause error) error {
+		var restoreErr error
 		failedConfig := newConfig + suffix + ".failed"
 		if _, err := os.Lstat(newConfig); err == nil {
-			_ = os.Rename(newConfig, failedConfig)
+			restoreErr = os.Rename(newConfig, failedConfig)
 		}
-		if newEnabled != "" {
-			if _, err := os.Lstat(newEnabled); err == nil {
-				_ = os.Rename(newEnabled, newEnabled+suffix+".failed")
-			}
+		if createdLink {
+			restoreErr = errors.Join(restoreErr, os.Rename(newEnabled, failedConfig+".link"))
 		}
-		_ = os.Rename(archivedConfig, oldConfig)
+		restoreErr = errors.Join(restoreErr, os.Rename(archivedConfig, oldConfig))
 		if enabledMoved {
-			_ = os.Rename(archivedEnabled, oldEnabled)
+			restoreErr = errors.Join(restoreErr, os.Rename(archivedEnabled, oldEnabled))
+		}
+		if restoreErr != nil {
+			return errors.Join(cause, fmt.Errorf("domain routing rollback failed: %w", restoreErr))
 		}
 		return cause
 	}
-	if err := writeAtomic(newConfig, []byte(s.nginxConfig(updated)), 0644); err != nil {
+	if err := writeAtomic(newConfig, config, 0644); err != nil {
 		return rollback(fmt.Errorf("write new domain configuration: %w", err))
 	}
 	if newEnabled != "" {
 		if err := os.Symlink(newConfig, newEnabled); err != nil {
 			return rollback(fmt.Errorf("enable new domain configuration: %w", err))
 		}
+		createdLink = true
 	}
-	if _, err := runCommand(ctx, 15*time.Second, "nginx", "-t"); err != nil {
+	if err := activate(); err != nil {
 		return rollback(err)
 	}
-	if _, err := runCommand(ctx, 15*time.Second, "systemctl", "reload", "nginx"); err != nil {
-		return rollback(err)
-	}
-	committed = true
 	return nil
 }
 
@@ -1195,23 +1226,36 @@ php_admin_value[session.save_path] = %s
 }
 
 func (s *System) phpPoolConfigWithTuning(site Site, existing string) string {
+	return s.phpPoolConfigForUpdate(site, existing, nil)
+}
+
+func (s *System) phpPoolConfigForUpdate(site Site, existing string, previousSettings map[string]string) string {
 	desired := s.phpPoolConfig(site)
-	if strings.TrimSpace(site.PHPSettings["memory_limit"]) == "" {
+	// Preserve administrator tuning during reconciliation, but let an
+	// explicit website reset inherit the runtime or low-memory profile.
+	if site.PHPSettings["memory_limit"] == "" && previousSettings["memory_limit"] == "" {
 		desired = preserveFPMDirective(existing, desired, "php_admin_value[memory_limit]")
 	}
 	return preservePoolTuning(existing, desired)
 }
 
 func (s *System) ensureSitePHPPool(ctx context.Context, site Site) error {
+	return s.applySitePHPPool(ctx, site, nil, nil)
+}
+
+func (s *System) applySitePHPPool(ctx context.Context, site Site, previousSettings map[string]string, save func() error) error {
+	if save == nil {
+		save = func() error { return nil }
+	}
 	if s.demo {
-		return nil
+		return save()
 	}
 	s.phpPoolMu.Lock()
 	defer s.phpPoolMu.Unlock()
 	if site.RuntimeUID == 0 || site.RuntimeGID == 0 {
 		return errors.New("website runtime identity is missing")
 	}
-	if err := validatePHPSettings(site.PHPSettings); err != nil {
+	if err := validatePHPSettingsWithDefaults(site.PHPSettings, nil); err != nil {
 		return err
 	}
 	if _, err := s.materializePHPCustomEnvironment(site.PHPSettings); err != nil {
@@ -1225,10 +1269,10 @@ func (s *System) ensureSitePHPPool(ctx context.Context, site Site) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	desired := s.phpPoolConfigWithTuning(site, string(existing))
+	desired := s.phpPoolConfigForUpdate(site, string(existing), previousSettings)
 	if string(existing) == desired {
 		if _, err := os.Stat(s.sitePHPSocket(site)); err == nil {
-			return nil
+			return save()
 		}
 	}
 	legacy := s.usesPHP73Container(site.PHPVersion)
@@ -1268,7 +1312,7 @@ func (s *System) ensureSitePHPPool(ctx context.Context, site Site) error {
 		}
 		return errors.New("website PHP-FPM socket did not become ready")
 	}
-	return replacePHPPoolConfig(ctx, configPath, []byte(desired), validate, reload, sync)
+	return replacePHPPoolConfig(ctx, configPath, []byte(desired), validate, reload, sync, save)
 }
 
 func (s *System) removeSitePHPPool(ctx context.Context, site Site) error {

@@ -379,14 +379,12 @@ func (a *App) tickSnapshotAutomation() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 		snapshotSettingsMu.Unlock()
-		remoteURL, e := a.system.UploadBackup(ctx, cfg.Destination, local)
-		if e == nil && cfg.PendingRemoteOnly {
-			info, statErr := os.Stat(local)
-			if statErr != nil {
-				e = statErr
-			} else {
-				e = a.system.historyRemoteOperation(ctx, &cfg.Destination, Backup{Path: local, RemotePath: remoteURL, Size: info.Size()}, "stat", "")
-			}
+		info, e := os.Lstat(local)
+		if e == nil && !info.Mode().IsRegular() {
+			e = fmt.Errorf("the local snapshot is not a regular file")
+		}
+		if e == nil {
+			_, e = a.system.uploadVerifiedBackup(ctx, cfg.Destination, local, info.Size())
 		}
 		snapshotSettingsMu.Lock()
 		cancel()

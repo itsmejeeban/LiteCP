@@ -8,7 +8,7 @@ function setup(accept=true,terminal='restored',hash='#dashboard',options={}){
  }
  const calls=[],toasts=[],errors=[],confirmations=[],elements=[],events=[],location={hash};
  let inventory=options.items||[],refreshes=0;
- const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,state:()=>({backups:[]}),
+ const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,state:()=>({backups:[],accessRole:options.accessRole}),
   refresh:async()=>{refreshes++;},showToast:(...args)=>toasts.push(args),handleError:error=>errors.push(error.message),
   api:async(path,request)=>{
    calls.push({path,options:request});
@@ -187,4 +187,25 @@ test('inspect components opens the staging flow for an existing website only', a
  assert.deepEqual(h.events.map(event=>event.type),['litecp:restore-history','litecp:restore-website-zip']);
  assert.deepEqual(h.events.map(event=>event.detail.id),['backup-one','zip-one']);
  assert.equal(h.calls.some(call=>call.path.includes('restore-direct')),false);
+});
+
+test('retained ZIP inspection separates the recreated website from the original archive owner',async()=>{
+ const item=backup({kind:'website-zip',siteId:'old-site',inspectionSiteId:'new-site'});
+ const h=setup(true,'restored','#backups/restore',{items:[item]});
+ await h.flush();await h.clickInspect(0);
+ assert.equal(h.events[0].detail.siteId,'new-site');
+ assert.equal(h.events[0].detail.retainedSiteId,'old-site');
+ assert.equal(item.siteId,'old-site');
+ assert.equal(h.calls.some(call=>call.options?.method==='POST'),false);
+});
+
+test('operators cannot inspect retained ZIPs for recreated domains',async()=>{
+ const item=backup({kind:'website-zip',siteId:'old-site',inspectionSiteId:'new-site'});
+ const h=setup(true,'restored','#backups/restore',{items:[item,backup()],accessRole:'operator'});
+ await h.flush();
+ const html=h.elements[0].querySelector('[data-restore-list]').innerHTML;
+ assert.doesNotMatch(html,/data-inspect-backup-index="0"/);
+ assert.match(html,/data-inspect-backup-index="1"/);
+ await h.clickInspect(0);
+ assert.equal(h.events.length,0);
 });

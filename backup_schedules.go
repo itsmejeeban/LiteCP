@@ -333,7 +333,7 @@ func (a *App) runScheduledSiteBackup(ctx context.Context, schedule BackupSchedul
 		if err = a.store.saveBackupRequest(backup, false); err != nil {
 			return err
 		}
-		backup.RemotePath, uploadErr = a.system.UploadBackup(ctx, *destination, backup.Path)
+		backup.RemotePath, uploadErr = a.system.uploadVerifiedBackup(ctx, *destination, backup.Path, backup.Size)
 		if uploadErr != nil {
 			backup.Status = "remote failed"
 			backup.FailureReason = uploadErr.Error()
@@ -353,24 +353,41 @@ func (a *App) runScheduledSiteBackup(ctx context.Context, schedule BackupSchedul
 			return err
 		}
 	}
-	// Administrator explicitly authorizes pruning through the saved retention count.
-	if schedule.Keep > 0 {
-		a.store.mu.RLock()
-		items := append([]Backup{}, a.store.cfg.Backups...)
-		a.store.mu.RUnlock()
-		count := 0
-		for _, old := range items {
-			if old.ScheduleID != schedule.ID || old.SiteID != site.ID || old.Status != "complete" {
-				continue
+	return a.store.pruneScheduledLocalBackups(schedule, site.ID, availableHistoryLocal, func(old Backup) error {
+		// A previous run may have left a local copy after publishing the remote one.
+		if old.RemotePath != "" {
+			destination := a.store.BackupDestinationByID(old.DestinationID)
+			if err := a.system.historyRemoteOperation(ctx, destination, old, "stat", ""); err != nil {
+				return fmt.Errorf("local backup retained because its remote copy could not be verified: %w", err)
 			}
-			count++
-			if count <= schedule.Keep {
-				continue
-			}
-			if err = a.system.RemoveBackupFile(old.Path); err != nil {
-				return err
-			}
-			if err = a.store.RemoveBackups(map[string]bool{old.ID: true}); err != nil {
+		}
+		return a.system.RemoveBackupFile(old.Path)
+	})
+}
+
+// History is newest first. Only actual local archives consume a retention slot.
+func (s *Store) pruneScheduledLocalBackups(schedule BackupSchedule, siteID string, local func(Backup) bool, removeLocal func(Backup) error) error {
+	if schedule.Keep <= 0 {
+		return nil
+	}
+	s.mu.RLock()
+	items := append([]Backup{}, s.cfg.Backups...)
+	s.mu.RUnlock()
+	remaining := schedule.Keep
+	for _, old := range items {
+		if old.ScheduleID != schedule.ID || old.SiteID != siteID || old.Status != "complete" || !local(old) {
+			continue
+		}
+		if remaining > 0 {
+			remaining--
+			continue
+		}
+		if err := removeLocal(old); err != nil {
+			return err
+		}
+		// The path is also the remote object's key, even after local deletion.
+		if old.RemotePath == "" {
+			if err := s.RemoveBackups(map[string]bool{old.ID: true}); err != nil {
 				return err
 			}
 		}

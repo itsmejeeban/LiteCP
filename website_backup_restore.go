@@ -209,16 +209,12 @@ func inspectManualBackupMembers(ctx context.Context, entries []*zip.File, stage 
 	}
 	return preview, nil
 }
-func (a *App) stageWebsiteBackup(ctx context.Context, site Site, backupID string) (MigrationPreview, error) {
+func (a *App) stageWebsiteBackupFrom(ctx context.Context, site Site, backupID, repository string) (MigrationPreview, error) {
 	var preview MigrationPreview
 	if !liveJobIDPattern.MatchString(backupID) {
 		return preview, errors.New("invalid backup ID")
 	}
-	backupRoot := filepath.Join(a.system.websiteBackupsRoot(site), backupID)
-	if _, err := loadWebsiteZIPBackup(filepath.Dir(backupRoot), backupID, site.ID); err != nil {
-		return preview, err
-	}
-	archive, cleanup, err := a.websiteBackupArchive(ctx, filepath.Dir(backupRoot), backupID, site.ID)
+	archive, cleanup, err := a.websiteBackupArchive(ctx, repository, backupID, site.ID)
 	if err != nil {
 		return preview, err
 	}
@@ -373,6 +369,19 @@ type websiteBackupRestoreRequest struct {
 	Confirm                                                      bool
 }
 
+// A recreated domain has a new ID. Resolve its old archive owner separately
+// on every request, including when applying an already inspected component.
+func (a *App) retainedInspectionOwner(r *http.Request, active Site, id string, lookup func(string) (Site, error)) (Site, bool) {
+	if hostingAccountFromRequest(r) != nil || !a.signedInAPIOwner(r) || a.store.SiteByID(id) != nil {
+		return Site{}, false
+	}
+	previous, err := lookup(id)
+	if err != nil || previous.ID != id || previous.Domain != active.Domain {
+		return Site{}, false
+	}
+	return previous, true
+}
+
 func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
 	hosting := hostingAccountFromRequest(r) != nil
 	if a.system.demo && !hosting {
@@ -384,6 +393,20 @@ func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Website not found")
 		return
 	}
+	repository := a.system.websiteBackupsRoot(*sourceSite)
+	if id := r.URL.Query().Get("retainedSiteId"); id != "" {
+		previous, ok := a.retainedInspectionOwner(r, *sourceSite, id, retainedWebsite)
+		if !ok {
+			writeError(w, http.StatusForbidden, "Retained backup is unavailable for this website.")
+			return
+		}
+		sourceSite = &previous
+		repository = filepath.Join(retainedWebsiteDirectory(id), "backups", "manual")
+		if !websiteBackupPathWithoutLinks(repository) {
+			writeError(w, http.StatusNotFound, "Retained backup storage is unavailable.")
+			return
+		}
+	}
 	var input websiteBackupRestoreRequest
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, 400, err.Error())
@@ -394,7 +417,7 @@ func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Action == "inspect" {
-		preview, err := a.stageWebsiteBackup(r.Context(), *sourceSite, input.ID)
+		preview, err := a.stageWebsiteBackupFrom(r.Context(), *sourceSite, input.ID, repository)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -447,6 +470,10 @@ func (a *App) websiteBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Action == "home" {
+		if !preview.HasPrivateFiles && !containsBackupRoot(preview.Roots, "home") {
+			writeError(w, http.StatusBadRequest, "The backup contains no private website files.")
+			return
+		}
 		target := a.store.SiteByID(input.TargetSiteID)
 		if target == nil || siteHome(*target) == "" {
 			writeError(w, 400, "Select a website with a managed home directory")

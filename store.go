@@ -258,15 +258,12 @@ func OpenStore(dataDir string) (*Store, error) {
 			changed = true
 		}
 		if store.cfg.Sites[i].Database != "" {
+			// A restart does not change MySQL authentication. Infer a default
+			// only for old configurations without a managed database record.
 			found := false
-			for databaseIndex := range store.cfg.Databases {
-				if store.cfg.Databases[databaseIndex].Name == store.cfg.Sites[i].Database {
+			for _, database := range store.cfg.Databases {
+				if database.Name == store.cfg.Sites[i].Database {
 					found = true
-					legacy := legacyPHPDatabaseAuth(store.cfg.Sites[i].PHPVersion)
-					if store.cfg.Databases[databaseIndex].LegacyAuth != legacy {
-						store.cfg.Databases[databaseIndex].LegacyAuth = legacy
-						changed = true
-					}
 					break
 				}
 			}

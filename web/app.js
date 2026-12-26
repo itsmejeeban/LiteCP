@@ -271,6 +271,9 @@
     if (path === "/api/sites/php") {
       const site = demoState.sites.find(item => item.id === options.body.id);
       if (site) site.phpVersion = options.body.version;
+      if (site && ["7.3", "7.4"].includes(site.phpVersion)) {
+        demoState.databases.filter(item => item.siteId === site.id).forEach(item => { item.legacyAuth = true; });
+      }
       return { ok: true };
     }
     if (path.startsWith("/api/sites/") && options.method === "DELETE") {
@@ -1255,16 +1258,20 @@
     const restoreSelection = currentState.accessRole === "hosting" ? renderHostingPHP : renderSites;
     select.disabled = true;
     try {
-      let databasePassword = "";
-      const database = currentState.databases.find(item => item.siteId === site.id);
-      if (["7.3", "7.4"].includes(version) && database && !database.legacyAuth) {
-        databasePassword = await window.LiteCPFeatures.askPassword(`Current database password for ${database.username}`, false) || "";
-        if (!databasePassword) {
-          restoreSelection();
-          return;
+      const body = { id: site.id, version };
+      if (["7.3", "7.4"].includes(version)) {
+        const passwords = Object.create(null);
+        for (const db of currentState.databases.filter(item => item.siteId === site.id && !item.legacyAuth)) {
+          const password = await window.LiteCPFeatures.askPassword(`Current password for ${db.username} (database ${db.name})`, false);
+          if (!password) {
+            restoreSelection();
+            return;
+          }
+          passwords[db.id] = password;
         }
+        body.databasePasswords = passwords;
       }
-      await api("/api/sites/php", { method: "POST", body: { id: site.id, version, databasePassword } });
+      await api("/api/sites/php", { method: "POST", body });
       showToast("PHP version changed", `${site.domain} now uses PHP ${version}.`);
       currentState = await api("/api/state");
       renderAll();

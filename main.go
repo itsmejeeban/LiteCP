@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "8.0.47"
+var version = "9.0.0"
 var buildRevision = ""
 
 //go:embed web/*
@@ -1138,9 +1138,10 @@ func (a *App) toggleCron(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		ID               string `json:"id"`
-		Version          string `json:"version"`
-		DatabasePassword string `json:"databasePassword"`
+		ID                string            `json:"id"`
+		Version           string            `json:"version"`
+		DatabasePassword  string            `json:"databasePassword"`
+		DatabasePasswords map[string]string `json:"databasePasswords"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1166,37 +1167,29 @@ func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Choose an installed native PHP 8 runtime for this hosting account.")
 		return
 	}
-	var authenticationChanged bool
-	database := a.store.DatabaseBySiteID(site.ID)
-	if legacyPHPDatabaseAuth(input.Version) && database != nil && !database.LegacyAuth {
-		if err := validateDatabasePassword(input.DatabasePassword); err != nil {
-			writeError(w, http.StatusBadRequest, "Switching a site database to legacy PHP requires its current database password.")
+	if err := a.system.validateSitePHPSettings(r.Context(), input.Version, site.PHPSettings); err != nil {
+		writeError(w, http.StatusBadRequest, "Check the website PHP settings before changing runtime. "+err.Error())
+		return
+	}
+	var changes []phpDatabaseChange
+	if legacyPHPDatabaseAuth(input.Version) {
+		var err error
+		changes, err = a.store.planLegacyPHPDatabases(*site, input.DatabasePassword, input.DatabasePasswords)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		compatibleDatabase := *database
-		compatibleDatabase.LegacyAuth = true
-		if err := a.system.ResetDatabasePassword(r.Context(), compatibleDatabase, input.DatabasePassword); err != nil {
-			writeError(w, http.StatusBadGateway, "Could not make the database compatible with legacy PHP: "+err.Error())
-			return
-		}
-		if err := a.store.UpdateDatabase(database.ID, func(value *ManagedDatabase) { value.LegacyAuth = true }); err != nil {
-			if rollbackErr := a.system.ResetDatabasePassword(context.Background(), *database, input.DatabasePassword); rollbackErr != nil {
-				writeError(w, http.StatusInternalServerError, "Panel state could not be saved, and database-authentication rollback failed: "+rollbackErr.Error())
+		for _, change := range changes {
+			if !a.system.verifyPHPDatabasePassword(r.Context(), change) {
+				writeError(w, http.StatusBadRequest, "Could not verify the current password for database "+change.database.Name+". Check the password and database availability.")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "Database authentication was rolled back because panel state could not be saved.")
-			return
 		}
-		authenticationChanged = true
 	}
-	rollbackAuthentication := func() error {
-		if !authenticationChanged || database == nil {
-			return nil
-		}
-		if err := a.system.ResetDatabasePassword(context.Background(), *database, input.DatabasePassword); err != nil {
-			return err
-		}
-		return a.store.UpdateDatabase(database.ID, func(value *ManagedDatabase) { value.LegacyAuth = database.LegacyAuth })
+	rollbackAuthentication, err := applyPHPDatabaseChanges(r.Context(), changes, a.system.ResetDatabasePassword)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
 	}
 	if err := a.system.SetPHPVersion(r.Context(), *site, input.Version); err != nil {
 		if rollbackErr := rollbackAuthentication(); rollbackErr != nil {
@@ -1229,7 +1222,7 @@ func (a *App) changeSitePHP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.store.UpdateSite(input.ID, func(site *Site) { site.PHPVersion = input.Version }); err != nil {
+	if err := a.store.saveSitePHPVersion(*site, input.Version, changes); err != nil {
 		phpRollbackErr, authRollbackErr := rollbackChange()
 		if phpRollbackErr != nil || authRollbackErr != nil {
 			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Panel state could not be saved, and PHP recovery was incomplete (runtime: %v; database authentication: %v).", phpRollbackErr, authRollbackErr))
@@ -1265,7 +1258,8 @@ func (a *App) changeSiteDomain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
-	if a.isDelegatedHostingHostname(site.Domain) && a.hostingPanelHostnameConflict(r.Host, input.Domain) {
+	delegated := a.isDelegatedHostingHostname(site.Domain)
+	if delegated && a.hostingPanelHostnameConflict(r.Host, input.Domain) {
 		writeError(w, http.StatusConflict, "A delegated hosting domain cannot use the LiteCP panel hostname.")
 		return
 	}
@@ -1279,6 +1273,11 @@ func (a *App) changeSiteDomain(w http.ResponseWriter, r *http.Request) {
 		updated.Root = defaultSiteRoot(input.Domain)
 	}
 	updated.SSL = false
+	if delegated && (!a.system.hostingAccountRuntimeReady(*site) ||
+		!hostingRuntimeEligible(updated) || !hostingRuntimeExclusive(updated, a.store.Sites())) {
+		writeError(w, http.StatusConflict, "Recheck the website’s hosting isolation before changing its domain.")
+		return
+	}
 	if updated.Application != nil {
 		application := *updated.Application
 		application.Certificate = ""
@@ -1304,16 +1303,32 @@ func (a *App) changeSiteDomain(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	if err := a.system.ChangeSiteDomain(r.Context(), *site, updated); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	if err := a.store.UpdateSiteDomain(site.ID, input.Domain, updated.Root); err != nil {
-		if rollbackErr := a.system.ChangeSiteDomain(context.Background(), updated, *site); rollbackErr != nil {
-			writeError(w, http.StatusInternalServerError, "Domain change could not be saved and configuration rollback also failed: "+rollbackErr.Error())
-			return
+	// Keep the original home and Nginx rollback available until both the
+	// delegated runtime and the durable website record have been verified.
+	status := http.StatusBadGateway
+	commit := func() (err error) {
+		status = http.StatusInternalServerError
+		if delegated {
+			marker := a.system.hostingBoundaryPath(*site)
+			if writeAtomic(marker, []byte(hostingBoundaryIdentity(updated)), 0600) != nil {
+				return errors.New("Could not update the hosting identity.")
+			}
+			defer func() {
+				if err != nil && writeAtomic(marker, []byte(hostingBoundaryIdentity(*site)), 0600) != nil {
+					err = errors.Join(err, errors.New("Restoring the previous hosting identity failed."))
+				}
+			}()
+			if !a.system.hostingAccountRuntimeReady(updated) {
+				return errors.New("Could not verify the hosting runtime under the new domain.")
+			}
 		}
-		writeError(w, http.StatusInternalServerError, "Domain change was rolled back because panel state could not be saved.")
+		if err = a.store.UpdateSiteDomain(site.ID, input.Domain, updated.Root); err != nil {
+			return errors.New("The domain change could not be saved.")
+		}
+		return nil
+	}
+	if err := a.system.ChangeSiteDomain(r.Context(), *site, updated, commit); err != nil {
+		writeError(w, status, err.Error())
 		return
 	}
 	a.store.AddActivity("Website domain changed", site.Domain+" changed to "+input.Domain+"; files and database were preserved", "success")

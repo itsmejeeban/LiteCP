@@ -10,8 +10,8 @@ import (
 )
 
 // Relocate only LiteCP-managed homes. Legacy/custom document roots remain intact.
-func (s *System) relocateDomainHome(ctx context.Context, current, updated Site) (func(), error) {
-	noop := func() {}
+func (s *System) relocateDomainHome(ctx context.Context, current, updated Site) (func() error, error) {
+	noop := func() error { return nil }
 	if current.Root == updated.Root {
 		return noop, nil
 	}
@@ -54,34 +54,35 @@ func (s *System) relocateDomainHome(ctx context.Context, current, updated Site) 
 	if err = os.Rename(oldHome, newHome); err != nil {
 		return noop, fmt.Errorf("move website home: %w", err)
 	}
-	undo := func() {
-		_ = os.Rename(newHome, oldHome)
+	undo := func() error {
+		if err := os.Rename(newHome, oldHome); err != nil {
+			return fmt.Errorf("restore previous website home: %w", err)
+		}
+		var restoreErr error
 		if current.RuntimeUID >= 1000 {
-			_ = s.ensureSitePHPPool(context.Background(), current)
+			restoreErr = errors.Join(restoreErr, s.ensureSitePHPPool(context.Background(), current))
 		}
 		if current.Cron {
-			_ = s.SetCron(current, true)
+			restoreErr = errors.Join(restoreErr, s.SetCron(current, true))
 		}
 		if len(jobs) > 0 {
-			_ = s.saveWebsiteCron(current, jobs)
+			restoreErr = errors.Join(restoreErr, s.saveWebsiteCron(current, jobs))
 		}
+		return restoreErr
 	}
 	if updated.RuntimeUID >= 1000 {
 		if err = s.ensureSitePHPPool(ctx, updated); err != nil {
-			undo()
-			return noop, err
+			return noop, errors.Join(err, undo())
 		}
 	}
 	if updated.Cron {
 		if err = s.SetCron(updated, true); err != nil {
-			undo()
-			return noop, err
+			return noop, errors.Join(err, undo())
 		}
 	}
 	if len(jobs) > 0 {
 		if err = s.saveWebsiteCron(updated, updatedJobs); err != nil {
-			undo()
-			return noop, err
+			return noop, errors.Join(err, undo())
 		}
 	}
 	return undo, nil

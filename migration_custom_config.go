@@ -287,7 +287,11 @@ func planGenericMigrationDatabases(public, private string, dumps []string, recre
 			if !found || (recreateEmpty && dump == "") {
 				location := filepath.ToSlash(plan.Path)
 				if plan.Private {
-					location = "private_home/" + location
+					prefix := "private_home/"
+					if filepath.Base(private) == "home" {
+						prefix = "home/"
+					}
+					location = prefix + location
 				}
 				if !recreateEmpty {
 					return fmt.Errorf("configuration %q has %w", location, errMigrationDatabaseDumpMissing)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -16,6 +17,62 @@ import (
 	"strings"
 	"time"
 )
+
+// Verify the exact object before a caller can publish the remote location or
+// remove a local archive. A scheduled destination already includes its run folder.
+func (s *System) uploadVerifiedBackup(ctx context.Context, destination BackupDestination, localPath string, size int64) (string, error) {
+	if size <= 0 {
+		return "", errors.New("cannot verify an empty backup")
+	}
+	remote, err := s.UploadBackup(ctx, destination, localPath)
+	if err != nil || s.demo {
+		return remote, err
+	}
+	record := Backup{Path: localPath, RemotePath: remote, Size: size}
+	if err := s.historyRemoteOperation(ctx, &destination, record, "stat", ""); err != nil {
+		return "", fmt.Errorf("remote verification failed; local backup retained: %w", err)
+	}
+	return remote, nil
+}
+
+// curl emits Content-Length for FTP SIZE. OpenSSH's numeric long listing
+// reports the byte count in the fifth column. Never guess at missing or
+// ambiguous metadata, or include the remote command output in an error.
+func verifyRemoteBackupSize(protocol, remote, output string, expected int64) error {
+	var size string
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		var value string
+		if protocol == "sftp" {
+			if !strings.HasPrefix(line, "-") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 9 || !(strings.HasSuffix(line, " "+remote) || strings.HasSuffix(line, " "+path.Base(remote))) {
+				return errors.New("unexpected SFTP backup listing")
+			}
+			value = fields[4]
+		} else {
+			key, header, ok := strings.Cut(line, ":")
+			if !ok || !strings.EqualFold(key, "Content-Length") {
+				continue
+			}
+			value = strings.TrimSpace(header)
+		}
+		if size != "" || value == "" {
+			return errors.New("ambiguous remote backup size")
+		}
+		size = value
+	}
+	bytes, err := strconv.ParseUint(size, 10, 63)
+	if err != nil || expected <= 0 {
+		return errors.New("remote backup size unavailable")
+	}
+	if int64(bytes) != expected {
+		return fmt.Errorf("remote backup size mismatch (expected %d bytes, received %d)", expected, bytes)
+	}
+	return nil
+}
 
 // Only the exact recorded object at its saved destination may be retrieved or removed.
 func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestination, b Backup, operation, local string) error {
@@ -52,7 +109,11 @@ func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestinatio
 	if d.Protocol == "sftp" {
 		batch := "get " + sftpBatchQuote(remote) + " " + sftpBatchQuote(local) + "\n"
 		if operation == "stat" {
-			batch = "ls -l " + sftpBatchQuote(remote) + "\n"
+			output, err := s.backupSFTPOutput(ctx, *d, password, "ls -ln "+sftpBatchQuote(remote)+"\n")
+			if err != nil {
+				return err
+			}
+			return verifyRemoteBackupSize(d.Protocol, remote, output, b.Size)
 		}
 		if operation == "remove" {
 			batch = "rm " + sftpBatchQuote(remote) + "\n"
@@ -69,13 +130,16 @@ func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestinatio
 		lines[6] = `url = "` + curlConfigEscape(directory) + `"`
 		lines = append(lines, `quote = "DELE `+curlConfigEscape(remote)+`"`, "list-only", `output = "/dev/null"`)
 	} else if operation == "stat" {
-		lines = append(lines, "head", `output = "/dev/null"`)
+		lines = append(lines, "head")
 	} else {
 		lines = append(lines, "max-filesize = "+strconv.FormatInt(b.Size, 10), `output = "`+curlConfigEscape(local)+`"`)
 	}
-	_, err = runCommandInput(ctx, 30*time.Minute, strings.Join(lines, "\n")+"\n", "curl", "--disable", "--config", "-")
+	output, err := runCommandInput(ctx, 30*time.Minute, strings.Join(lines, "\n")+"\n", "curl", "--disable", "--config", "-")
 	if err != nil {
 		return errors.New("Remote backup operation failed: " + strings.ReplaceAll(err.Error(), password, "[redacted]"))
+	}
+	if operation == "stat" {
+		return verifyRemoteBackupSize(d.Protocol, remote, output, b.Size)
 	}
 	return nil
 }

@@ -36,7 +36,7 @@ Browser QA helpers use ignored `output/qa/` subfolders by default. Put dated evi
 
 The public launcher retrieves a GitHub source archive for `main`. The panel updater retrieves the source archive for the chosen stable release tag. Both build from the source root. Preserve the relative paths of the Go package, `web/`, `deploy/`, and installer and service helpers in `scripts/`. Check every `//go:embed` path against the contents of the extracted archive.
 
-For a separately assembled offline bundle, verify its checksum and build it from a clean extraction before distribution. The current [Windows packaging script](../scripts/package-source.ps1) omits the embedded root file `api_action_catalog.json`. Verify that this file and every other build input are present in any offline bundle you distribute.
+For a separately assembled offline bundle, run the [Windows packaging script](../scripts/package-source.ps1) with Go and tar available. It includes the embedded API catalog, extracts the archive, and builds it for Linux amd64 before reporting success. Use `-NoOpen` for unattended checks. Verify the supplied checksum before distribution.
 
 ## Publish a release
 
