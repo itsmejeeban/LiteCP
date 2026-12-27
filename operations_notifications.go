@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -164,6 +166,25 @@ func (v operationsAlert) emailTitle() string {
 }
 
 func operationsEmailSubject(alerts []operationsAlert) string {
+	hostname, _ := os.Hostname()
+	server := alertServerIdentity(hostname, primaryIP())
+	return mime.QEncoding.Encode("UTF-8", operationsEmailSummary(alerts)+" | "+server)
+}
+
+var alertHostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,253}$`)
+
+func alertServerIdentity(hostname, address string) string {
+	if !alertHostnamePattern.MatchString(hostname) {
+		hostname = "Unknown host"
+	}
+	ip := net.ParseIP(address)
+	if ip == nil || !ip.IsGlobalUnicast() {
+		return hostname + " (IP unavailable)"
+	}
+	return hostname + " (" + ip.String() + ")"
+}
+
+func operationsEmailSummary(alerts []operationsAlert) string {
 	// Keep the existing delivery batch. Show each issue once, with a count
 	// for repeated events and an overflow count for a long list of issues.
 	counts := make(map[string]int)
@@ -200,7 +221,7 @@ func operationsEmailSubject(alerts []operationsAlert) string {
 		subject += title
 		remaining -= count
 	}
-	return mime.QEncoding.Encode("UTF-8", subject)
+	return subject
 }
 
 func operationsEmailCandidates(s operationsState, now time.Time) []operationsAlert {

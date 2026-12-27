@@ -102,7 +102,7 @@ func TestOperationsEmailMultipleRecipientsSMTP(t *testing.T) {
 					}
 				} else if !received.dataSeen || !strings.Contains(received.message, "Loopback test only") || !strings.Contains(received.message, "To: undisclosed-recipients:;") {
 					t.Fatal("SMTP sink did not receive the complete notification with recipient privacy")
-				} else if !strings.Contains(received.message, "\r\nSubject: [LiteCP] Administrator sign-in (2) / System snapshot upload failed\r\n") ||
+				} else if !strings.Contains(received.message, "\r\nSubject: [LiteCP] Administrator sign-in (2) / System snapshot upload failed | ") ||
 					strings.Count(received.message, "Source IP:") != 2 {
 					t.Fatal("SMTP message lost the issue summary or individual sign-in details")
 				}

@@ -5,12 +5,30 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
+func TestAlertServerIdentity(t *testing.T) {
+	for _, tc := range []struct{ host, ip, want string }{
+		{"web01.example.test", "192.0.2.40", "web01.example.test (192.0.2.40)"},
+		{"web02", "10.2.3.4", "web02 (10.2.3.4)"},
+		{"web03", "2001:db8::1", "web03 (2001:db8::1)"},
+		{"web04", "127.0.0.1", "web04 (IP unavailable)"},
+		{"bad\r\nBcc: x", "192.0.2.40", "Unknown host (192.0.2.40)"},
+		{"web05", "invalid\r\nBcc: x", "web05 (IP unavailable)"},
+	} {
+		if got := alertServerIdentity(tc.host, tc.ip); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestOperationsEmailSubjects(t *testing.T) {
+	hostname, _ := os.Hostname()
+	server := alertServerIdentity(hostname, primaryIP())
 	settings := operationsSettings{RetentionDays: 14, EmailEnabled: true, EmailFrom: "alerts@example.test", EmailTo: "admin@example.test"}
 	login := operationsAlert{Category: adminLoginAlertCategory, Title: "Administrator signed in", Detail: "Source IP: 192.0.2.15"}
 	backup := operationsAlert{Category: "backup", Title: "Remote backup upload failed"}
@@ -44,7 +62,7 @@ func TestOperationsEmailSubjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			subject, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
-			if err != nil || subject != "[LiteCP] "+tc.want || message.Header.Get("Bcc") != "" {
+			if err != nil || subject != "[LiteCP] "+tc.want+" | "+server || message.Header.Get("Bcc") != "" {
 				t.Fatalf("unexpected subject %q or injected header: %v", subject, err)
 			}
 			if strings.Count(body, "Panel section: ") != len(tc.alerts) {
@@ -157,7 +175,7 @@ func TestOperationFailureAlertsPersistWithoutPrivateContent(t *testing.T) {
 	if err != nil || len(s.Alerts) != 1 || s.Alerts[0].Category != "ftp" || strings.Contains(s.Alerts[0].Detail, "secret") {
 		t.Fatal("Failure event must be deduplicated and sanitized", err)
 	}
-	if got := operationsEmailSubject(s.Alerts); got != "[LiteCP] FTP account operation failed" {
+	if got := operationsEmailSummary(s.Alerts); got != "[LiteCP] FTP account operation failed" {
 		t.Fatalf("unexpected FTP failure subject %q", got)
 	}
 	mergeOperationsAlerts(&s, nil, time.Now().UTC().Add(time.Minute))
