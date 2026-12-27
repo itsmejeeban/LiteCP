@@ -81,7 +81,12 @@ func TestOperationsEmailMultipleRecipientsSMTP(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			err = submitOperationsEmail(ctx, settings, []operationsAlert{{Title: "Audit notification", Detail: "Loopback test only", Severity: "warning"}}, listener.Addr().String())
+			alerts := []operationsAlert{
+				{Category: "snapshot", Title: "System snapshot upload failed", Detail: "Loopback test only", Severity: "warning"},
+				{Category: adminLoginAlertCategory, Title: "Administrator signed in", Detail: "Source IP: 192.0.2.15", Severity: "info"},
+				{Category: adminLoginAlertCategory, Title: "Administrator signed in", Detail: "Source IP: 192.0.2.16", Severity: "info"},
+			}
+			err = submitOperationsEmail(ctx, settings, alerts, listener.Addr().String())
 			if (err != nil) != rejectSecond {
 				t.Fatalf("unexpected submission result: %v", err)
 			}
@@ -97,6 +102,9 @@ func TestOperationsEmailMultipleRecipientsSMTP(t *testing.T) {
 					}
 				} else if !received.dataSeen || !strings.Contains(received.message, "Loopback test only") || !strings.Contains(received.message, "To: undisclosed-recipients:;") {
 					t.Fatal("SMTP sink did not receive the complete notification with recipient privacy")
+				} else if !strings.Contains(received.message, "\r\nSubject: [LiteCP] Administrator sign-in (2) / System snapshot upload failed\r\n") ||
+					strings.Count(received.message, "Source IP:") != 2 {
+					t.Fatal("SMTP message lost the issue summary or individual sign-in details")
 				}
 			case <-ctx.Done():
 				t.Fatal("SMTP sink did not finish")

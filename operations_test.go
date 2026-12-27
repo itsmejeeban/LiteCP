@@ -42,6 +42,9 @@ func TestOperationsAdminLoginAlert(t *testing.T) {
 	if len(queued) != 2 || queued[0].ID == queued[1].ID || queued[0].Category != adminLoginAlertCategory || !strings.Contains(queued[0].Detail, "192.0.2.15") {
 		t.Fatalf("expected a separate alert per successful sign-in, got %+v", queued)
 	}
+	if got := operationsEmailSubject(queued); got != "[LiteCP] Administrator sign-in (2)" {
+		t.Fatalf("unexpected sign-in subject %q", got)
+	}
 	s.Alerts[0].LastEmail = now.Add(-25 * time.Hour)
 	s.Alerts[1].LastEmail = now.Add(-6 * time.Minute)
 	s.Alerts[1].EmailError = "temporary failure"
@@ -141,7 +144,8 @@ func TestOperationsEmailSubmitsToLoopbackSMTP(t *testing.T) {
 	}
 	select {
 	case received := <-message:
-		if !strings.Contains(received, "To: operator@example.test") || !strings.Contains(received, "Fixture alert") {
+		if !strings.Contains(received, "To: operator@example.test") || !strings.Contains(received, "Fixture alert") ||
+			!strings.Contains(received, "\r\nSubject: [LiteCP] Backup verification\r\n") {
 			t.Fatal("Message did not reach the SMTP sink intact")
 		}
 	case <-ctx.Done():

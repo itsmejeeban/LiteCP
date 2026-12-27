@@ -85,14 +85,21 @@ func operationsResourceAlerts(site Site, status resourceRuntimeStatus, history [
 		}
 	}
 	if status.State == "Resource blocked" && status.Reason != "Monitor error" {
-		items = append(items, operationsAlert{ID: "resource-" + site.ID, Category: "resource-limit", Title: "Website resource limit reached", Detail: site.Domain + " is blocked after reaching its " + operationsResourceReason(status.Reason) + " limit. Check the usage history and recovery status.", Severity: "warning", Route: "website-resource-limits"})
+		items = append(items, operationsAlert{ID: "resource-" + site.ID, Category: "resource-limit", Title: resourceLimitTitle(status.Reason), Detail: site.Domain + " is blocked after reaching its " + operationsResourceReason(status.Reason) + " limit. Check the usage history and recovery status.", Severity: "warning", Route: "website-resource-limits"})
 	} else if !lastBlock.IsZero() {
-		items = append(items, operationsAlert{ID: "resource-" + site.ID, Category: "resource-limit", Title: "Website resource limit was reached", Detail: fmt.Sprintf("%s reached its %s limit at %s. Review Resource Limit for its current recovery status.", site.Domain, operationsResourceReason(blockReason), lastBlock.UTC().Format(time.RFC3339)), Severity: "warning", Route: "website-resource-limits"})
+		items = append(items, operationsAlert{ID: "resource-" + site.ID, Category: "resource-limit", Title: resourceLimitTitle(blockReason), Detail: fmt.Sprintf("%s reached its %s limit at %s. Review Resource Limit for its current recovery status.", site.Domain, operationsResourceReason(blockReason), lastBlock.UTC().Format(time.RFC3339)), Severity: "warning", Route: "website-resource-limits"})
 	}
 	if !lastProcess.IsZero() {
 		items = append(items, operationsAlert{ID: "resource-process-" + site.ID, Category: "resource-limit", Title: "Website process limit reached", Detail: fmt.Sprintf("%s was denied additional processes at %s. Review its workload and configured process limit.", site.Domain, lastProcess.UTC().Format(time.RFC3339)), Severity: "warning", Route: "website-resource-limits"})
 	}
 	return items
+}
+
+func resourceLimitTitle(reason string) string {
+	if reason == "CPU" {
+		return "Website CPU limit reached"
+	}
+	return "Website " + operationsResourceReason(reason) + " limit reached"
 }
 
 func operationsResourceReason(reason string) string {
@@ -168,7 +175,12 @@ func (a *App) collectOperationsHealthAlerts(ctx context.Context) []operationsAle
 		if state == "running" || state == "activating" || state == "reloading" {
 			continue
 		}
-		items = append(items, operationsAlert{ID: "service-" + unit, Category: "service-health", Title: "Managed service needs attention", Detail: label + " (" + unit + ") is not confirmed running. Review Services and its service log.", Severity: "critical", Route: "services"})
+		service := unit
+		if strings.HasPrefix(unit, "litecpredis") {
+			// Redis unit names contain an encoded website identifier.
+			service = "Website Redis"
+		}
+		items = append(items, operationsAlert{ID: "service-" + unit, Category: "service-health", Title: service + " service needs attention", Detail: label + " (" + unit + ") is not confirmed running. Review Services and its service log.", Severity: "critical", Route: "services"})
 	}
 	return items
 }

@@ -23,6 +23,9 @@ func TestOperationsResourceAlertsRetainBriefBreaches(t *testing.T) {
 	if !strings.Contains(alerts[0].Detail, "cpu") || strings.Contains(alerts[0].Detail, "disk") {
 		t.Fatalf("stale or future history replaced the recent breach: %+v", alerts[0])
 	}
+	if got := operationsEmailSubject(alerts); got != "[LiteCP] Website CPU limit reached / Website process limit reached" {
+		t.Fatalf("unexpected resource alert subject %q", got)
+	}
 	site.ResourceLimits.Enabled = false
 	if alerts := operationsResourceAlerts(site, resourceRuntimeStatus{}, history, now); len(alerts) != 0 {
 		t.Fatalf("disabled policy generated resource alerts: %+v", alerts)

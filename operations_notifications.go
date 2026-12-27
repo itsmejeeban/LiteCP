@@ -4,58 +4,61 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type alertCategory struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description"`
+	subject     string // Email fallback for generic failures and older saved alerts.
 }
 
 const adminLoginAlertCategory = "admin-login"
 
 var operationsAlertCategories = []alertCategory{
-	{adminLoginAlertCategory, "Administrator sign-ins", "Email when an administrator successfully signs in to the LiteCP panel."},
-	{"backup", "Backup failures", "Scheduled or manual backup creation and remote upload failures."},
-	{"restore", "Restore failures", "Website and folder imports that fail or require review."},
-	{"backup-verification", "Backup integrity", "Retained backups that fail integrity verification."},
-	{"snapshot", "System snapshot failures", "Snapshot creation, upload or restoration failures."},
-	{"migration", "Migration failures", "Failed, interrupted or incomplete server migrations."},
-	{"resource-limit", "Website resource limits", "CPU, memory, disk or process limits reached by a website."},
-	{"resource-enforcement", "Resource enforcement failures", "Website resource isolation or recovery needs attention."},
-	{"server-cpu", "High server CPU", "Server CPU usage reaches 95%."},
-	{"server-memory", "High server memory", "Server RAM usage reaches 90%."},
-	{"server-disk", "Low server disk space", "Server disk usage reaches 90%."},
-	{"service-health", "Service failures", "An expected hosting service is unavailable or an action fails."},
-	{"ssl", "SSL certificates", "Certificate installation failures, invalid certificates and expiry within 14 days."},
-	{"panel-update", "LiteCP update failures", "Panel update or rollback needs attention."},
-	{"system-update", "System update failures", "Operating system updates fail."},
-	{"mail", "Mail configuration failures", "Mailbox, delivery, webmail or mail configuration actions fail."},
-	{"dns", "DNS failures", "DNS zone, resolver or DNS service configuration fails."},
-	{"ftp", "FTP account failures", "FTP account or configuration actions fail."},
-	{"cron", "Cron management failures", "Website cron configuration, scheduling or a manual test fails."},
-	{"application", "Application runtime failures", "PHP, Node.js, Python, Ruby or Redis management fails."},
-	{"database", "Database failures", "Database creation, import, credential or management actions fail."},
-	{"files", "File management failures", "Website or server file management actions fail."},
-	{"security", "Security configuration failures", "Firewall, WAF, CAPTCHA, SELinux or protection configuration fails."},
-	{"malware-scan", "Malware scan failures", "A website or server malware scan fails."},
-	{"malware-detected", "Malware detections", "A scan reports potentially infected files."},
-	{"file-integrity", "File integrity", "A monitored baseline changes or an integrity check fails."},
-	{"panel-operation", "Other panel failures", "Other authenticated administrative operations fail on the server."},
+	{adminLoginAlertCategory, "Administrator sign-ins", "Email when an administrator successfully signs in to the LiteCP panel.", "Administrator sign-in"},
+	{"backup", "Backup failures", "Scheduled or manual backup creation and remote upload failures.", "Backup operation failed"},
+	{"restore", "Restore failures", "Website and folder imports that fail or require review.", "Restore operation failed"},
+	{"backup-verification", "Backup integrity", "Retained backups that fail integrity verification.", "Backup verification failed"},
+	{"snapshot", "System snapshot failures", "Snapshot creation, upload or restoration failures.", "System snapshot operation failed"},
+	{"migration", "Migration failures", "Failed, interrupted or incomplete server migrations.", "Migration failed"},
+	{"resource-limit", "Website resource limits", "CPU, memory, disk or process limits reached by a website.", "Website resource limit reached"},
+	{"resource-enforcement", "Resource enforcement failures", "Website resource isolation or recovery needs attention.", "Resource enforcement failed"},
+	{"server-cpu", "High server CPU", "Server CPU usage reaches 95%.", "High server CPU usage"},
+	{"server-memory", "High server memory", "Server RAM usage reaches 90%.", "High server memory usage"},
+	{"server-disk", "Low server disk space", "Server disk usage reaches 90%.", "Low server disk space"},
+	{"service-health", "Service failures", "An expected hosting service is unavailable or an action fails.", "Service operation failed"},
+	{"ssl", "SSL certificates", "Certificate installation failures, invalid certificates and expiry within 14 days.", "SSL certificate operation failed"},
+	{"panel-update", "LiteCP update failures", "Panel update or rollback needs attention.", "Panel update failed"},
+	{"system-update", "System update failures", "Operating system updates fail.", "System update failed"},
+	{"mail", "Mail configuration failures", "Mailbox, delivery, webmail or mail configuration actions fail.", "Mail configuration failed"},
+	{"dns", "DNS failures", "DNS zone, resolver or DNS service configuration fails.", "DNS configuration failed"},
+	{"ftp", "FTP account failures", "FTP account or configuration actions fail.", "FTP account operation failed"},
+	{"cron", "Cron management failures", "Website cron configuration, scheduling or a manual test fails.", "Cron job operation failed"},
+	{"application", "Application runtime failures", "PHP, Node.js, Python, Ruby or Redis management fails.", "Application runtime operation failed"},
+	{"database", "Database failures", "Database creation, import, credential or management actions fail.", "Database operation failed"},
+	{"files", "File management failures", "Website or server file management actions fail.", "File operation failed"},
+	{"security", "Security configuration failures", "Firewall, WAF, CAPTCHA, SELinux or protection configuration fails.", "Security configuration failed"},
+	{"malware-scan", "Malware scan failures", "A website or server malware scan fails.", "Malware scan failed"},
+	{"malware-detected", "Malware detections", "A scan reports potentially infected files.", "Potential malware detected"},
+	{"file-integrity", "File integrity", "A monitored baseline changes or an integrity check fails.", "File integrity check needs attention"},
+	{"panel-operation", "Other panel failures", "Other authenticated administrative operations fail on the server.", "Panel operation failed"},
 }
 
-func knownAlertCategory(id string) bool {
+func lookupAlertCategory(id string) (alertCategory, bool) {
 	for _, c := range operationsAlertCategories {
 		if c.ID == id {
-			return true
+			return c, true
 		}
 	}
-	return false
+	return alertCategory{}, false
 }
 
 func legacyOperationsCategory(id string) string {
@@ -124,23 +127,80 @@ func validateAlertDelivery(s operationsSettings) error {
 		return fmt.Errorf("Email alerts require a sender and at least one recipient")
 	}
 	for category := range s.AlertRules {
-		if !knownAlertCategory(category) {
+		if _, ok := lookupAlertCategory(category); !ok {
 			return fmt.Errorf("Unknown alert category %q", category)
 		}
 	}
 	return nil
 }
 
+func (v operationsAlert) categoryID() string {
+	if v.Category != "" {
+		return v.Category
+	}
+	return legacyOperationsCategory(v.ID)
+}
+
 func (s operationsSettings) alertEmailEnabled(v operationsAlert) bool {
 	if !s.EmailEnabled {
 		return false
 	}
-	category := v.Category
-	if category == "" {
-		category = legacyOperationsCategory(v.ID)
-	}
-	enabled, configured := s.AlertRules[category]
+	enabled, configured := s.AlertRules[v.categoryID()]
 	return !configured || enabled
+}
+
+func (v operationsAlert) emailTitle() string {
+	// Only short, printable event titles belong in the header. Details can
+	// contain account names, IP addresses and diagnostics.
+	title := strings.TrimSpace(v.Title)
+	if v.Category != adminLoginAlertCategory && title != "" && title != "Administrative operation failed" &&
+		len(title) <= 80 && strings.IndexFunc(title, unicode.IsControl) < 0 && !strings.Contains(title, "=?") {
+		return title
+	}
+	if category, ok := lookupAlertCategory(v.categoryID()); ok {
+		return category.subject
+	}
+	return "Panel notification"
+}
+
+func operationsEmailSubject(alerts []operationsAlert) string {
+	// Keep the existing delivery batch. Show each issue once, with a count
+	// for repeated events and an overflow count for a long list of issues.
+	counts := make(map[string]int)
+	var titles []string
+	for _, alert := range alerts {
+		title := alert.emailTitle()
+		if counts[title] == 0 {
+			// Keep a sign-in visible even when many incidents are queued.
+			if alert.Category == adminLoginAlertCategory {
+				titles = append([]string{title}, titles...)
+			} else {
+				titles = append(titles, title)
+			}
+		}
+		counts[title]++
+	}
+	if len(titles) == 0 {
+		return "[LiteCP] Notification"
+	}
+	subject := "[LiteCP] "
+	remaining := len(alerts)
+	for i, title := range titles {
+		count := counts[title]
+		if count > 1 {
+			title += fmt.Sprintf(" (%d)", count)
+		}
+		if i == 3 || len(subject)+len(title) > 108 {
+			subject += fmt.Sprintf(" +%d more", remaining)
+			break
+		}
+		if i > 0 {
+			subject += " / "
+		}
+		subject += title
+		remaining -= count
+	}
+	return mime.QEncoding.Encode("UTF-8", subject)
 }
 
 func operationsEmailCandidates(s operationsState, now time.Time) []operationsAlert {
@@ -178,8 +238,12 @@ func (a *App) recordAdminLogin(token string, r *http.Request, method string) {
 // browser-independent monitor after a panel restart. Keys identify a job or
 // incident. Callers provide fixed summaries, never raw command output.
 func (a *App) recordOperationsEvent(category, key, title, detail, severity, route string) {
-	if a.system == nil || a.system.dataDir == "" || !knownAlertCategory(category) {
+	definition, known := lookupAlertCategory(category)
+	if a.system == nil || a.system.dataDir == "" || !known {
 		return
+	}
+	if title == "" {
+		title = definition.subject
 	}
 	sum := sha256.Sum256([]byte(category + ":" + key))
 	id := fmt.Sprintf("event-%x", sum[:16])
@@ -283,6 +347,41 @@ func operationsFailureCategory(path string) (string, string) {
 	}
 }
 
+// Use fixed names for known actions. Never put the request path, parameters
+// or response in mail.
+var operationFailureTitles = map[string]string{
+	"/api/access":                   "API access settings failed",
+	"/api/activity-policy":          "Activity policy update failed",
+	"/api/backup-destinations/test": "Backup destination test failed",
+	"/api/developer-mode":           "Developer mode change failed",
+	"/api/files/archive":            "File compression failed",
+	"/api/files/extract":            "Archive extraction failed",
+	"/api/files/upload":             "File upload failed",
+	"/api/files/upload-url":         "File upload from URL failed",
+	"/api/firewall/profiles":        "Firewall profile operation failed",
+	"/api/hosting-accounts":         "Hosting account operation failed",
+	"/api/operators":                "Operator account operation failed",
+	"/api/panel-repair":             "Panel repair failed",
+	"/api/password":                 "Administrator password change failed",
+	"/api/settings":                 "Panel settings update failed",
+	"/api/sites":                    "Website creation failed",
+	"/api/sites/convert-whmcs":      "WHMCS conversion failed",
+	"/api/sites/domain":             "Website domain change failed",
+	"/api/sites/php":                "Website PHP version change failed",
+	"/api/sites/php-health/run":     "PHP health check request failed",
+	"/api/sites/php-settings":       "Website PHP settings update failed",
+	"/api/sites/ssl":                "Website SSL installation failed",
+	"/api/sites/suspension":         "Website suspension change failed",
+	"/api/sites/wordpress/setup":    "WordPress setup failed",
+	"/api/system/hostname":          "Hostname change failed",
+	"/api/system/hostname/address":  "Hostname address update failed",
+	"/api/system/hostname/postfix":  "Postfix hostname update failed",
+	"/api/system/hostname/ssl":      "Hostname SSL operation failed",
+	"/api/system/reboot":            "Server reboot request failed",
+	"/api/website-backups/upload":   "Website backup upload failed",
+	"/api/website-cron/run":         "Website cron run failed",
+}
+
 func (a *App) alertFailedOperation(r *http.Request, status int) {
 	if status < 400 || status == 401 || status == 403 || status == 404 || status == 405 || status == 429 || strings.HasPrefix(r.URL.Path, "/api/operations") {
 		return
@@ -291,7 +390,11 @@ func (a *App) alertFailedOperation(r *http.Request, status int) {
 	// One incident per category/hour bounds repeated failures and excludes
 	// request bodies, query strings, passwords and command diagnostics.
 	key := category + time.Now().UTC().Format("2006-01-02T15")
-	a.recordOperationsEvent(category, key, "Administrative operation failed",
+	title := operationFailureTitles[r.URL.Path]
+	if title == "" && r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/sites/") && category == "panel-operation" {
+		title = "Website removal failed"
+	}
+	a.recordOperationsEvent(category, key, title,
 		fmt.Sprintf("A %s request failed with HTTP %d. Review Recent Activities and the relevant panel section.", r.Method, status),
 		"warning", route)
 }

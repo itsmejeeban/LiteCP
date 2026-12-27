@@ -170,7 +170,7 @@ func (a *App) collectOperationsAlerts(ctx context.Context) []operationsAlert {
 		states := systemdActiveStates(ctx, units)
 		for _, unit := range units {
 			if states[unit+".service"] != "active" {
-				add("service-"+unit, "Service needs attention", unit+" is not confirmed active.", "critical", "services")
+				add("service-"+unit, unit+" service needs attention", unit+" is not confirmed active.", "critical", "services")
 			}
 		}
 		for _, site := range a.store.Sites() {
@@ -179,7 +179,7 @@ func (a *App) collectOperationsAlerts(ctx context.Context) []operationsAlert {
 			}
 			certificate, err := operationsCertificate(filepath.Join("/etc/letsencrypt/live", site.Domain, "fullchain.pem"))
 			if err != nil || !certificateMatchesSite(certificate, site.Domain, time.Now()) {
-				add("ssl-"+site.ID, "Website certificate needs attention", site.Domain+" does not have a currently valid matching managed certificate.", "critical", "website-ssl")
+				add("ssl-"+site.ID, "Website certificate missing or invalid", site.Domain+" does not have a currently valid matching managed certificate.", "critical", "website-ssl")
 			} else if time.Until(certificate.NotAfter) < 14*24*time.Hour {
 				add("ssl-"+site.ID, "Website certificate expires soon", site.Domain+" expires "+certificate.NotAfter.UTC().Format("2006-01-02")+".", "warning", "website-ssl")
 			}
@@ -187,14 +187,28 @@ func (a *App) collectOperationsAlerts(ctx context.Context) []operationsAlert {
 	}
 	for _, b := range a.store.PublicState().Backups {
 		if strings.Contains(b.Status, "failed") || b.Status == "interrupted" {
-			add("backup-"+b.ID, "Backup needs attention", b.Domain+": "+b.Status, "warning", "backups/history")
+			title := "Website backup failed"
+			switch b.Status {
+			case "remote failed":
+				title = "Remote backup upload failed"
+			case "interrupted":
+				title = "Website backup was interrupted"
+			}
+			add("backup-"+b.ID, title, b.Domain+": "+b.Status, "warning", "backups/history")
 		}
 	}
 	for _, j := range a.migrationStatuses() {
 		if j.Status == "failed" || j.Status == "interrupted" || j.Status == "restore-review" || j.Status == "restored-review" || j.Status == "review" || j.Status == "captured" {
-			category, title, route := "migration", "Migration needs review", "migrations/pending"
+			category, operation, route := "migration", "Migration", "migrations/pending"
 			if j.Source.Platform == "backup" {
-				category, title, route = "restore", "Website restore needs review", "backups/restore"
+				category, operation, route = "restore", "Website restore", "backups/restore"
+			}
+			title := operation + " needs review"
+			switch j.Status {
+			case "failed":
+				title = operation + " failed"
+			case "interrupted":
+				title = operation + " was interrupted"
 			}
 			items = append(items, operationsAlert{ID: "migration-" + j.ID, Category: category, Title: title, Detail: "Account " + j.Account + ": open the job details to resolve the pending action.", Severity: "warning", Route: route})
 		}
@@ -256,7 +270,7 @@ func operationsEmailMessage(settings operationsSettings, alerts []operationsAler
 		to = recipients[0]
 	}
 	domain := settings.EmailFrom[strings.LastIndex(settings.EmailFrom, "@")+1:]
-	fmt.Fprintf(&body, "From: %s\r\nTo: %s\r\nSubject: LiteCP administrator alerts (%d)\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n", settings.EmailFrom, to, len(alerts), time.Now().UTC().Format(time.RFC1123Z), id, domain)
+	fmt.Fprintf(&body, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n", settings.EmailFrom, to, operationsEmailSubject(alerts), time.Now().UTC().Format(time.RFC1123Z), id, domain)
 	for _, v := range alerts {
 		fmt.Fprintf(&body, "[%s] %s\n%s\nPanel section: %s\n\n", v.Severity, v.Title, v.Detail, v.Route)
 	}

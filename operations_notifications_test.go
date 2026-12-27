@@ -1,12 +1,70 @@
 package main
 
 import (
+	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestOperationsEmailSubjects(t *testing.T) {
+	settings := operationsSettings{RetentionDays: 14, EmailEnabled: true, EmailFrom: "alerts@example.test", EmailTo: "admin@example.test"}
+	login := operationsAlert{Category: adminLoginAlertCategory, Title: "Administrator signed in", Detail: "Source IP: 192.0.2.15"}
+	backup := operationsAlert{Category: "backup", Title: "Remote backup upload failed"}
+	disk := operationsAlert{ID: "disk"}
+	ssl := operationsAlert{Category: "ssl", Title: "Website certificate expires soon"}
+	for _, tc := range []struct {
+		name   string
+		alerts []operationsAlert
+		want   string
+	}{
+		{"sign-in", []operationsAlert{login}, "Administrator sign-in"},
+		{"manual test", []operationsAlert{{Title: "Notification test"}}, "Notification test"},
+		{"specific event", []operationsAlert{backup}, "Remote backup upload failed"},
+		{"legacy category", []operationsAlert{disk}, "Low server disk space"},
+		{"old generic failure", []operationsAlert{{Category: "database", Title: "Administrative operation failed"}}, "Database operation failed"},
+		{"repeat", []operationsAlert{login, login}, "Administrator sign-in (2)"},
+		{"mixed", []operationsAlert{backup, login, backup}, "Administrator sign-in / Remote backup upload failed (2)"},
+		{"overflow", []operationsAlert{backup, disk, ssl, login, ssl}, "Administrator sign-in / Remote backup upload failed / Low server disk space +2 more"},
+		{"invalid header", []operationsAlert{{Category: "backup", Title: "Backup\r\nBcc: other@example.test"}}, "Backup operation failed"},
+		{"oversized title", []operationsAlert{{Category: "backup", Title: strings.Repeat("a", 2000)}}, "Backup operation failed"},
+		{"encoded header", []operationsAlert{{Category: "ssl", Title: "=?utf-8?Q?Injected?="}}, "SSL certificate operation failed"},
+		{"unicode", []operationsAlert{{Title: "Certificat expiré"}}, "Certificat expiré"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := operationsEmailMessage(settings, tc.alerts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message, err := mail.ReadMessage(strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
+			if err != nil || subject != "[LiteCP] "+tc.want || message.Header.Get("Bcc") != "" {
+				t.Fatalf("unexpected subject %q or injected header: %v", subject, err)
+			}
+			if strings.Count(body, "Panel section: ") != len(tc.alerts) {
+				t.Fatal("batch lost alert details")
+			}
+		})
+	}
+}
+
+func TestOperationsEmailAllCategoriesHaveSubjects(t *testing.T) {
+	seen := map[string]bool{}
+	for _, category := range operationsAlertCategories {
+		alert := operationsAlert{Category: category.ID, Title: "Administrative operation failed"}
+		title := alert.emailTitle()
+		if title == "" || title == alert.Title || title == "Panel notification" || seen[title] {
+			t.Errorf("category %s needs a specific subject, got %q", category.ID, title)
+		}
+		seen[title] = true
+	}
+}
 
 func TestAlertRecipientsAndRules(t *testing.T) {
 	s := operationsSettings{RetentionDays: 14, EmailEnabled: true, EmailFrom: "alerts@example.test", EmailRecipients: []string{"one@example.test", "two@example.test", "ONE@example.test"}, AlertRules: map[string]bool{"backup": false}}
@@ -99,6 +157,9 @@ func TestOperationFailureAlertsPersistWithoutPrivateContent(t *testing.T) {
 	if err != nil || len(s.Alerts) != 1 || s.Alerts[0].Category != "ftp" || strings.Contains(s.Alerts[0].Detail, "secret") {
 		t.Fatal("Failure event must be deduplicated and sanitized", err)
 	}
+	if got := operationsEmailSubject(s.Alerts); got != "[LiteCP] FTP account operation failed" {
+		t.Fatalf("unexpected FTP failure subject %q", got)
+	}
 	mergeOperationsAlerts(&s, nil, time.Now().UTC().Add(time.Minute))
 	if s.Alerts[0].ResolvedAt != nil {
 		t.Fatal("A short-lived failure disappeared before notification")
@@ -107,5 +168,10 @@ func TestOperationFailureAlertsPersistWithoutPrivateContent(t *testing.T) {
 	s, _ = a.readOperations()
 	if len(s.Alerts) != 1 {
 		t.Fatal("Authorization refusal should not generate an operational alert")
+	}
+	a.alertFailedOperation(httptest.NewRequest("PUT", "/api/system/hostname/address?token=private", nil), 500)
+	s, err = a.readOperations()
+	if err != nil || len(s.Alerts) != 2 || s.Alerts[1].emailTitle() != "Hostname address update failed" {
+		t.Fatal("missing specific hostname failure alert", err)
 	}
 }
