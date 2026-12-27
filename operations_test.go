@@ -83,7 +83,7 @@ func TestOperationsEmailFormatsSafeHeaders(t *testing.T) {
 	settings := operationsSettings{RetentionDays: 14, EmailEnabled: true, EmailTo: "operator@example.test", EmailFrom: "alerts@example.test"}
 	body, err := operationsEmailMessage(settings, []operationsAlert{{Title: "Disk usage", Severity: "critical", Detail: "Disk is 95% full."}})
 	if err != nil || !strings.Contains(body, "To: operator@example.test\r\n") ||
-		!strings.Contains(body, "\r\n\r\n[critical] Disk usage") {
+		!strings.Contains(body, "\r\n[critical] Disk usage") {
 		t.Fatalf("Unexpected alert message: %q (%v)", body, err)
 	}
 	settings.EmailFrom += "\r\nBcc: another@example.test"

@@ -4,11 +4,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log"
-	"mime"
 	"net"
 	"net/http"
 	"net/mail"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -165,23 +163,26 @@ func (v operationsAlert) emailTitle() string {
 	return "Panel notification"
 }
 
-func operationsEmailSubject(alerts []operationsAlert) string {
-	hostname, _ := os.Hostname()
-	server := alertServerIdentity(hostname, primaryIP())
-	return mime.QEncoding.Encode("UTF-8", operationsEmailSummary(alerts)+" | "+server)
+type alertServer struct {
+	Hostname string
+	IP       string
+}
+
+func (s alertServer) String() string {
+	return s.Hostname + " (" + s.IP + ")"
 }
 
 var alertHostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,253}$`)
 
-func alertServerIdentity(hostname, address string) string {
+func alertServerIdentity(hostname, address string) alertServer {
 	if !alertHostnamePattern.MatchString(hostname) {
 		hostname = "Unknown host"
 	}
 	ip := net.ParseIP(address)
 	if ip == nil || !ip.IsGlobalUnicast() {
-		return hostname + " (IP unavailable)"
+		return alertServer{hostname, "IP unavailable"}
 	}
-	return hostname + " (" + ip.String() + ")"
+	return alertServer{hostname, ip.String()}
 }
 
 func operationsEmailSummary(alerts []operationsAlert) string {

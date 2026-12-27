@@ -3,7 +3,10 @@ package main
 import (
 	"errors"
 	"mime"
+	"net"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 )
 
@@ -241,7 +244,34 @@ func (a *App) redeemAdminSSOTicket(w http.ResponseWriter, r *http.Request, actio
 		Name: adminSSOPendingCookie, Value: pending, Path: r.URL.Path, Expires: challenge.Expires,
 		MaxAge: int(adminSSOChallengeLifetime / time.Second), HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, http.StatusAccepted, map[string]any{"twoFactorRequired": true, "challenge": reference})
+	hostname, _ := os.Hostname()
+	host, ip := maskedSSOServer(hostname, primaryIP())
+	writeJSON(w, http.StatusAccepted, map[string]any{"twoFactorRequired": true, "challenge": reference, "maskedHostname": host, "maskedIP": ip})
+}
+
+func maskedSSOServer(hostname, address string) (string, string) {
+	host, ip := "Unavailable", "Unavailable"
+	if name := strings.TrimSpace(hostname); name != "" {
+		labels := strings.Split(strings.TrimSuffix(name, "."), ".")
+		for i, label := range labels {
+			chars := []rune(label)
+			if len(chars) > 2 {
+				labels[i] = string(chars[:2]) + "***"
+			} else {
+				labels[i] = "***"
+			}
+		}
+		host = strings.Join(labels, ".")
+	}
+	if addr := net.ParseIP(address); addr != nil {
+		if v4 := addr.To4(); v4 != nil {
+			parts := strings.Split(v4.String(), ".")
+			ip = parts[0] + "." + parts[1] + ".***.***"
+		} else {
+			ip = strings.SplitN(addr.String(), ":", 2)[0] + ":****:****:****:****:****:****:****"
+		}
+	}
+	return host, ip
 }
 
 func ssoBrowserChallengeKey(r *http.Request) (string, bool) {

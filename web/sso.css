@@ -105,3 +105,21 @@ button:disabled {
 }
 
 #sso-factor-error:empty { display: none; }
+
+.sso-card { text-align: center; min-width: 0; }
+#sso-server { white-space: pre-line; overflow-wrap: anywhere; font-size: .875rem; margin-bottom: .625rem; }
+#sso-server:empty { display: none; }
+.otp { position: relative; min-width: 0; }
+.digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(4px, 2vw, 10px); }
+.digits span {
+  display: grid;
+  place-items: center;
+  height: 3.25rem;
+  font: 600 1.5rem monospace;
+  background: var(--canvas);
+  border: 1px solid var(--input-line);
+  border-radius: .5rem;
+}
+.otp input { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: text; }
+.otp:focus-within [data-active] { outline: 2px solid var(--focus); outline-offset: 2px; }
+.otp:has([aria-invalid="true"]) span { border-color: var(--error); }

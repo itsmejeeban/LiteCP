@@ -57,6 +57,7 @@ function setup(pathname, hash, responses) {
   const form = elements.get('sso-factor-form');
   const input = elements.get('sso-factor-code');
   return {
+    elements,
     events,
     calls,
     form,
@@ -70,6 +71,23 @@ function setup(pathname, hash, responses) {
     }
   };
 }
+
+test('both challenge pages show masked server details and clear six digits on submit', async () => {
+  for (const path of ['/api/whmcs/sso', '/api/sso']) {
+    const page = setup(path, '#' + ticket, [
+      {status: 202, body: {twoFactorRequired: true, challenge, maskedHostname: 'we***', maskedIP: '192.0.***.***'}},
+      {status: 200, body: {ok: true}}
+    ]);
+    await flush();
+    assert.equal(page.elements.get('sso-server').textContent, 'Server hostname: we***\nServer IP: 192.0.***.***');
+    const displayed = () => Array.from({length: 6}, (_, i) => page.elements.get('digit-' + i).textContent).join('');
+    page.input.value = '012345';
+    page.input.listeners.get('input')();
+    assert.equal(displayed(), '012345');
+    await page.send('012345');
+    assert.equal(displayed(), '');
+  }
+});
 
 test('both launch addresses clear the fragment and keep one-click sign-in', async () => {
   for (const path of ['/api/whmcs/sso', '/api/sso']) {

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -20,10 +22,42 @@ func TestAlertServerIdentity(t *testing.T) {
 		{"bad\r\nBcc: x", "192.0.2.40", "Unknown host (192.0.2.40)"},
 		{"web05", "invalid\r\nBcc: x", "web05 (IP unavailable)"},
 	} {
-		if got := alertServerIdentity(tc.host, tc.ip); got != tc.want {
+		if got := alertServerIdentity(tc.host, tc.ip).String(); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
 	}
+}
+
+func readAlertBodies(t *testing.T, raw string) (string, string) {
+	t.Helper()
+	message, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, params, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/alternative" {
+		t.Fatal("missing alternative email bodies", err)
+	}
+	reader := multipart.NewReader(message.Body, params["boundary"])
+	var bodies []string
+	for _, want := range []string{"text/plain", "text/html"} {
+		part, err := reader.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if part.Header.Get("Content-Type") != want+"; charset=UTF-8" {
+			t.Fatal(part.Header)
+		}
+		data, err := io.ReadAll(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, string(data))
+	}
+	if _, err := reader.NextPart(); err != io.EOF {
+		t.Fatal("unexpected extra part", err)
+	}
+	return bodies[0], bodies[1]
 }
 
 func TestOperationsEmailSubjects(t *testing.T) {
@@ -62,13 +96,31 @@ func TestOperationsEmailSubjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			subject, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
-			if err != nil || subject != "[LiteCP] "+tc.want+" | "+server || message.Header.Get("Bcc") != "" {
+			if err != nil || subject != "[LiteCP] "+tc.want+" | "+server.String() || message.Header.Get("Bcc") != "" {
 				t.Fatalf("unexpected subject %q or injected header: %v", subject, err)
 			}
-			if strings.Count(body, "Panel section: ") != len(tc.alerts) {
-				t.Fatal("batch lost alert details")
+			plain, html := readAlertBodies(t, body)
+			if strings.Count(html, "<h2 ") != len(tc.alerts) {
+				t.Fatal("batch lost alerts")
+			}
+			for _, part := range []string{plain, html} {
+				if !strings.Contains(part, server.Hostname) || !strings.Contains(part, server.IP) {
+					t.Fatal("missing server identity")
+				}
 			}
 		})
+	}
+}
+
+func TestAlertHTMLEscaping(t *testing.T) {
+	settings := operationsSettings{RetentionDays: 14, EmailEnabled: true, EmailFrom: "alerts@example.test", EmailTo: "admin@example.test"}
+	body, err := operationsEmailMessage(settings, []operationsAlert{{Title: "Backup <failed>", Detail: "<script>test</script>", Route: "backups/history", Severity: "critical"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, html := readAlertBodies(t, body)
+	if !strings.Contains(plain, "Panel section: backups/history") || !strings.Contains(html, "backups/history") || !strings.Contains(html, "Critical") || strings.Contains(html, "<script>") || !strings.Contains(html, "&lt;script&gt;") || !strings.Contains(html, "Backup &lt;failed&gt;") {
+		t.Fatal("unescaped or missing alert content")
 	}
 }
 

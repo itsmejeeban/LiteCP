@@ -7,6 +7,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -270,9 +272,18 @@ func operationsEmailMessage(settings operationsSettings, alerts []operationsAler
 		to = recipients[0]
 	}
 	domain := settings.EmailFrom[strings.LastIndex(settings.EmailFrom, "@")+1:]
-	fmt.Fprintf(&body, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n", settings.EmailFrom, to, operationsEmailSubject(alerts), time.Now().UTC().Format(time.RFC1123Z), id, domain)
-	for _, v := range alerts {
-		fmt.Fprintf(&body, "[%s] %s\n%s\nPanel section: %s\n\n", v.Severity, v.Title, v.Detail, v.Route)
+	hostname, _ := os.Hostname()
+	server := alertServerIdentity(hostname, primaryIP())
+	now := time.Now().UTC()
+	subject := mime.QEncoding.Encode("UTF-8", operationsEmailSummary(alerts)+" | "+server.String())
+	parts := multipart.NewWriter(&body)
+	fmt.Fprintf(&body, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\n", settings.EmailFrom, to, subject, now.Format(time.RFC1123Z), id, domain)
+	fmt.Fprintf(&body, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", parts.Boundary())
+	if err := writeAlertBodies(parts, server, now, alerts); err != nil {
+		return "", err
+	}
+	if err := parts.Close(); err != nil {
+		return "", err
 	}
 	return body.String(), nil
 }

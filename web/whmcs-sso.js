@@ -49,7 +49,24 @@
     codeInput.focus();
   }
 
+  const digits = Array.from({length: 6}, (_, i) => document.getElementById('digit-' + i));
+  function renderDigits() {
+    const active = Math.min(codeInput.selectionStart ?? codeInput.value.length, 5);
+    digits.forEach((box, i) => {
+      box.textContent = codeInput.value[i] || '';
+      if (i === active) box.setAttribute('data-active', '');
+      else box.removeAttribute('data-active');
+    });
+  }
+  for (const event of ['focus', 'keyup', 'select', 'click']) codeInput.addEventListener(event, renderDigits);
+  codeInput.addEventListener('click', event => {
+    const bounds = codeInput.getBoundingClientRect();
+    const i = Math.floor((event.clientX - bounds.left) * 6 / bounds.width);
+    if (event.detail && i >= 0 && i < 6) codeInput.setSelectionRange(i, i + 1);
+    renderDigits();
+  });
   codeInput.addEventListener('input', () => {
+    renderDigits();
     codeError.textContent = '';
     codeInput.removeAttribute('aria-invalid');
   });
@@ -67,6 +84,7 @@
     submit.disabled = true;
     form.setAttribute('aria-busy', 'true');
     codeInput.value = '';
+    renderDigits();
     codeError.textContent = '';
     status.textContent = 'Verifying your code…';
     try {
@@ -107,6 +125,11 @@
                  typeof response.data.challenge === 'string' && response.data.challenge) {
         challenge = response.data.challenge;
         status.textContent = codePrompt;
+        const {maskedHostname, maskedIP} = response.data;
+        if (maskedHostname && maskedIP) {
+          document.getElementById('sso-server').textContent = 'Server hostname: ' + maskedHostname + '\nServer IP: ' + maskedIP;
+        }
+        renderDigits();
         form.hidden = false;
         codeInput.focus();
       } else {

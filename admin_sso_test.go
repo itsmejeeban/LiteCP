@@ -246,3 +246,14 @@ func TestCustomAdminSSOOneClickAndBrowserRoute(t *testing.T) {
 		t.Fatalf("one-click sign-in failed with 2FA disabled: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestMaskedSSOServer(t *testing.T) {
+	host, ip := maskedSSOServer("web01.example.com", "192.0.2.40")
+	if host != "we***.ex***.co***" || ip != "192.0.***.***" {
+		t.Fatal(host, ip)
+	}
+	_, ip = maskedSSOServer("local", "2001:db8::1234")
+	if ip != "2001:****:****:****:****:****:****:****" {
+		t.Fatal(ip)
+	}
+}
