@@ -1,6 +1,14 @@
 import types, importlib.util, pathlib, tempfile, unittest, zipfile, json, hashlib, os
 spec=importlib.util.spec_from_file_location('snapshot',pathlib.Path(__file__).with_name('system-snapshot.py'));s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
 class SnapshotTests(unittest.TestCase):
+ def test_settings_keep_schedule_choice_without_replaying_remote_cleanup(self):
+  settings = {'enabled':True,'scheduleStorage':'remote-only','pending':'old.zip',
+              'pendingRemoteOnly':True,'uploadStatus':'Uploading','destination':{'host':'backup.example'}}
+  captured = json.loads(s.snapshot_settings(json.dumps(settings).encode()))
+  self.assertEqual(captured, {'enabled':False,'scheduleStorage':'remote-only',
+                              'uploadStatus':'','destination':{'host':'backup.example'}})
+  self.assertFalse(json.loads(s.snapshot_settings(b'{}'))['enabled'])
+
  def test_restore_requires_php73_cli_and_fpm(self):
   from unittest.mock import patch
   sites=[{'phpVersion':'7.3'}]
@@ -236,10 +244,11 @@ class SnapshotTests(unittest.TestCase):
    dest.writestr(name,data)
   with self.assertRaisesRegex(ValueError,'Invalid data location'):s.inspect(other)
  def test_snapshot_settings_do_not_replay_source_upload(self):
-  settings=pathlib.Path(s.ROOTS['panel'],'snapshot-settings.json');settings.write_text(json.dumps({'enabled':True,'pending':'old.zip','uploadStatus':'Uploading','destination':{'host':'backup.example'}}),encoding='utf-8')
+  settings=pathlib.Path(s.ROOTS['panel'],'snapshot-settings.json');settings.write_text(json.dumps({'enabled':True,'scheduleStorage':'remote-only','pendingRemoteOnly':True,'pending':'old.zip','uploadStatus':'Uploading','destination':{'host':'backup.example'}}),encoding='utf-8')
   path=s.BASE/'test.zip';s.create(path);s.inspect(path)
   with zipfile.ZipFile(path) as z:captured=json.loads(z.read('data/panel/snapshot-settings.json'))
   self.assertFalse(captured['enabled']);self.assertNotIn('pending',captured);self.assertEqual(captured['destination']['host'],'backup.example')
+  self.assertNotIn('pendingRemoteOnly',captured);self.assertEqual(captured['scheduleStorage'],'remote-only')
   self.assertTrue(json.loads(settings.read_text())['enabled'])
  def test_rejects_corrupt_and_unlisted_members(self):
   path=s.BASE/'test.zip';s.create(path)

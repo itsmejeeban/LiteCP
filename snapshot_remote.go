@@ -25,6 +25,7 @@ type snapshotSettings struct {
 	Destination       BackupDestination `json:"destination"`
 	Cron              string            `json:"cron"`
 	Enabled           bool              `json:"enabled"`
+	ScheduleStorage   string            `json:"scheduleStorage"`
 	LastRun           time.Time         `json:"lastRun"`
 	Pending           string            `json:"pending,omitempty"`
 	UploadStatus      string            `json:"uploadStatus"`
@@ -62,14 +63,44 @@ func (a *App) readSnapshotSettings() (snapshotSettings, error) {
 	var cfg snapshotSettings
 	b, err := os.ReadFile(filepath.Join(a.system.dataDir, "snapshot-settings.json"))
 	if os.IsNotExist(err) {
+		cfg.ScheduleStorage = "local"
 		return cfg, nil
 	}
 	if err != nil {
 		return cfg, err
 	}
 	err = json.Unmarshal(b, &cfg)
+	// Earlier schedules uploaded whenever a destination existed and always
+	// retained the local ZIP. Resolve this before any destination is edited.
+	if cfg.ScheduleStorage == "" {
+		cfg.ScheduleStorage = "local"
+		if cfg.Destination.Host != "" {
+			cfg.ScheduleStorage = "remote"
+		}
+	}
 	return cfg, err
 }
+
+func (cfg snapshotSettings) validateScheduleStorage() error {
+	switch cfg.ScheduleStorage {
+	case "local":
+		return nil
+	case "remote", "remote-only":
+		if !cfg.Enabled {
+			return nil
+		}
+		if strings.TrimSpace(cfg.Destination.Host) == "" {
+			return fmt.Errorf("Configure remote storage or select Local server only for automatic snapshots")
+		}
+		if !supportedSnapshotDestination(cfg.Destination.Protocol) {
+			return fmt.Errorf("Choose SFTP, FTPS or FTP for automatic snapshots")
+		}
+		return validateBackupDestination(cfg.Destination, true)
+	default:
+		return fmt.Errorf("Choose local storage, remote storage or both for automatic snapshots")
+	}
+}
+
 func (a *App) writeSnapshotSettings(cfg snapshotSettings) error {
 	b, err := json.Marshal(cfg)
 	if err != nil {
@@ -113,6 +144,7 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		Password            string            `json:"password"`
 		Cron                string            `json:"cron"`
 		Enabled             bool              `json:"enabled"`
+		ScheduleStorage     string            `json:"scheduleStorage"`
 		UseSavedDestination string            `json:"useSavedDestination"`
 	}
 	if decodeJSON(r, &input) != nil {
@@ -199,6 +231,13 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	cfg.Destination = d
 	cfg.Cron = input.Cron
 	cfg.Enabled = input.Enabled
+	if input.ScheduleStorage != "" {
+		cfg.ScheduleStorage = input.ScheduleStorage
+	}
+	if err := cfg.validateScheduleStorage(); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
 	if err = a.writeSnapshotSettings(cfg); err != nil {
 		writeError(w, 500, "Cannot save snapshot settings")
 		return
@@ -217,7 +256,7 @@ func (a *App) snapshotRemoteNames(ctx context.Context, d BackupDestination) ([]s
 	if d.Protocol == "sftp" {
 		output, err = a.system.backupSFTPOutput(ctx, d, password, "ls -1 "+sftpBatchQuote(path.Clean(d.RemotePath)+"/")+"\n")
 	} else {
-		remote := (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: path.Clean(d.RemotePath) + "/"}).String()
+		remote := backupFTPDirectoryURL(d)
 		lines := []string{"fail", "silent", "show-error", "list-only", "connect-timeout = 20", "max-time = 60", `user = "` + curlConfigEscape(d.Username+":"+password) + `"`, `url = "` + curlConfigEscape(remote) + `"`}
 		if d.Protocol == "ftps" {
 			lines = append(lines, "ssl-reqd")
@@ -247,6 +286,10 @@ func snapshotNamesFromListing(output string) []string {
 	return names
 }
 func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodDelete {
+		a.deleteRemoteSnapshot(w, r, snapshotJobActive, a.snapshotRemoteNames, a.system.historyRemoteOperation)
+		return
+	}
 	snapshotSettingsMu.Lock()
 	cfg, err := a.readSnapshotSettings()
 	snapshotSettingsMu.Unlock()
@@ -266,11 +309,11 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 502, e.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": names})
+		writeJSON(w, 200, remoteSnapshotInventory(cfg.Destination, names))
 		return
 	}
 	if r.Method != http.MethodPost {
-		writeError(w, 405, "Use GET or POST")
+		writeError(w, 405, "Use GET, POST or DELETE")
 		return
 	}
 	var input struct {
@@ -373,54 +416,85 @@ func (a *App) tickSnapshotAutomation() {
 		if !ready {
 			return
 		}
-		cfg.UploadStatus = "Uploading snapshot"
-		if a.writeSnapshotSettings(cfg) != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
-		snapshotSettingsMu.Unlock()
-		info, e := os.Lstat(local)
-		if e == nil && !info.Mode().IsRegular() {
-			e = fmt.Errorf("the local snapshot is not a regular file")
-		}
-		if e == nil {
-			_, e = a.system.uploadVerifiedBackup(ctx, cfg.Destination, local, info.Size())
-		}
-		snapshotSettingsMu.Lock()
-		cancel()
-		cfg.UploadStatus = finishSnapshotUpload(local, cfg.PendingRemoteOnly, e, os.Remove)
-		if e != nil {
-			a.recordOperationsEvent("snapshot", cfg.Pending, "System snapshot upload failed", "The local snapshot was retained. Review remote storage connectivity and upload status.", "warning", "backups/system-snapshot")
-		}
-		cfg.Pending = ""
-		cfg.PendingRemoteOnly = false
-		_ = a.writeSnapshotSettings(cfg)
+		a.uploadPendingSnapshotLocked(cfg, local, a.system.uploadVerifiedBackup)
 		return
 	}
 	now := time.Now()
 	if loc, e := time.LoadLocation(a.store.Settings().Timezone); e == nil {
 		now = now.In(loc)
 	}
-	if !cfg.Enabled || cfg.LastRun.Unix()/60 == now.Unix()/60 || !backupScheduleDue(cfg.Cron, now) {
+	a.startScheduledSnapshot(cfg, now, a.startSnapshotJob)
+}
+
+func (a *App) startScheduledSnapshot(cfg snapshotSettings, now time.Time, start func(context.Context, string, string, string) error) {
+	if !cfg.Enabled || cfg.Pending != "" || cfg.LastRun.Unix()/60 == now.Unix()/60 || !backupScheduleDue(cfg.Cron, now) {
 		return
 	}
 	cfg.LastRun = now
+	name := now.UTC().Format(snapshotNameTimeLayout)
+	err := cfg.validateScheduleStorage()
+	if err == nil {
+		cfg.PendingRemoteOnly = cfg.ScheduleStorage == "remote-only"
+		cfg.UploadStatus = "Local snapshot scheduled"
+		if cfg.ScheduleStorage != "local" {
+			cfg.Pending = name
+			cfg.UploadStatus = "Waiting for snapshot creation"
+		}
+		// Persist the upload intent with the minute claim so a panel restart
+		// during capture cannot silently turn a remote job into a local one.
+		if a.writeSnapshotSettings(cfg) != nil {
+			return
+		}
+		local, _ := snapshotPath(name)
+		err = start(context.Background(), "create", local, "")
+	}
+	if err != nil {
+		cfg.Pending = ""
+		cfg.PendingRemoteOnly = false
+		cfg.UploadStatus = err.Error()
+		_ = a.writeSnapshotSettings(cfg)
+		a.recordOperationsEvent("snapshot", name, "Automatic system snapshot could not start", "Review the snapshot schedule and server service logs.", "warning", "system-snapshot/create")
+	}
+}
+
+// Called with snapshotSettingsMu held. Pending protects this archive while
+// settings reads and unrelated operations continue during a long transfer.
+func (a *App) uploadPendingSnapshotLocked(cfg snapshotSettings, local string, uploadVerified func(context.Context, BackupDestination, string, int64) (string, error)) {
+	cfg.UploadStatus = "Uploading snapshot"
 	if a.writeSnapshotSettings(cfg) != nil {
 		return
 	}
-	name := time.Now().UTC().Format(snapshotNameTimeLayout)
-	local, _ := snapshotPath(name)
-	err = a.startSnapshotJob(context.Background(), "create", local, "")
-	if err != nil {
-		cfg.UploadStatus = err.Error()
-		a.recordOperationsEvent("snapshot", name, "Automatic system snapshot could not start", "Review the snapshot schedule and server service logs.", "warning", "backups/system-snapshot")
-	} else if cfg.Destination.Host != "" {
-		cfg.Pending = name
-		cfg.PendingRemoteOnly = false
-		cfg.UploadStatus = "Waiting for snapshot creation"
-	} else {
-		cfg.UploadStatus = "Local snapshot scheduled"
+	info, err := os.Lstat(local)
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("the local snapshot is not a regular file")
 	}
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
+		snapshotSettingsMu.Unlock()
+		_, err = uploadVerified(ctx, cfg.Destination, local, info.Size())
+		snapshotSettingsMu.Lock()
+		cancel()
+	}
+	var cleanupErr error
+	cfg.UploadStatus = finishSnapshotUpload(local, cfg.PendingRemoteOnly, err, func(filename string) error {
+		current, statErr := os.Lstat(filename)
+		switch {
+		case statErr != nil:
+			cleanupErr = statErr
+		case !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()):
+			cleanupErr = fmt.Errorf("the local snapshot changed during upload")
+		default:
+			cleanupErr = os.Remove(filename)
+		}
+		return cleanupErr
+	})
+	if err != nil {
+		a.recordOperationsEvent("snapshot", cfg.Pending, "System snapshot upload failed", "The local snapshot was retained. Review remote storage connectivity and upload status.", "warning", "system-snapshot/create")
+	} else if cleanupErr != nil {
+		a.recordOperationsEvent("snapshot", cfg.Pending, "Local snapshot cleanup failed", "Remote upload was verified. Check the local ZIP and available disk space.", "warning", "system-snapshot/restore")
+	}
+	cfg.Pending = ""
+	cfg.PendingRemoteOnly = false
 	_ = a.writeSnapshotSettings(cfg)
 }
 

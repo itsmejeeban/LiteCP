@@ -33,7 +33,8 @@
     ["applications", "Python hosting", "Enable Python and select an application runtime", "#applicationFeatures", "python pip flask django version selector"],
     ["applications", "Ruby hosting", "Enable Ruby and select an application runtime", "#applicationFeatures", "ruby rails gem version selector"],
     ["services", "Services", "View and restart hosting services", "", "nginx php fpm mysql mail cron start stop restart"],
-    ["backups/system-snapshot", "System Snapshot", "Create or restore a complete LiteCP data ZIP", "#systemSnapshotPanel", "snapshot full backup restore migration settings websites databases mail"],
+    ["system-snapshot/create", "Create system snapshot", "Create or schedule a complete LiteCP ZIP", "#systemSnapshotPanel", "snapshot full backup automatic schedule settings websites databases mail local remote storage"],
+    ["system-snapshot/restore", "Restore system snapshot", "Inspect, download, delete or restore system snapshots", "#systemSnapshotPanel", "snapshot full backup zip migration upload local remote storage"],
     ["extensions", "PHP extensions", "Search extension packages and filter by PHP version", "#extensionsTable", "install remove modules ioncube redis imagick mbstring curl zip"],
     ["analytics", "Usage graphs", "Live and historical CPU, memory and disk usage", "#usageView", "analytics graph cpu ram memory disk hourly daily weekly monthly"],
     ["disk-usage", "Disk Usages", "Directory-wise managed website storage pie chart", "", "analytics disk directory usage storage pie chart"],
@@ -77,13 +78,18 @@
   let results = [], selected = 0, manual = [], manualLoading = null, highlighted = null, highlightTimer = null;
   const entry = (page,title,description,selector,keywords,group="Features") => ({page,title,description,selector,keywords,group});
   function catalogue() {
-    const items = features.map(item => entry(...item)), seen = new Set(items.map(item => item.page+":"+normalize(item.title)));
+    const state = cp.state();
+    const items = features.filter(([route]) => !state?.accessRole || !route.startsWith("system-snapshot/")).map(item => entry(...item));
+    const seen = new Set(items.map(item => item.page+":"+normalize(item.title)));
     for (const page of document.querySelectorAll("[data-page-view]")) {
       const name = page.dataset.pageView, heading = page.querySelector("h1")?.textContent || name;
       for (const node of page.querySelectorAll("h2, label.field > span:first-child")) {
         const settingsPanel=node.closest("[data-settings-panel]");
         if(node.closest(".hidden,[hidden]")&&!settingsPanel)continue;
-        const targetPage=settingsPanel?"settings/"+settingsPanel.dataset.settingsPanel:name;
+        const snapshot = node.closest("#systemSnapshotPanel");
+        if (snapshot && state?.accessRole) continue;
+        const targetPage = snapshot ? (location.hash === "#system-snapshot/restore" ? "system-snapshot/restore" : "system-snapshot/create")
+          : settingsPanel ? "settings/" + settingsPanel.dataset.settingsPanel : name;
         const title = node.textContent.trim(); if (!title || title.length>100) continue;
         const key = targetPage+":"+normalize(title); if (seen.has(key)) continue; seen.add(key);
         const target = node.closest("label")?.querySelector("input:not([type=hidden]),select,textarea") || node.closest(".panel") || node;
@@ -91,7 +97,6 @@
         items.push({...entry(targetPage,title,heading,"","","Settings"), target});
       }
     }
-    const state = cp.state();
     for (const site of state?.sites || []) items.push({...entry("websites",site.domain,"Website · hosting, SSL, cron, FTP and backups","#sitesTable","domain website","Websites"),domain:site.domain});
     for (const database of state?.databases || []) items.push(entry("databases",database.name,"Database · "+database.username,"#databasesTable","mysql phpmyadmin sql database","Databases"));
     for (const mailbox of state?.mailboxes || []) items.push(entry("email/mailboxes",mailbox.address,"Mailbox · email account","#mailboxesTable","email mailbox webmail","Mailboxes"));

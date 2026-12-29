@@ -52,6 +52,15 @@ test('resource searches open the correct page and website result applies its dom
   ui.query('DNS resolvers');ui.click('DNS resolvers');assert.equal(ui.navigations.at(-1),'settings/dns');
   ui.query('remote backup destinations');ui.click('Remote backup destinations');assert.equal(ui.navigations.at(-1),'backups/add-destination');
 });
+test('system snapshot search goes to the selected subtab and hides owner controls for operators',()=>{
+  const ui=panel();
+  ui.query('system snapshot');ui.click('Create system snapshot');
+  ui.query('system snapshot');ui.click('Restore system snapshot');
+  assert.deepEqual(ui.navigations,['system-snapshot/create','system-snapshot/restore']);
+  const operator=panel({state:{accessRole:'backups'}});
+  operator.query('system snapshot');
+  assert.equal(operator.titles().some(title=>/system snapshot/i.test(title)),false);
+});
 test('keyboard selection, Enter, Escape and Ctrl+K work without invoking settings actions',()=>{
   const ui=panel();ui.query('hosting');assert.equal(ui.input.attributes['aria-expanded'],'true');
   const next=ui.list.children[1].children[0].textContent;ui.key('ArrowDown');assert.equal(ui.list.children[1].attributes['aria-selected'],'true');ui.key('Enter');assert.equal(ui.navigations.length,1);assert.equal(ui.dropdown.hidden,true);

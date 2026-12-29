@@ -74,6 +74,13 @@ func verifyRemoteBackupSize(protocol, remote, output string, expected int64) err
 	return nil
 }
 
+// Match the path used by UploadBackup. A second slash after the host would
+// make curl switch from the FTP login directory to the filesystem root.
+func backupFTPDirectoryURL(d BackupDestination) string {
+	dir := strings.TrimSuffix(path.Clean(d.RemotePath), "/") + "/"
+	return (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: dir}).String()
+}
+
 // Only the exact recorded object at its saved destination may be retrieved or removed.
 func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestination, b Backup, operation, local string) error {
 	if d == nil {
@@ -125,10 +132,11 @@ func (s *System) historyRemoteOperation(ctx context.Context, d *BackupDestinatio
 		lines = append(lines, "ssl-reqd")
 	}
 	if operation == "remove" {
-		// quote executes DELE for this one object; list-only prevents fetching it afterwards.
-		directory := (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: path.Clean(d.RemotePath) + "/"}).String()
-		lines[6] = `url = "` + curlConfigEscape(directory) + `"`
-		lines = append(lines, `quote = "DELE `+curlConfigEscape(remote)+`"`, "list-only", `output = "/dev/null"`)
+		// Enter the same directory as the upload and listing first. Sending
+		// an absolute DELE before CWD can target another FTP directory when
+		// the login starts below the server's filesystem root.
+		lines[6] = `url = "` + curlConfigEscape(backupFTPDirectoryURL(*d)) + `"`
+		lines = append(lines, `quote = "+DELE `+curlConfigEscape(path.Base(remote))+`"`, "list-only", `output = "`+os.DevNull+`"`)
 	} else if operation == "stat" {
 		lines = append(lines, "head")
 	} else {

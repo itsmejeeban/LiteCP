@@ -109,6 +109,7 @@ def capture_file(archive, entry, path, scratch, *, dir_fd=None, data=None, trans
 def snapshot_settings(data):
     settings = json.loads(data)
     settings.pop('pending', None)
+    settings.pop('pendingRemoteOnly', None)
     settings['uploadStatus'] = ''
     settings['enabled'] = False
     return json.dumps(settings).encode('utf-8')

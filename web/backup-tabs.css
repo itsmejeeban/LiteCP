@@ -2,12 +2,48 @@
 .backup-tab-panel[data-backup-panel="restore"],.backup-tab-panel[data-backup-panel="destinations"],.backup-tab-panel[data-backup-panel="history"] {max-width:none;overflow-x:auto;}
 .backup-tab-panel .settings-body {padding:18px;}
 .backup-tab-panel .compact-form-card {margin:0;}
-.snapshot-row {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid #303030;}
-.snapshot-row strong {overflow-wrap:anywhere;flex:1;min-width:160px;}
+.snapshot-row {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--line);}
+.snapshot-row > strong,.snapshot-detail {overflow-wrap:anywhere;flex:1;min-width:160px;}
+.snapshot-detail div {font-size:12px;color:var(--muted);margin-top:4px;}
 .snapshot-progress {margin:14px 0;}
 .snapshot-progress progress:not([hidden]) {display:block;width:100%;max-width:480px;height:12px;accent-color:var(--teal);}
 .snapshot-progress p {margin:6px 0 0;color:var(--muted);}
-[data-backup-panel="system-snapshot"] {max-width:1000px;}
+[data-backup-panel="system-snapshot"] {max-width:1080px;min-width:0;}
+#systemSnapshotPanel [hidden],#systemSnapshotPanel p:empty {display:none;}
+#systemSnapshotPanel :is(p,code) {overflow-wrap:anywhere;}
+#systemSnapshotPanel :is(h2,h3) {font-size:15px;margin:0;}
+#systemSnapshotPanel .snapshot-tabs {display:flex;justify-content:flex-start;gap:8px;flex-wrap:wrap;}
+.snapshot-tabs a {text-decoration:none;}
+.snapshot-inline,.snapshot-actions,.snapshot-list-head,.snapshot-selection,.snapshot-selection label {
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px;
+}
+.snapshot-inline .snapshot-progress {flex-basis:100%;margin:4px 0 0;}
+#systemSnapshotPanel .snapshot-inline {align-items:flex-end;margin:14px 0;}
+#systemSnapshotPanel .snapshot-inline .field {flex:1 1 260px;margin:0;min-width:0;}
+#systemSnapshotPanel .snapshot-inline .button {min-height:36px;}
+#systemSnapshotPanel .snapshot-inline input {max-width:100%;min-width:0;}
+#systemSnapshotPanel .snapshot-configuration h3,.snapshot-list-head {
+  border-top:1px solid var(--line);padding-top:20px;margin:20px 0 14px;
+}
+.snapshot-list-head {justify-content:space-between;}
+.snapshot-selection {
+  padding:10px 12px;border-radius:6px;border:1px solid var(--line);background:var(--surface-soft);
+}
+.snapshot-selection span {font-size:12px;color:var(--muted);}
+.snapshot-selection .button {margin-left:auto;}
+#systemSnapshotPanel input[type=checkbox] {flex:none;width:16px;height:16px;margin:0;cursor:pointer;}
+#systemSnapshotPanel .snapshot-actions .button {flex:none;white-space:nowrap;}
+#systemSnapshotPanel .snapshot-schedule {grid-template-columns:repeat(3,minmax(0,1fr));}
+#systemSnapshotPanel .field :is(select,input) {min-width:0;width:100%;}
+#systemSnapshotPanel [role=status]:is(p) {color:var(--ink);font-size:13px;}
+@media (max-width:900px) {
+  #systemSnapshotPanel .snapshot-schedule {grid-template-columns:minmax(0,1fr);}
+  .snapshot-actions {flex-basis:100%;gap:6px;}
+}
+@media (max-width:600px) {
+  .snapshot-tabs a,.snapshot-inline .button,.snapshot-selection .button {flex-basis:100%;}
+  .snapshot-selection {gap:8px;}
+}
 
 .backup-tab-panel[data-backup-panel="restore"] {width:100%;min-width:0;}
 .backup-tab-panel[data-backup-panel="restore"] > .panel {width:100%;max-width:none;min-width:0;}

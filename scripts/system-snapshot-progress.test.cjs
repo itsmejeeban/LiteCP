@@ -9,7 +9,7 @@ const flush = () => new Promise(setImmediate);
 
 function element(children = {}) {
   return {
-    textContent: '',
+    textContent: '', value: '',
     classList: {toggle() {}},
     closest() { return this; },
     querySelector(selector) { return children[selector]; },
@@ -27,7 +27,7 @@ function setup(savedDestinations = []) {
   const progressText = element();
   const progress = element({progress: bar, p: progressText});
   const uploadInput = Object.assign(element(), {files: [], value: ''});
-  const uploadForm = element({'input[type=file]': uploadInput});
+  const uploadForm = element({'input[type=file]': uploadInput,button: element()});
   uploadForm.append = child => { uploadForm.progress = child; };
   const uploadBar = element();
   const uploadStatus = element();
@@ -36,26 +36,34 @@ function setup(savedDestinations = []) {
     progress: uploadBar, '#snapshotUploadStatus': uploadStatus, '[data-snapshot-upload-percent]': uploadPercent
   });
   const status = element();
-  const list = element();
+  const list = element(), remoteList = element();
+  const createView = Object.assign(element(), {append() {}});
+  const restoreView = Object.assign(element(), {hidden: true});
+  const selection = () => element({'[data-select-all]': element(), '[data-selection-count]': element(), '[data-delete-selected]': element()});
+  const localBar = selection(), remoteBar = selection();
   const settingsFields = [
     'name', 'protocol', 'host', 'port', 'bucket', 'username', 'password', 'remotePath',
-    'hostKeySha256', 'frequency', 'cron'
+    'hostKeySha256', 'frequency', 'cron', 'scheduleStorage'
   ];
-  const settings = {insertAdjacentHTML() {}, elements: Object.fromEntries(settingsFields.map(name => [name, element()]))};
+  const settings = Object.assign(element({'[type=submit]': element()}), {reset() {}, elements: Object.fromEntries(settingsFields.map(name => [name, element()]))});
+  settings.elements.frequency.options = [{value: '0 2 * * *'}, {value: '0 * * * *'}];
   const savedPicker = element();
   const savedDestination = element();
   const useSaved = element();
   const config = element({
     form: settings,
-    '[data-snapshot-transfer]': element(),
-    '[data-snapshot-remote-list]': element(),
-    '[data-snapshot-scan]': element(),
-    '[data-snapshot-host-label]': element(),
-    '[data-snapshot-user-label]': element(),
-    '[data-snapshot-password-label]': element(),
-    '[data-snapshot-path-label]': element()
+    '[data-settings-status]': element()
   });
   const card = element({
+    '[data-snapshot-view="create"]': createView,
+    '[data-snapshot-view="restore"]': restoreView,
+    '[data-snapshot-selection="local"]': localBar,
+    '[data-snapshot-selection="remote"]': remoteBar,
+    '[data-snapshot-transfer]': element(),
+    '[data-snapshot-remote-list]': remoteList,
+    '[data-snapshot-remote-path]': element(),
+    '[data-snapshot-scan-status]': element(),
+    '[data-snapshot-scan]': element(),
     '[data-snapshot-create]': create,
     '[data-snapshot-storage]': storage,
     '[data-snapshot-remote-required]': element(),
@@ -67,7 +75,6 @@ function setup(savedDestinations = []) {
     '[data-snapshot-refresh]': element(),
     '[data-snapshot-upload]': uploadForm
   });
-  card.querySelectorAll = () => [create];
 
   const responses = [];
   const timers = [];
@@ -77,7 +84,8 @@ function setup(savedDestinations = []) {
   const deleted = [];
   const uploads = [];
   const savedChoices = [];
-  let snapshotDestination;
+  let snapshotDestination, savedSchedule = {}, tick;
+  const remoteItems = ['a.zip', 'b.zip', 'other.zip'], remoteDeleted = [], failures = new Set();
   let snapshots = [{name: 'snapshot.zip', size: 1024, createdAt: '2026-12-18T21:07:50Z'}];
   let confirmDelete = false;
   const location = {hash: ''};
@@ -96,10 +104,24 @@ function setup(savedDestinations = []) {
       async api(url, options) {
         if (url.endsWith('/settings')) {
           if (options?.method === 'POST') {
-            savedChoices.push(options.body.useSavedDestination);
-            snapshotDestination = savedDestinations.find(d => d.id === options.body.useSavedDestination);
+            if (options.body.useSavedDestination) {
+              savedChoices.push(options.body.useSavedDestination);
+              snapshotDestination = savedDestinations.find(d => d.id === options.body.useSavedDestination);
+            } else {
+              savedSchedule = options.body;
+              snapshotDestination = savedSchedule.destination;
+            }
           }
-          return {savedDestinations, destination: snapshotDestination};
+          return {...savedSchedule, savedDestinations, destination: snapshotDestination};
+        }
+        if (url.endsWith('/remote')) {
+          if (options?.method === 'DELETE') {
+            assert.equal(options.body.confirm, true);
+            assert.equal(options.body.destinationID, 'target');
+            remoteDeleted.push(options.body.name);
+            remoteItems.splice(remoteItems.indexOf(options.body.name), 1);
+          }
+          return {items: remoteItems, destinationID: 'target', deletable: remoteItems.filter(name => name !== 'other.zip')};
         }
         if (options?.method === 'POST') {
           requests.push(options.body.storage);
@@ -108,6 +130,7 @@ function setup(savedDestinations = []) {
         if (options?.method === 'DELETE') {
           assert.equal(url, '/api/system-snapshots');
           assert.equal(options.body.confirm, true);
+          if (failures.has(options.body.name)) throw new Error('File in use');
           deleted.push(options.body.name);
           snapshots = snapshots.filter(item => item.name !== options.body.name);
           return {};
@@ -133,12 +156,23 @@ function setup(savedDestinations = []) {
     send(data) { this.data = data; }
   }
   vm.runInNewContext(source, {
-    window, document, location, setInterval() {}, setTimeout: callback => timers.push(callback),
+    window, document, location, setInterval(callback) { tick = callback; }, setTimeout: callback => timers.push(callback),
     XMLHttpRequest: UploadRequest, FormData: class extends Map { append(name, value) { this.set(name, value); } }
   });
   return {
     create, progress, bar, progressText, status, list, errors, requests, confirmations, deleted,
-    savedPicker, savedDestination, useSaved, storage, savedChoices,
+    savedPicker, savedDestination, useSaved, storage, savedChoices, settings,
+    createView, restoreView, localBar, remoteBar, remoteList, remoteDeleted, failures,
+    configure(destination) { snapshotDestination = destination; },
+    schedule: () => savedSchedule,
+    transfer: card.querySelector('[data-snapshot-transfer]'),
+    async tick(response) {
+      if (response) responses.push(response);
+      await tick();
+    },
+    removeLocal() { snapshots = []; },
+    add(names) { snapshots.push(...names.map(name => ({name, size: 100}))); },
+    confirm(value) { confirmDelete = value; },
     uploadForm, uploadInput, uploadProgress, uploadBar, uploadStatus, uploadPercent, uploads,
     startUpload() {
       uploadInput.files = [{name: 'local.zip'}];
@@ -157,10 +191,10 @@ function setup(savedDestinations = []) {
       const button = {dataset: {snapshotDelete: 'snapshot.zip'}, closest() { return {remove() {}}; }};
       await list.onclick({target: {closest: selector => selector === '[data-snapshot-delete]' ? button : null}});
     },
-    async navigate(response) {
+    async navigate(response, route = 'system-snapshot/restore') {
       responses.push(response);
-      location.hash = '#backups/system-snapshot';
-      window.LiteCPFeatures.navigate('backups/system-snapshot');
+      location.hash = '#' + route;
+      window.LiteCPFeatures.navigate(route);
       await flush();
     },
     async start() {
@@ -185,6 +219,111 @@ function setup(savedDestinations = []) {
   };
 }
 
+test('automatic destination is independent of manual storage and survives saved destination setup', async () => {
+  const page = setup([{id:'saved', name:'Remote', protocol:'sftp', host:'storage.example.test', port:'22', remotePath:'/store'}]);
+  await page.navigate({state:'idle'}, 'system-snapshot/create');
+  assert.equal(page.createView.hidden, false);
+  assert.equal(page.restoreView.hidden, true);
+  const form = page.settings, f = form.elements;
+  f.frequency.value = '0 2 * * *';
+  f.frequency.onchange();
+  f.scheduleStorage.value = 'remote-only';
+  f.scheduleStorage.onchange();
+  assert.equal(page.savedPicker.hidden, false);
+  page.savedDestination.value = 'saved';
+  page.savedDestination.onchange();
+  await page.useSaved.onclick();
+  assert.equal(f.scheduleStorage.value, 'remote-only');
+  assert.equal(f.cron.value, '0 2 * * *');
+  for (const mode of ['remote-only', 'remote', 'local']) {
+    f.scheduleStorage.value = mode;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(page.schedule().scheduleStorage, mode);
+    assert.equal(page.schedule().enabled, true);
+    assert.equal(page.storage.value, 'local');
+  }
+  await page.navigate({state:'idle'});
+  assert.equal(page.createView.hidden, true);
+  assert.equal(page.restoreView.hidden, false);
+  assert.deepEqual(page.errors, []);
+});
+
+test('background upload locks destructive actions and refreshes after verified remote-only cleanup', async () => {
+  const page = setup();
+  page.configure({protocol:'sftp',host:'storage.example.test',port:22,remotePath:'/store'});
+  Object.assign(page.schedule(), {pending:'snapshot.zip',uploadStatus:'Uploading snapshot'});
+  await page.navigate({state:'complete',action:'create'});
+  assert.equal(page.create.disabled,true);
+  assert.equal(page.localBar.querySelector('[data-select-all]').disabled,true);
+  assert.equal(page.remoteBar.querySelector('[data-select-all]').disabled,true);
+  await page.clickDelete(true);
+  assert.deepEqual(page.confirmations,[]);
+  page.removeLocal();
+  Object.assign(page.schedule(), {pending:'',uploadStatus:'Uploaded successfully; stored on remote server only'});
+  await page.tick();
+  assert.equal(page.create.disabled,false);
+  assert.match(page.list.innerHTML,/No system snapshots yet/);
+  assert.match(page.transfer.textContent,/remote server only/);
+});
+
+test('polling an automatic local job preserves unsaved changes to the schedule', async () => {
+  const page = setup();
+  Object.assign(page.schedule(),{lastRun:'2026-12-28T02:00:00Z',scheduleStorage:'local'});
+  await page.navigate({state:'idle'},'system-snapshot/create');
+  page.settings.elements.scheduleStorage.value='remote-only';
+  page.schedule().lastRun='2026-12-29T02:00:00Z';
+  await page.tick({state:'running',action:'create'});
+  assert.equal(page.create.disabled,true);
+  assert.match(page.progressText.textContent,/Creating system snapshot/);
+  await page.poll({state:'complete',action:'create'});
+  assert.equal(page.create.disabled,false);
+  assert.equal(page.settings.elements.scheduleStorage.value,'remote-only');
+});
+
+test('multi-delete is confirmed once, cancels safely and leaves failed local ZIPs selected', async () => {
+  const page = setup();
+  page.add(['second.zip','third.zip']);
+  await page.navigate({state:'idle'});
+  const all = page.localBar.querySelector('[data-select-all]');
+  const remove = page.localBar.querySelector('[data-delete-selected]');
+  all.checked = true;
+  all.onchange();
+  page.list.onchange({target: {closest: () => ({value:'second.zip',checked:false})}});
+  assert.equal(all.indeterminate, true);
+  await remove.onclick();
+  assert.match(page.confirmations[0], /2 local snapshots/);
+  assert.doesNotMatch(page.confirmations[0], /second.zip/);
+  assert.deepEqual(page.deleted, []);
+  page.confirm(true);
+  page.failures.add('snapshot.zip');
+  await remove.onclick();
+  assert.deepEqual(page.deleted, ['third.zip']);
+  assert.match(page.status.textContent, /1 of 2.*File in use/);
+  assert.equal(all.indeterminate, true);
+  page.failures.clear();
+  await remove.onclick();
+  assert.deepEqual(page.deleted, ['third.zip','snapshot.zip']);
+  assert.equal(remove.disabled, true);
+  assert.deepEqual(page.remoteDeleted, []);
+});
+
+test('remote Select all only removes eligible ZIPs on the scanned destination', async () => {
+  const page = setup();
+  page.configure({protocol:'sftp',host:'storage.example.test',port:22,remotePath:'/store'});
+  page.add(['a.zip']);
+  await page.navigate({state:'idle'});
+  const all = page.remoteBar.querySelector('[data-select-all]');
+  all.checked = true;
+  all.onchange();
+  page.confirm(true);
+  await page.remoteBar.querySelector('[data-delete-selected]').onclick();
+  assert.match(page.confirmations[0], /2 remote snapshots.*storage.example.test/);
+  assert.deepEqual(page.remoteDeleted, ['a.zip','b.zip']);
+  assert.deepEqual(page.deleted, []);
+  assert.match(page.remoteList.innerHTML,/other\.zip/);
+  assert.equal(page.remoteBar.hidden, true);
+});
+
 test('snapshot rows show their creation date and time', async () => {
   const page = setup();
   await page.navigate({state: 'idle'});
@@ -193,7 +332,7 @@ test('snapshot rows show their creation date and time', async () => {
 
 test('remote mode stays selected while enabling a saved destination', async () => {
   const page = setup([{id: 'sftp-fixture', name: 'Storage', host: 'backup.example.test'}]);
-  await page.navigate({state: 'idle'});
+  await page.navigate({state: 'idle'}, 'backups/system-snapshot');
   assert.equal(page.savedPicker.hidden, true);
   page.storage.value = 'remote-only';
   page.storage.onchange();
@@ -226,6 +365,7 @@ test('manual creation shows indeterminate progress until the server completes', 
   assert.equal(page.bar.value, 100);
   assert.equal(page.progressText.textContent, 'System snapshot created.');
   assert.equal(page.create.disabled, false);
+  await page.navigate({state: 'idle'});
   assert.match(page.list.innerHTML, /snapshot\.zip/);
 });
 
