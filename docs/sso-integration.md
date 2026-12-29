@@ -6,11 +6,17 @@ Use LiteCP 8.0.21 or later. The `sso.admin_login` permission appears under **API
 
 ## Create a credential
 
-1. Sign in to LiteCP as the primary owner. In **API → API Rule**, create a rule containing `sso.admin_login`. Starting in LiteCP 8.0.23, you can also select **Dashboard metrics** (`panel.overview.metrics.get`) in that rule if the app needs CPU, memory, disk, or uptime data.
-2. In **API → API Credential**, generate a credential and assign only that rule. In **Allowed IP addresses / CIDRs**, enter the PHP server's outbound IP as LiteCP sees it. Use a single host address when possible, such as `203.0.113.10/32` or `2001:db8::10/128`. LiteCP requires a source IP restriction for custom SSO and rejects unrestricted ranges.
+1. Sign in to LiteCP as the primary owner. In **API → API Rule**, create or edit a custom SSO rule. Select `sso.admin_login` individually and add any other available actions the app needs. For example, select `panel.system_snapshots.settings.get` to read snapshot settings without granting restore access.
+2. In **API → API Credential**, assign the SSO rule and any additional rules to the app's credential. In **Allowed IP addresses / CIDRs**, enter the PHP server's outbound IP as LiteCP sees it. Use a single host address when possible, such as `203.0.113.10/32` or `2001:db8::10/128`. LiteCP requires a source IP restriction for the entire custom SSO credential and rejects unrestricted ranges.
 3. Save the identifier and the one-time secret in your PHP app's server-side configuration. Set the panel origin to a fixed HTTPS address with a certificate the app can verify, such as `https://litecp.example.test:4321`.
 
-Set up a dedicated credential for each app. To rotate it, create and test a replacement, update the app, then revoke the old one under **API → API Credential**. Select **Revoke** to block future issuance and completion of pending sign-ins. Established panel sessions follow the normal LiteCP session policy. [External API credentials](panel-api.md)
+**Permissions apply immediately to every credential using the rule.** Browser sign-in still requires the owner's authenticator code when enabled. Other granted API actions run directly with the credential, without a browser prompt. Give each app its own credential and grant only the actions it needs. To add SSO to an existing integration, assign a separate SSO rule to the credential. LiteCP blocks converting an already assigned ordinary rule into a custom SSO rule.
+
+To add snapshot access to an existing custom SSO rule, select **API → API Rule → Edit** and search for `snapshot`. Select `panel.system_snapshots.get` for listing, status and downloads, and `panel.system_snapshots.post` for creation. Leave restore unchecked unless required. Clear the search to review all selections, then select **Save rule**. A credential that already uses this rule keeps its identifier and secret.
+
+Combining custom SSO with any available action or assigning multiple rules to the same SSO credential requires LiteCP 9.0.5 or later. Versions through 9.0.4 support only one rule per custom SSO credential. On those versions the only additional permission supported in that rule is Dashboard metrics, available since 8.0.23.
+
+To rotate a credential, create and test a replacement, update the app, then revoke the old one under **API → API Credential**. Select **Revoke** to block future issuance and completion of pending sign-ins. Established panel sessions follow the normal LiteCP session policy. [External API credentials](panel-api.md)
 
 ## Request a sign-in ticket
 

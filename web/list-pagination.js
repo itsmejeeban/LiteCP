@@ -9,7 +9,12 @@
   page = Math.max(1, Math.min(page, pages));
   return {page, pages, start:(page-1)*size, end:Math.min(page*size,count)};
  };
- window.LiteCPListPagination = {ranges};
+ // A list can change its filter without replacing the pager's host element.
+ function reset(host) {
+  const state=states.get(host);
+  if(state)state.page=1;
+ }
+ window.LiteCPListPagination = {ranges,reset};
  function paginate(host, rows, anchor) {
   let state=states.get(host);
   if(!state){
@@ -52,7 +57,7 @@
   if(!event.target.matches('input[type="search"]'))return;
   const panel=event.target.closest('.panel,.page,dialog');
   panel?.querySelectorAll('table.data-table,'+cards).forEach(node=>{
-   const state=states.get(node.matches('table')?node.parentElement:node);if(state)state.page=1;
+   reset(node.matches('table')?node.parentElement:node);
   });
   requestAnimationFrame(scan);
  });

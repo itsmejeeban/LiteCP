@@ -12,6 +12,54 @@
 .backup-tab-panel[data-backup-panel="restore"] {width:100%;min-width:0;}
 .backup-tab-panel[data-backup-panel="restore"] > .panel {width:100%;max-width:none;min-width:0;}
 
+#backupRestoreInventory .restore-tools {padding-bottom:0;}
+#backupRestoreInventory .restore-filters {
+  display:grid;
+  grid-template-columns:minmax(0, 3fr) minmax(0, 2fr) auto;
+  align-items:end;
+  gap:12px;
+  margin:16px 0 12px;
+}
+#backupRestoreInventory .restore-filters .field {min-width:0;margin:0;}
+#backupRestoreInventory .restore-filters :is(input,select,button) {width:100%;min-width:0;min-height:36px;margin:0;}
+#backupRestoreInventory .restore-filters select {text-overflow:ellipsis;}
+#backupRestoreInventory [data-backup-summary] {margin:0;color:var(--muted);font-size:12px;line-height:1.5;}
+#backupRestoreInventory [data-restore-status]:empty {display:none;}
+#backupRestoreInventory [data-backup-failures] {margin-top:12px;overflow-x:auto;}
+#backupRestoreInventory [data-backup-failures] .button-row {margin-bottom:12px;}
+#backupRestoreInventory .restore-storage {min-width:170px;max-width:320px;white-space:normal;overflow-wrap:anywhere;line-height:1.5;}
+#backupRestoreInventory .restore-storage summary {cursor:pointer;font-size:12px;color:var(--muted);}
+#backupRestoreInventory .restore-storage code {display:block;user-select:all;margin-top:5px;font-size:11px;}
+@media(max-width:720px){
+  #backupRestoreInventory .restore-filters {grid-template-columns:minmax(0,1fr) auto;}
+  #backupRestoreInventory .restore-filters .field:first-child {grid-column:1 / -1;}
+  #backupRestoreInventory .data-table,
+  #backupRestoreInventory .data-table tbody {display:block;min-width:0;}
+  #backupRestoreInventory .data-table thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+  #backupRestoreInventory .data-table tbody tr {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:8px;
+    border-top:1px solid var(--line);
+    padding:14px 0;
+  }
+  #backupRestoreInventory .data-table td {
+    grid-column:1 / -1;
+    height:auto;
+    min-width:0;
+    max-width:none;
+    border:0;
+    padding:0;
+    overflow-wrap:anywhere;
+    white-space:normal;
+  }
+  #backupRestoreInventory [data-restore-list] td:is(:nth-child(2),:nth-child(3)) {grid-column:auto;color:var(--muted);}
+  #backupRestoreInventory .backup-restore-action {gap:6px;}
+}
+@media(max-width:410px){
+  #backupRestoreInventory .restore-filters {grid-template-columns:minmax(0,1fr);}
+}
+
 .snapshot-settings-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
 .snapshot-settings-grid .field {min-width:0;}
 @media(max-width:640px){.snapshot-settings-grid {grid-template-columns:1fr;}}

@@ -304,15 +304,41 @@ func TestAdminSSOAPIConfigurationRequiresOwnerSession(t *testing.T) {
 	}
 }
 
-func TestCustomAdminSSOAPIRequiresDedicatedRestrictedCredential(t *testing.T) {
+const dashboardMetricsAction = "panel.overview.metrics.get"
+const snapshotSettingsAction = "panel.system_snapshots.settings.get"
+
+func TestCustomSSORuleAcceptsAllAvailableActions(t *testing.T) {
 	a := apiTestApp(t)
+	rule := APIRule{Name: "Catalog test"}
+	for _, action := range apiActions {
+		if action.Unavailable == "" {
+			rule.Permissions = append(rule.Permissions, action.Name)
+		}
+	}
+	if w := apiManage(t, a, map[string]any{"operation": "save-rule", "rule": rule}); w.Code != http.StatusOK {
+		t.Fatalf("could not save all available permissions: %d %s", w.Code, w.Body.String())
+	}
+	rules := a.store.cfg.APIRules
+	c := APICredential{RuleIDs: []string{rules[0].ID}, AllowedIPs: []string{"203.0.113.10"}}
+	for _, action := range apiActions {
+		if apiCredentialAllows(c, rules, action.Name) != (action.Unavailable == "") {
+			t.Errorf("unexpected grant for %s", action.Name)
+		}
+	}
+}
+
+func TestCustomAdminSSOAllowsExplicitPermissionsWithRestrictedSources(t *testing.T) {
+	a := apiTestApp(t)
+	a.system.dataDir = t.TempDir()
 	apiTestKey(t, a)
 	readSites := a.store.cfg.APIRules[0]
 	saveRule := func(rule APIRule) *httptest.ResponseRecorder {
 		return apiManage(t, a, map[string]any{"operation": "save-rule", "rule": rule})
 	}
-	if w := saveRule(APIRule{Name: "Combined", Permissions: []string{adminSSOAction, "sites.list"}}); w.Code != 400 {
-		t.Fatal("SSO rule accepted an additional permission", w.Code, w.Body.String())
+	for _, invalid := range []string{adminSSOAction, "unknown.permission", "*"} {
+		if w := saveRule(APIRule{Name: "Invalid", Permissions: []string{adminSSOAction, invalid}}); w.Code != 400 {
+			t.Fatal("accepted invalid SSO permission", invalid, w.Code)
+		}
 	}
 	promoted := readSites
 	promoted.Permissions = []string{adminSSOAction}
@@ -337,11 +363,6 @@ func TestCustomAdminSSOAPIRequiresDedicatedRestrictedCredential(t *testing.T) {
 		}
 	}
 	c.AllowedIPs = []string{"203.0.113.10"}
-	c.RuleIDs = append(c.RuleIDs, readSites.ID)
-	if w := createCredential(c); w.Code != 400 {
-		t.Fatal("SSO credential accepted an additional rule", w.Code, w.Body.String())
-	}
-	c.RuleIDs = c.RuleIDs[:1]
 	w := createCredential(c)
 	if w.Code != 200 {
 		t.Fatal("dedicated SSO credential not accepted", w.Code, w.Body.String())
@@ -369,17 +390,102 @@ func TestCustomAdminSSOAPIRequiresDedicatedRestrictedCredential(t *testing.T) {
 			t.Errorf("dashboard metrics response lacks %s", field)
 		}
 	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, snapshotSettingsAction, ""); w.Code != http.StatusForbidden {
+		t.Fatal("snapshot access granted before selection", w.Code)
+	}
+	// Adding both snapshot actions to an assigned SSO + metrics rule must
+	// survive a reload without granting the other snapshot permissions.
+	snapshotActions := []string{"panel.system_snapshots.get", "panel.system_snapshots.post"}
+	ssorule.Permissions = append(ssorule.Permissions, snapshotActions...)
+	if w := saveRule(ssorule); w.Code != http.StatusOK {
+		t.Fatalf("adding snapshot permissions failed: %d %s", w.Code, w.Body.String())
+	}
+	reopened, err := OpenStore(filepath.Dir(a.store.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.store = reopened
+	for _, action := range snapshotActions {
+		// Demo mode stops at the real handler before accessing snapshot storage.
+		if w := apiCall(a, credential.Identifier, credential.Secret, action, ""); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "System snapshots require an installed server") {
+			t.Fatalf("%s did not reach the snapshot handler: %d %s", action, w.Code, w.Body.String())
+		}
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, dashboardMetricsAction, ""); w.Code != http.StatusOK {
+		t.Fatal("adding snapshot access removed metrics", w.Code)
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, snapshotSettingsAction, ""); w.Code != http.StatusForbidden {
+		t.Fatal("snapshot GET or POST granted access to settings", w.Code)
+	}
+	ssorule.Permissions = append(ssorule.Permissions, snapshotSettingsAction, "dns.read")
+	if w := saveRule(ssorule); w.Code != http.StatusOK {
+		t.Fatalf("could not add snapshot and DNS permissions: %d %s", w.Code, w.Body.String())
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, snapshotSettingsAction, ""); w.Code != http.StatusOK {
+		t.Fatalf("snapshot settings unavailable: %d %s", w.Code, w.Body.String())
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, "panel.system_snapshots.restore.post", ""); w.Code != http.StatusForbidden {
+		t.Fatal("snapshot settings granted restore permission", w.Code)
+	}
 	ticket := issueTestSSOTicket(t, a, credential.Identifier, credential.Secret, adminSSOAction)
 	w = testSSOBrowserPOST(t, a, "/api/sso", map[string]string{"ticket": ticket})
 	if w.Code != http.StatusOK || readTestSSOCookie(w, "litecp_session") == nil {
-		t.Fatal("SSO stopped working after adding dashboard metrics", w.Code)
+		t.Fatal("SSO stopped working after adding other permissions", w.Code)
 	}
 	if w := apiCall(a, credential.Identifier, credential.Secret, "sites.list", ""); w.Code != http.StatusForbidden {
 		t.Fatal("the combined rule granted unrelated access", w.Code)
 	}
-	a.store.cfg.APIRules[1].Permissions = append(ssorule.Permissions, "sites.list")
-	if w := apiCall(a, credential.Identifier, credential.Secret, "sites.list", ""); w.Code != http.StatusForbidden {
-		t.Fatal("invalid stored SSO rule granted an unrelated action", w.Code)
+	ssorule.Permissions = []string{adminSSOAction}
+	if w := saveRule(ssorule); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	if w := apiCall(a, credential.Identifier, credential.Secret, snapshotSettingsAction, ""); w.Code != http.StatusForbidden {
+		t.Fatal("removed snapshot permission still active", w.Code)
+	}
+}
+
+func TestCustomSSOAllowsMultipleRulesWithOwnerApproval(t *testing.T) {
+	a := apiTestApp(t)
+	id, secret := apiTestKey(t, a)
+	sites := a.store.cfg.APIRules[0]
+	rule := APIRule{Name: "Integration", Permissions: []string{adminSSOAction, "panel.access.post", whmcsAdminSSOAction}}
+	if w := apiManage(t, a, map[string]any{"operation": "save-rule", "rule": rule}); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	c := a.store.cfg.APICredentials[0]
+	c.RuleIDs = []string{sites.ID, a.store.cfg.APIRules[1].ID}
+	save := func() *httptest.ResponseRecorder {
+		return apiManage(t, a, map[string]any{"operation": "save-credential", "credential": c})
+	}
+	if w := save(); w.Code != 400 {
+		t.Fatal("unrestricted credential accepted with secondary SSO rule", w.Code)
+	}
+	c.AllowedIPs = []string{"203.0.113.10/32"}
+	if w := save(); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := apiCall(a, id, secret, "sites.list", ""); w.Code != 200 {
+		t.Fatal("explicit site permission lost", w.Code)
+	}
+	if w := apiCall(a, id, secret, whmcsAdminSSOAction, ""); w.Code != 403 {
+		t.Fatal("custom SSO bypassed disabled WHMCS trust", w.Code)
+	}
+	ticket := issueTestSSOTicket(t, a, id, secret, adminSSOAction)
+	if w := testSSOBrowserPOST(t, a, "/api/sso", map[string]string{"ticket": ticket}); w.Code != 200 {
+		t.Fatal("multiple rules blocked SSO", w.Code)
+	}
+	sites.Permissions = []string{"sites.list", "sites.delete"}
+	body, _ := json.Marshal(map[string]any{"operation": "save-rule", "rule": sites})
+	if w := apiCall(a, id, secret, "panel.access.post", string(body)); w.Code != 403 {
+		t.Fatal("API caller could expand an SSO credential through a secondary rule", w.Code)
+	}
+	ticket = issueTestSSOTicket(t, a, id, secret, adminSSOAction)
+	a.store.cfg.APICredentials[0].AllowedIPs = nil
+	if w := apiCall(a, id, secret, "sites.list", ""); w.Code != 403 {
+		t.Fatal("first rule bypassed custom SSO IP restrictions", w.Code)
+	}
+	if w := testSSOBrowserPOST(t, a, "/api/sso", map[string]string{"ticket": ticket}); w.Code != 401 {
+		t.Fatal("ticket survived loss of source restriction", w.Code)
 	}
 }
 

@@ -946,7 +946,7 @@
   {
     "name": "panel.system_snapshots.get",
     "group": "System Snapshot",
-    "description": "System snapshots, status and download — GET /api/system-snapshots",
+    "description": "List and download system snapshots and check status — GET /api/system-snapshots",
     "method": "GET",
     "path": "/api/system-snapshots",
     "objectID": false
@@ -954,7 +954,7 @@
   {
     "name": "panel.system_snapshots.post",
     "group": "System Snapshot",
-    "description": "System snapshots, status and download — POST /api/system-snapshots",
+    "description": "Create a system snapshot — POST /api/system-snapshots",
     "method": "POST",
     "path": "/api/system-snapshots",
     "objectID": false

@@ -56,11 +56,7 @@ func (a *App) adminSSOCredentialAllowed(ticket adminSSOTicket, now time.Time) bo
 			!apiIPAllowed(credential.AllowedIPs, ticket.SourceIP) {
 			continue
 		}
-		for _, rule := range a.store.cfg.APIRules {
-			if containsAPIValue(credential.RuleIDs, rule.ID) && containsAPIValue(rule.Permissions, ticket.Action) {
-				return ticket.Action == whmcsAdminSSOAction || validCustomSSOGrant(credential, rule)
-			}
-		}
+		return apiCredentialAllows(credential, a.store.cfg.APIRules, ticket.Action)
 	}
 	return false
 }

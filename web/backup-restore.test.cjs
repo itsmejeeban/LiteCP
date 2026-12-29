@@ -8,7 +8,7 @@ function setup(accept=true,terminal='restored',hash='#dashboard',options={}){
  }
  const calls=[],toasts=[],errors=[],confirmations=[],elements=[],events=[],location={hash};
  let inventory=options.items||[],refreshes=0;
- const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,state:()=>({backups:[],accessRole:options.accessRole}),
+ const cp={escapeHTML:value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),formatDateTime:String,formatBytes:String,state:()=>({backups:options.backups||[],backupDestinations:options.destinations||[],accessRole:options.accessRole}),
   refresh:async()=>{refreshes++;},showToast:(...args)=>toasts.push(args),handleError:error=>errors.push(error.message),
   api:async(path,request)=>{
    calls.push({path,options:request});
@@ -31,7 +31,19 @@ function setup(accept=true,terminal='restored',hash='#dashboard',options={}){
   return elements[0].handlers.get('click')({target:{closest:key=>key===selector?{dataset}:null}});
  };
  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ const tools=elements[1];
+ const field=(type,selector,value)=>{
+  const target=tools.querySelector(selector);
+  target.value=value;target.matches=key=>key===selector;
+  tools.handlers.get(type)({target});
+ };
  return {window,calls,toasts,errors,confirmations,elements,events,flush,refreshes:()=>refreshes,
+  storage:value=>field('change','[data-backup-storage]',value),
+  search:value=>field('input','[data-backup-search]',value),
+  toolbar:(selector,tab)=>tools.handlers.get('click')({target:{closest:key=>key===selector?{dataset:{backupTab:tab}}:null}}),
+  rows:()=>elements[0].querySelector('[data-restore-list]').innerHTML,
+  failed:()=>tools.querySelector('[data-backup-failures]').innerHTML,
+  choices:()=>tools.querySelector('[data-backup-storage]').innerHTML,
   clickDelete:index=>click('[data-delete-backup-index]',index),clickRestore:index=>click('[data-restore-index]',index),clickInspect:index=>click('[data-inspect-backup-index]',index),
   setItems:items=>{inventory=items;},reload:async()=>{location.hash='#backups/restore';window.LiteCPFeatures.navigate();await flush();}};
 }
@@ -65,6 +77,61 @@ test('restore completion reloads the inventory on the Restore page',async()=>{
 
 
 const backup=(overrides={})=>({id:'backup-one',siteId:'site-one',domain:'example.com',name:'example.com-backup.tar.gz',kind:'history',size:1024,createdAt:'2026-11-11T00:00:00Z',local:false,remote:true,destination:'Daily remote',websiteExists:true,...overrides});
+
+test('storage filters include both copies, distinguish recorded failures and retain original action indices',async()=>{
+ const h=setup(true,'restored','#backups/restore',{items:[
+  backup({id:'local',local:true,remote:false}),
+  backup({id:'unavailable',local:true,remote:false,remoteRecorded:true,destinationId:'d1'}),
+  backup({id:'remote',destinationId:'d1',domain:'archive.test'}),
+  backup({id:'both',kind:'website-zip',destination:'d2',domain:'demo.test',local:true,
+   localPath:'/home/demo/backups/<older>/website.zip',remoteLocation:'sftp://host.test:22/weekly/file.zip'})
+ ],destinations:[{id:'d1',name:'Daily',protocol:'sftp',host:'host.test'},{id:'d2',name:'Weekly & monthly',protocol:'sftp',host:'host.test'}]});
+ await h.flush();
+ const indices=()=>[...h.rows().matchAll(/data-restore-index="(\d+)"/g)].map(match=>Number(match[1]));
+ assert.match(h.choices(),/value="id:d2">Weekly &amp; monthly · SFTP · host.test/);
+ h.storage('local');assert.deepEqual(indices(),[0,1,3]);
+ assert.match(h.rows(),/unavailable/);
+ h.storage('remote');assert.deepEqual(indices(),[2,3]);
+ h.storage('both');assert.deepEqual(indices(),[3]);
+ assert.match(h.rows(),/View paths/);assert.match(h.rows(),/&lt;older&gt;/);
+ assert.match(h.rows(),/sftp:\/\/host.test:22\/weekly\/file.zip/);
+ h.storage('protocol:sftp');assert.deepEqual(indices(),[2,3]);
+ h.storage('id:d1');assert.deepEqual(indices(),[2]);
+ h.search('DEMO');assert.match(h.rows(),/No backups match/);
+ h.storage('id:d2');assert.deepEqual(indices(),[3]);
+ assert.match(h.rows(),/data-inspect-backup-index="3"/);
+ assert.match(h.rows(),/data-delete-backup-index="3"/);
+ assert.equal(h.calls.length,1);
+ await h.reload();assert.deepEqual(indices(),[3]);
+ h.clickInspect(3);assert.equal(h.events[0].detail.id,'both');
+ await h.toolbar('[data-clear-backup-filters]');assert.deepEqual(indices(),[0,1,2,3]);
+});
+
+test('remote destination names are escaped and filtering survives a destination rename',async()=>{
+ const dest={id:'bucket',name:'<cloud>',protocol:'b2',host:'s3.example.test'};
+ const h=setup(true,'restored','#backups/restore',{items:[backup({destinationId:dest.id,remoteLocation:'https://s3.example.test/bucket/zip'})],destinations:[dest]});
+ await h.flush();
+ assert.match(h.choices(),/&lt;cloud&gt; · Backblaze B2/);
+ assert.doesNotMatch(h.rows(),/<cloud>/);
+ h.storage('id:bucket');
+ dest.name='Renamed';
+ await h.reload();
+ assert.match(h.rows(),/Renamed · Backblaze B2/);
+ assert.equal(h.elements[1].querySelector('[data-backup-storage]').value,'id:bucket');
+});
+
+test('failed backups filter by intended destination combined with domain search',async()=>{
+ const h=setup(true,'restored','#backups/restore',{backups:[
+  {id:'one',domain:'first.test',status:'failed'},
+  {id:'two',domain:'second.test',destinationId:'daily',destinationName:'Daily',status:'remote failed'},
+  {id:'three',domain:'other.test',destinationId:'daily',destinationName:'Daily',status:'complete'}
+ ]});
+ await h.flush();await h.toolbar('[data-backup-tab]','failed');
+ h.storage('id:daily');
+ assert.match(h.failed(),/second.test/);assert.doesNotMatch(h.failed(),/first.test|other.test/);
+ h.search('first');assert.match(h.failed(),/No matching failed/);
+ h.storage('local');assert.match(h.failed(),/first.test/);assert.doesNotMatch(h.failed(),/second.test/);
+});
 
 test('every inventory row renders Delete beside Restore',async()=>{
  const h=setup(true,'restored','#backups/restore',{items:[backup(),backup({id:'manual',kind:'website-zip',local:true,remote:false})]});await h.flush();

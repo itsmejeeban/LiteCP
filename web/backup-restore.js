@@ -3,18 +3,155 @@
  const cp=window.LiteCP,esc=cp.escapeHTML,page=document.querySelector('[data-page-view="backups"]');
  const panel=document.createElement('article');panel.id='backupRestoreInventory';panel.className='panel';
  panel.innerHTML='<div class="panel-head"><div><h2>Available backups</h2><p>Verified local website archives and recorded remote backups.</p></div><button type="button" class="button button-secondary" data-restore-refresh>Refresh</button></div><div class="settings-body"><p role="status" data-restore-status>Open Restore to check available backups.</p><div data-restore-warnings></div><div class="table-scroll" data-restore-list></div></div>';
- page.append(panel); const tools=document.createElement('div');tools.className='settings-body';
- tools.innerHTML='<div class="button-row"><button type="button" class="button button-secondary" data-backup-tab="available">Available backups</button><button type="button" class="button button-secondary" data-backup-tab="failed">Failed backups</button></div><label class="field"><span>Search website</span><input type="search" data-backup-search placeholder="Search by domain"></label><div data-backup-failures hidden></div>';
+ page.append(panel);
+ const tools=document.createElement('div');tools.className='settings-body restore-tools';
+ tools.innerHTML=`
+  <div class="button-row">
+   <button type="button" class="button button-secondary" data-backup-tab="available">Available backups</button>
+   <button type="button" class="button button-secondary" data-backup-tab="failed">Failed backups</button>
+  </div>
+  <div class="restore-filters">
+   <label class="field"><span>Search website</span><input type="search" data-backup-search placeholder="Search by domain"></label>
+   <label class="field"><span>Storage location</span><select data-backup-storage aria-label="Storage location"></select></label>
+   <button type="button" class="button button-secondary" data-clear-backup-filters>Clear filters</button>
+  </div>
+  <p role="status" data-backup-summary></p>
+  <div data-backup-failures hidden></div>`;
  panel.querySelector('.panel-head').after(tools);
- let tab='available'; const failedSelection=new Set();
- function filterBackups(){
-  const query=tools.querySelector('[data-backup-search]').value.trim().toLowerCase();
-  panel.querySelector('[data-restore-list]').hidden=tab!=='available';
+ const search=tools.querySelector('[data-backup-search]'),storage=tools.querySelector('[data-backup-storage]');
+ const list=panel.querySelector('[data-restore-list]'),failed=tools.querySelector('[data-backup-failures]');
+ let tab='available',items=[],loadPromise=null,inventoryGeneration=0;
+ let running=false,confirming=false,deleting=false;
+ const failedSelection=new Set();
+ const actionLocked=()=>running||confirming||deleting;
+ const canInspect=backup=>backup?.websiteExists&&(!backup.inspectionSiteId||!cp.state()?.accessRole);
+ const protocolName=value=>value==='b2'?'Backblaze B2':(value||'').toUpperCase();
+ const failedJobs=()=> (cp.state()?.backups||[]).filter(b=>/fail|error|interrupt/i.test(b.status));
+
+ // ZIP manifests historically provided the destination ID in "destination".
+ // History entries use a display name there. Keep IDs distinct even on the same host.
+ function locationFor(b,destinations,isFailure=false){
+  const zip=b.kind==='website-zip';
+  const id=b.destinationId||(zip?b.destination:'');
+  const saved=destinations.get(id);
+  const name=saved?.name||b.destinationName||b.destination||id||'Unknown destination';
+  const scheme=b.remoteLocation?.split(':')[0];
+  const protocol=scheme==='https'?'b2':scheme||saved?.protocol||'';
+  const remote=isFailure?!!(id||b.destinationName):!!b.remote;
+  return {
+   local:isFailure?!remote:!!b.local,remote,protocol,
+   key:id?'id:'+id:'name:'+name,
+   label:[name,protocolName(protocol),saved?.host!==name?saved?.host:''].filter(Boolean).join(' · ')
+  };
+ }
+
+ function updateStorageOptions(){
+  const previous=storage.value;
+  const destinations=new Map((cp.state()?.backupDestinations||[]).map(d=>[d.id,d]));
+  const protocols=new Map(),targets=new Map();
+  function add(location){
+   if(!location.remote)return;
+   if(location.protocol)protocols.set('protocol:'+location.protocol,protocolName(location.protocol));
+   targets.set(location.key,location.label);
+  }
+  for(const d of destinations.values())add(locationFor({destinationId:d.id,remote:true},destinations));
+  for(const b of items)add(locationFor(b,destinations));
+  for(const b of failedJobs())add(locationFor(b,destinations,true));
+  const group=(title,options)=>options.size?
+    '<optgroup label="'+title+'">'+[...options].sort((a,b)=>a[1].localeCompare(b[1]))
+     .map(([key,label])=>'<option value="'+esc(key)+'">'+esc(label)+'</option>').join('')+'</optgroup>':'';
+  storage.innerHTML='<option value="">All storage</option><option value="local">Local server</option><option value="remote">All remote storage</option>'+
+   (tab==='available'?'<option value="both">Local + remote</option>':'')+
+   group('Remote storage types',protocols)+group('Remote destinations',targets);
+  const basic=previous==='local'||previous==='remote'||(previous==='both'&&tab==='available');
+  storage.value=basic||targets.has(previous)||protocols.has(previous)?previous:'';
+ }
+
+ function matchesStorage(location){
+  switch(storage.value){
+   case '':return true;
+   case 'local':return location.local;
+   case 'remote':return location.remote;
+   case 'both':return location.local&&location.remote;
+   default:return location.remote&&(storage.value===location.key||storage.value==='protocol:'+location.protocol);
+  }
+ }
+
+ function storageCell(b,location,isFailure=false){
+  const lines=[];
+  if(location.local)lines.push('Local server');
+  if(location.remote||(!isFailure&&b.remoteRecorded)){
+   const note=!location.remote?' (unavailable)':!isFailure&&b.kind==='website-zip'?' (recorded)':'';
+   lines.push('Remote · '+esc(location.label)+note);
+  }
+  const paths=isFailure?[]:[location.local&&b.localPath,(location.remote||b.remoteRecorded)&&b.remoteLocation].filter(Boolean);
+  const details=paths.length?'<details><summary>View '+(paths.length===1?'path':'paths')+'</summary>'+
+    paths.map(path=>'<code>'+esc(path)+'</code>').join('')+'</details>':'';
+  return '<td class="restore-storage">'+lines.join('<br>')+details+'</td>';
+ }
+
+ function availableRow({b,i,location}){
+  return `<tr>
+   <td><strong>${esc(b.domain)}</strong><br><small>${esc(b.name)}</small></td>
+   <td>${esc(cp.formatDateTime(b.createdAt))}</td><td>${cp.formatBytes(b.size)}</td>
+   ${storageCell(b,location)}
+   <td><div class="backup-restore-action">
+    <button type="button" class="button button-primary" data-restore-index="${i}">Restore</button>
+    ${canInspect(b)?`<button type="button" class="button button-secondary" data-inspect-backup-index="${i}">Inspect components</button>`:''}
+    <button type="button" class="button danger" data-delete-backup-index="${i}" aria-label="Delete backup ${esc(b.name)} for ${esc(b.domain)}">Delete</button>
+    ${b.websiteExists?'':'<small>Website will be created automatically</small>'}
+   </div></td></tr>`;
+ }
+
+ function filterBackups(resetPage=false){
+  const query=search.value.trim().toLowerCase(),isFailure=tab==='failed';
+  const destinations=new Map((cp.state()?.backupDestinations||[]).map(d=>[d.id,d]));
+  const source=isFailure?failedJobs():items;
+  // Keep the inventory index for restore, inspect and delete, even on later pages.
+  const matches=source.map((b,i)=>({b,i,location:locationFor(b,destinations,isFailure)}))
+   .filter(({b,location})=>matchesStorage(location)&&
+    [b.domain,b.name].some(value=>(value||'').toLowerCase().includes(query)));
+  list.hidden=isFailure;
+  failed.hidden=!isFailure;
   panel.querySelector('[data-restore-warnings]').hidden=true;
-  panel.querySelectorAll('[data-restore-list] tbody tr').forEach(row=>row.hidden=!row.cells[0].textContent.toLowerCase().includes(query));
-  const failed=tools.querySelector('[data-backup-failures]');failed.hidden=tab!=='failed';
-  const rows=(cp.state()?.backups||[]).filter(b=>/fail|error|interrupt/i.test(b.status)&&b.domain.toLowerCase().includes(query));
-  failed.innerHTML='<div class="button-row"><label><input type="checkbox" data-select-failed-all> Select all matching backups</label><span>'+failedSelection.size+' selected</span><button type="button" class="button button-primary" data-retry-selected>Retry selected</button><button type="button" class="button button-secondary" data-cancel-selection>Cancel selection</button></div><table class="data-table"><thead><tr><th>Website</th><th>Failed at</th><th>Details</th><th>Action</th></tr></thead><tbody>'+rows.map(b=>'<tr><td><input type="checkbox" data-select-failed="'+esc(b.id)+'" aria-label="Select failed backup for '+esc(b.domain)+'" '+(failedSelection.has(b.id)?'checked':'')+'> '+esc(b.domain)+'</td><td>'+esc(b.failedAt&&!b.failedAt.startsWith('0001-')?cp.formatDateTime(b.failedAt):'Not recorded (older backup)')+'</td><td>'+esc(b.failureReason||b.status)+'</td><td><button type="button" class="button button-secondary" data-retry-backup="'+esc(b.id)+'">Retry backup</button></td></tr>').join('')+'</tbody></table><h3>Storage verification failures</h3><p>Retry verification checks existing archives. Host-key mismatches require verification before updating the saved destination fingerprint.</p>'+esc(panel.querySelector('[data-restore-warnings]').textContent)+'<p><button type="button" class="button button-secondary" data-retry-verification>Retry verification</button></p>';
+  tools.querySelectorAll('[data-backup-tab]').forEach(button=>{
+   const active=button.dataset.backupTab===tab;
+   button.setAttribute('aria-pressed',String(active));
+   button.classList.toggle('button-primary',active);
+   button.classList.toggle('button-secondary',!active);
+  });
+  tools.querySelector('[data-clear-backup-filters]').disabled=!storage.value&&!search.value;
+  tools.querySelector('[data-backup-summary]').textContent=matches.length+' of '+source.length+
+   (isFailure?' failed backups. Storage shows the intended target.':' available backups. Only remote backups recorded by this installation are included.');
+  if(resetPage)window.LiteCPListPagination?.reset?.(isFailure?failed:list);
+  if(!isFailure){
+   list.innerHTML=matches.length?'<table class="data-table"><thead><tr><th>Website / backup</th><th>Created</th><th>Size</th><th>Storage</th><th>Action</th></tr></thead><tbody>'+
+    matches.map(availableRow).join('')+'</tbody></table>':
+    (items.length?'<p>No backups match these filters.</p>':'<p>No available restorable backups found.</p>');
+   syncActions();
+   return;
+  }
+  const rows=matches.map(item=>item.b);
+  const visible=new Set(rows.map(b=>b.id));
+  for(const id of failedSelection)if(!visible.has(id))failedSelection.delete(id);
+  failed.innerHTML=`<div class="button-row">
+    <label><input type="checkbox" data-select-failed-all> Select all matching backups</label>
+    <span>${failedSelection.size} selected</span>
+    <button type="button" class="button button-primary" data-retry-selected>Retry selected</button>
+    <button type="button" class="button button-secondary" data-cancel-selection>Cancel selection</button>
+   </div>
+   ${rows.length?`<table class="data-table"><thead><tr><th>Website</th><th>Failed at</th><th>Target storage</th><th>Details</th><th>Action</th></tr></thead>
+    <tbody>${matches.map(({b,location})=>`<tr>
+     <td><input type="checkbox" data-select-failed="${esc(b.id)}" aria-label="Select failed backup for ${esc(b.domain)}" ${failedSelection.has(b.id)?'checked':''}> ${esc(b.domain)}</td>
+     <td>${esc(b.failedAt&&!b.failedAt.startsWith('0001-')?cp.formatDateTime(b.failedAt):'Not recorded (older backup)')}</td>
+     ${storageCell(b,location,true)}
+     <td>${esc(b.failureReason||b.status)}</td>
+     <td><button type="button" class="button button-secondary" data-retry-backup="${esc(b.id)}">Retry backup</button></td>
+    </tr>`).join('')}</tbody></table>`:'<p>No matching failed backups.</p>'}
+   <h3>Storage verification failures across all destinations</h3>
+   <p>Retry verification checks existing archives. Verify host keys before updating a saved fingerprint.</p>
+   ${esc(panel.querySelector('[data-restore-warnings]').textContent)}
+   <p><button type="button" class="button button-secondary" data-retry-verification>Retry verification</button></p>`;
   const all=failed.querySelector('[data-select-failed-all]');
   all.checked=rows.length>0&&rows.every(b=>failedSelection.has(b.id));
   all.indeterminate=rows.some(b=>failedSelection.has(b.id))&&!all.checked;
@@ -23,8 +160,9 @@
   failed.querySelector('[data-cancel-selection]').disabled=actionLocked()||!failedSelection.size;
  }
 
- tools.addEventListener('input',event=>{if(event.target.matches('[data-backup-search]'))filterBackups();});
+ tools.addEventListener('input',event=>{if(event.target.matches('[data-backup-search]'))filterBackups(true);});
  tools.addEventListener('change',event=>{
+  if(event.target.matches('[data-backup-storage]')){filterBackups(true);return;}
   if(actionLocked())return;
   if(event.target.matches('[data-select-failed]')){
    if(event.target.checked)failedSelection.add(event.target.dataset.selectFailed);else failedSelection.delete(event.target.dataset.selectFailed);
@@ -57,20 +195,18 @@
  }
 
  tools.addEventListener('click',async event=>{
+  if(event.target.closest('[data-clear-backup-filters]')){search.value='';storage.value='';filterBackups(true);return;}
   if(event.target.closest('[data-cancel-selection]')){if(!actionLocked()){failedSelection.clear();filterBackups();}return;}
   if(event.target.closest('[data-retry-selected]'))return retrySelected();
-  const choice=event.target.closest('[data-backup-tab]');if(choice){tab=choice.dataset.backupTab;filterBackups();return;}
+  const choice=event.target.closest('[data-backup-tab]');if(choice){tab=choice.dataset.backupTab;updateStorageOptions();filterBackups(true);return;}
   if(event.target.closest('[data-retry-verification]')){await refreshInventory();return;}
   const retry=event.target.closest('[data-retry-backup]');if(!retry||actionLocked())return;
   const backup=(cp.state()?.backups||[]).find(b=>b.id===retry.dataset.retryBackup);if(!backup)return;
   deleting=true;syncActions();retry.disabled=true;
   try{await cp.api('/api/backups',{method:'POST',body:{siteId:backup.siteId,destinationId:backup.destinationId||''}});await cp.refresh();cp.showToast('Backup queued',backup.domain+' was queued for retry.');filterBackups();}
-  catch(error){cp.handleError(error);}finally{deleting=false;syncActions();retry.disabled=false;}
+  catch(error){cp.handleError(error);}finally{deleting=false;syncActions();filterBackups();}
  });
- page.append(panel);let items=[],loadPromise=null,inventoryGeneration=0;
- let running=false,confirming=false,deleting=false;
- const actionLocked=()=>running||confirming||deleting;
- const canInspect=backup=>backup?.websiteExists&&(!backup.inspectionSiteId||!cp.state()?.accessRole);
+ updateStorageOptions();
  function syncActions(){panel.querySelectorAll('[data-restore-index],[data-inspect-backup-index],[data-delete-backup-index],[data-restore-refresh]').forEach(button=>{button.disabled=actionLocked();});}
  async function load(){
   if(loadPromise)return loadPromise;
@@ -80,10 +216,10 @@
    const data=await cp.api('/api/backups/restorable');
    if(generation!==inventoryGeneration)return;
    items=data.items||[];
-   panel.querySelector('[data-restore-list]').innerHTML=items.length?'<table class="data-table"><thead><tr><th>Website / backup</th><th>Created</th><th>Size</th><th>Storage</th><th>Action</th></tr></thead><tbody>'+items.map((b,i)=>`<tr><td><strong>${esc(b.domain)}</strong><br><small>${esc(b.name)}</small></td><td>${esc(cp.formatDateTime(b.createdAt))}</td><td>${cp.formatBytes(b.size)}</td><td>${b.local?'Local':''}${b.local&&b.remote?' + ':''}${b.remote?'Remote: '+esc(b.destination):''}</td><td><div class="backup-restore-action"><button type="button" class="button button-primary" data-restore-index="${i}">Restore</button>${canInspect(b)?`<button type="button" class="button button-secondary" data-inspect-backup-index="${i}">Inspect components</button>`:''}<button type="button" class="button danger" data-delete-backup-index="${i}" aria-label="Delete backup ${esc(b.name)} for ${esc(b.domain)}">Delete</button>${b.websiteExists?'':'<small>Website will be created automatically</small>'}</div></td></tr>`).join('')+'</tbody></table>':'<p>No available restorable backups found.</p>';
+   updateStorageOptions();
    panel.querySelector('[data-restore-warnings]').textContent=(data.warnings||[]).join(' | ');
    filterBackups();
-   status.textContent=items.length+' available backup(s). Remote checks cover backups recorded by this LiteCP installation.';
+   status.textContent='';
   }catch(error){if(generation===inventoryGeneration)status.textContent='Could not check backups: '+error.message;}})();
   loadPromise=request;
   try{await request;}finally{if(loadPromise===request)loadPromise=null;syncActions();}

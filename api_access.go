@@ -43,9 +43,8 @@ type apiAction struct {
 }
 
 const (
-	adminSSOAction         = "sso.admin_login"
-	whmcsAdminSSOAction    = "whmcs.admin_sso"
-	dashboardMetricsAction = "panel.overview.metrics.get"
+	adminSSOAction      = "sso.admin_login"
+	whmcsAdminSSOAction = "whmcs.admin_sso"
 )
 
 var apiActions = []apiAction{
@@ -83,17 +82,24 @@ func isAdminSSORule(rule APIRule) bool {
 	return containsAPIValue(rule.Permissions, adminSSOAction) || containsAPIValue(rule.Permissions, whmcsAdminSSOAction)
 }
 
-func validCustomSSORule(permissions []string) bool {
-	if !containsAPIValue(permissions, adminSSOAction) {
-		return false
+// Check the same explicit grants at API dispatch and at every SSO stage.
+// Never return early on a match: a later rule may require restricted sources
+// for the entire credential, including its non-SSO actions.
+func apiCredentialAllows(c APICredential, rules []APIRule, action string) bool {
+	allowed := false
+	for _, rule := range rules {
+		if !containsAPIValue(c.RuleIDs, rule.ID) {
+			continue
+		}
+		if containsAPIValue(rule.Permissions, adminSSOAction) &&
+			(!hasRestrictedSSOSources(c.AllowedIPs) || validateAPIRule(rule) != nil) {
+			return false
+		}
+		if containsAPIValue(rule.Permissions, action) {
+			allowed = true
+		}
 	}
-	return len(permissions) == 1 ||
-		(len(permissions) == 2 && containsAPIValue(permissions, dashboardMetricsAction))
-}
-
-func validCustomSSOGrant(credential APICredential, rule APIRule) bool {
-	return len(credential.RuleIDs) == 1 && hasRestrictedSSOSources(credential.AllowedIPs) &&
-		validCustomSSORule(rule.Permissions)
+	return allowed && knownAPIPermission(action)
 }
 
 func hasAdminSSORule(credential APICredential, rules []APIRule) bool {
@@ -114,15 +120,22 @@ func apiRuleAssigned(credentials []APICredential, ruleID string) bool {
 	return false
 }
 
+// A separate rule can also change the effective permissions of an SSO key.
+func assignedToSSOCredential(credentials []APICredential, rules []APIRule, ruleID string) bool {
+	for _, c := range credentials {
+		if containsAPIValue(c.RuleIDs, ruleID) && hasAdminSSORule(c, rules) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateAPIRule(rule APIRule) error {
 	if strings.TrimSpace(rule.Name) == "" || len(rule.Name) > 100 || len(rule.Description) > 500 {
 		return fmt.Errorf("Enter a rule name up to 100 characters and a description up to 500 characters")
 	}
 	if len(rule.Permissions) == 0 || len(rule.Permissions) > len(apiActions) {
 		return fmt.Errorf("Select at least one API permission")
-	}
-	if containsAPIValue(rule.Permissions, adminSSOAction) && !validCustomSSORule(rule.Permissions) {
-		return fmt.Errorf("Dashboard metrics is the only permission you can add to a custom administrator SSO rule")
 	}
 	seen := map[string]bool{}
 	for _, p := range rule.Permissions {
@@ -162,8 +175,8 @@ func validateAPICredential(c APICredential, rules []APIRule) error {
 		}
 		seen[id] = true
 	}
-	if customSSO && (len(c.RuleIDs) != 1 || !hasRestrictedSSOSources(c.AllowedIPs)) {
-		return fmt.Errorf("Use a dedicated administrator SSO credential with an allowed source IP or CIDR")
+	if customSSO && !hasRestrictedSSOSources(c.AllowedIPs) {
+		return fmt.Errorf("Restrict this administrator SSO credential to the integration server's source IP or CIDR")
 	}
 	if len(c.AllowedIPs) > 50 {
 		return fmt.Errorf("Use at most 50 IP addresses or CIDR networks")
@@ -304,12 +317,12 @@ func (a *App) apiAccess(w http.ResponseWriter, r *http.Request) {
 			if other.ID != rule.ID {
 				continue
 			}
-			if !ownerSession && isAdminSSORule(other) {
-				fail(403, "Only a signed-in panel owner can manage administrator SSO permissions")
+			if !ownerSession && (isAdminSSORule(other) || assignedToSSOCredential(oldCredentials, oldRules, other.ID)) {
+				fail(403, "Only a signed-in panel owner can edit rules used by administrator SSO credentials")
 				return
 			}
 			if containsAPIValue(rule.Permissions, adminSSOAction) && !containsAPIValue(other.Permissions, adminSSOAction) && apiRuleAssigned(oldCredentials, other.ID) {
-				fail(409, "Create a new dedicated SSO rule instead of changing an assigned rule")
+				fail(409, "Create a separate SSO rule and assign it to the intended credential under API Credential")
 				return
 			}
 		}
@@ -602,20 +615,7 @@ func (a *App) externalAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "Invalid API credentials or source address")
 		return
 	}
-	allowed := false
-	for _, rule := range a.store.cfg.APIRules {
-		if !containsAPIValue(credential.RuleIDs, rule.ID) {
-			continue
-		}
-		if containsAPIValue(rule.Permissions, adminSSOAction) && !validCustomSSOGrant(*credential, rule) {
-			allowed = false
-			break
-		}
-		if containsAPIValue(rule.Permissions, input.Action) {
-			allowed = true
-		}
-	}
-	if !allowed || !knownAPIPermission(input.Action) {
+	if !apiCredentialAllows(*credential, a.store.cfg.APIRules, input.Action) {
 		a.store.mu.Unlock()
 		writeError(w, 403, "API rule does not allow this action")
 		return

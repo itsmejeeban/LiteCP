@@ -49,6 +49,27 @@ attached remote destinations. A failed remote check is shown as a warning;
 unavailable objects are not presented as available. Files placed manually in
 remote storage without a LiteCP history record are not discovered yet.
 
+## Find a backup by storage location
+
+In LiteCP 9.0.5 or later, open **Backups → Restore** and combine
+**Search website** with **Storage location**.
+Choose the local server, all remote storage, a remote storage type, or one
+saved destination. A backup with two copies appears under both locations.
+Choose **Local + remote** to see just those backups. Use **Clear filters** to
+show the full list again.
+
+The panel owner can expand **View path** or **View paths** in the Storage
+column to see the archive locations. Remote ZIP entries marked **recorded**
+come from the saved manifest. A remote history copy marked **unavailable**
+failed verification and does not count as an available remote copy.
+Filtering changes only the list. Deleting a backup still targets all recorded
+copies shown in the confirmation dialog.
+
+On **Failed backups**, the filter matches the intended storage destination.
+The storage verification warnings below the table cover all destinations.
+
+## Restore a website
+
 Restore asks for replacement confirmation once, starts a server-side job and
 shows stage progress. The general create/upload backup dialog is not opened.
 The job continues after the browser disconnects, provided LiteCP stays running.

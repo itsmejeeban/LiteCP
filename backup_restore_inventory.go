@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,8 +24,36 @@ type restorableBackup struct {
 	Remote           bool      `json:"remote"`
 	RemoteRecorded   bool      `json:"remoteRecorded"`
 	Destination      string    `json:"destination"`
+	DestinationID    string    `json:"destinationId,omitempty"`
+	LocalPath        string    `json:"localPath,omitempty"`
+	RemoteLocation   string    `json:"remoteLocation,omitempty"`
 	WebsiteExists    bool      `json:"websiteExists"`
 	InspectionSiteID string    `json:"inspectionSiteId,omitempty"`
+}
+
+// Show the recorded object, including its run folder, even if a destination
+// has since been renamed. Never display credentials or B2 version queries.
+func (b *restorableBackup) setLocations(owner bool, local, remote, destinationID string) {
+	if b.RemoteRecorded {
+		b.DestinationID = destinationID
+	}
+	if !owner {
+		return
+	}
+	if b.Local {
+		b.LocalPath = local
+	}
+	if !b.RemoteRecorded {
+		return
+	}
+	u, err := url.Parse(remote)
+	if err != nil || u.Hostname() == "" {
+		return
+	}
+	switch u.Scheme {
+	case "ftp", "ftps", "sftp", "https":
+		b.RemoteLocation = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	}
 }
 
 func availableHistoryLocal(b Backup) bool {
@@ -42,6 +71,7 @@ func (a *App) backupRestoreInventory(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	state := a.store.PublicState()
+	owner := a.signedInAPIOwner(r)
 	items := []restorableBackup{}
 	warnings := []string{}
 	sites := append([]Site{}, state.Sites...)
@@ -78,6 +108,7 @@ func (a *App) backupRestoreInventory(w http.ResponseWriter, r *http.Request) {
 			}
 			seenManual[b.ID] = true
 			item := restorableBackup{ID: b.ID, SiteID: b.SiteID, Domain: site.Domain, Name: site.Domain + "-" + b.ID + ".zip", Kind: "website-zip", Size: b.Size, CreatedAt: b.CreatedAt, Local: !b.RemoteOnly, Remote: b.RemotePath != "", RemoteRecorded: b.RemotePath != "", Destination: b.DestinationID}
+			item.setLocations(owner, filepath.Join(root, b.ID, "website.zip"), b.RemotePath, b.DestinationID)
 			if current := a.store.SiteByDomain(site.Domain); current != nil {
 				item.WebsiteExists = true
 				if current.ID != b.SiteID {
@@ -100,6 +131,7 @@ func (a *App) backupRestoreInventory(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				item := restorableBackup{ID: b.ID, SiteID: b.SiteID, Domain: b.Domain, Name: filepath.Base(b.Path), Kind: "history", Size: b.Size, CreatedAt: b.CreatedAt, Local: availableHistoryLocal(b), RemoteRecorded: b.RemotePath != "", Destination: b.DestinationName, WebsiteExists: a.store.SiteByID(b.SiteID) != nil}
+				item.setLocations(owner, b.Path, b.RemotePath, b.DestinationID)
 				var warning string
 				if b.RemotePath != "" {
 					if destination := a.store.BackupDestinationByID(b.DestinationID); destination != nil {
