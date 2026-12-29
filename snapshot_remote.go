@@ -6,9 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +24,8 @@ type snapshotSettings struct {
 	Cron              string            `json:"cron"`
 	Enabled           bool              `json:"enabled"`
 	ScheduleStorage   string            `json:"scheduleStorage"`
+	LocalRetention    int               `json:"localRetention"`
+	RemoteRetention   int               `json:"remoteRetention"`
 	LastRun           time.Time         `json:"lastRun"`
 	Pending           string            `json:"pending,omitempty"`
 	UploadStatus      string            `json:"uploadStatus"`
@@ -82,6 +82,9 @@ func (a *App) readSnapshotSettings() (snapshotSettings, error) {
 }
 
 func (cfg snapshotSettings) validateScheduleStorage() error {
+	if cfg.LocalRetention < 0 || cfg.LocalRetention > maxSnapshotRetention || cfg.RemoteRetention < 0 || cfg.RemoteRetention > maxSnapshotRetention {
+		return fmt.Errorf("Use a whole number from 0 to %d for each snapshot retention limit", maxSnapshotRetention)
+	}
 	switch cfg.ScheduleStorage {
 	case "local":
 		return nil
@@ -145,6 +148,8 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		Cron                string            `json:"cron"`
 		Enabled             bool              `json:"enabled"`
 		ScheduleStorage     string            `json:"scheduleStorage"`
+		LocalRetention      *int              `json:"localRetention"`
+		RemoteRetention     *int              `json:"remoteRetention"`
 		UseSavedDestination string            `json:"useSavedDestination"`
 	}
 	if decodeJSON(r, &input) != nil {
@@ -152,7 +157,7 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg.Pending != "" {
-		writeError(w, 409, "Wait for the current snapshot upload before changing settings")
+		writeError(w, 409, "Wait for the current snapshot operation before changing settings")
 		return
 	}
 	if input.UseSavedDestination != "" {
@@ -233,6 +238,13 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	cfg.Enabled = input.Enabled
 	if input.ScheduleStorage != "" {
 		cfg.ScheduleStorage = input.ScheduleStorage
+	}
+	// Omitted fields from older clients must not change either retention policy.
+	if input.LocalRetention != nil {
+		cfg.LocalRetention = *input.LocalRetention
+	}
+	if input.RemoteRetention != nil {
+		cfg.RemoteRetention = *input.RemoteRetention
 	}
 	if err := cfg.validateScheduleStorage(); err != nil {
 		writeError(w, 400, err.Error())
@@ -346,8 +358,7 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	local := filepath.Join(snapshotRoot, "remote-"+safeSiteID(token)+".zip")
-	remote := (&url.URL{Scheme: cfg.Destination.Protocol, Host: net.JoinHostPort(cfg.Destination.Host, strconv.Itoa(cfg.Destination.Port)), Path: path.Join(cfg.Destination.RemotePath, input.Name)}).String()
-	b := Backup{Path: input.Name, RemotePath: remote, Size: 1 << 40}
+	b := snapshotRemoteRecord(cfg.Destination, input.Name, 1<<40)
 	if err = a.system.historyRemoteOperation(ctx, &cfg.Destination, b, "download", local); err != nil {
 		writeError(w, 502, err.Error())
 		return
@@ -399,7 +410,11 @@ func (a *App) tickSnapshotAutomation() {
 				status = snapshotJobStatus{}
 			}
 			info, statErr := os.Lstat(local)
-			return pendingSnapshotUpload(status, cfg.Pending, statErr == nil && info.Mode().IsRegular(), active, activityErr)
+			ready := statErr == nil && info.Mode().IsRegular()
+			if scheduledSnapshot(cfg.Pending) {
+				ready = ready && status.Result.Path == local && status.Result.Size > 0 && status.Result.Size == info.Size()
+			}
+			return pendingSnapshotUpload(status, cfg.Pending, ready, active, activityErr)
 		}
 		ready, failure := decision(true, nil)
 		if !ready && failure == "" {
@@ -431,17 +446,16 @@ func (a *App) startScheduledSnapshot(cfg snapshotSettings, now time.Time, start 
 		return
 	}
 	cfg.LastRun = now
-	name := now.UTC().Format(snapshotNameTimeLayout)
-	err := cfg.validateScheduleStorage()
+	name, err := scheduledSnapshotName(now)
 	if err == nil {
+		err = cfg.validateScheduleStorage()
+	}
+	if err == nil {
+		cfg.Pending = name
 		cfg.PendingRemoteOnly = cfg.ScheduleStorage == "remote-only"
-		cfg.UploadStatus = "Local snapshot scheduled"
-		if cfg.ScheduleStorage != "local" {
-			cfg.Pending = name
-			cfg.UploadStatus = "Waiting for snapshot creation"
-		}
-		// Persist the upload intent with the minute claim so a panel restart
-		// during capture cannot silently turn a remote job into a local one.
+		cfg.UploadStatus = "Waiting for snapshot creation"
+		// Persist the intent with the minute claim so both transfer and
+		// retention can resume after a panel restart during capture.
 		if a.writeSnapshotSettings(cfg) != nil {
 			return
 		}
@@ -460,30 +474,53 @@ func (a *App) startScheduledSnapshot(cfg snapshotSettings, now time.Time, start 
 // Called with snapshotSettingsMu held. Pending protects this archive while
 // settings reads and unrelated operations continue during a long transfer.
 func (a *App) uploadPendingSnapshotLocked(cfg snapshotSettings, local string, uploadVerified func(context.Context, BackupDestination, string, int64) (string, error)) {
-	cfg.UploadStatus = "Uploading snapshot"
+	automatic := scheduledSnapshot(cfg.Pending)
+	localOnly := automatic && cfg.ScheduleStorage == "local"
+	cfg.UploadStatus = "Finishing local snapshot"
+	if !localOnly {
+		cfg.UploadStatus = "Uploading snapshot"
+	}
 	if a.writeSnapshotSettings(cfg) != nil {
 		return
 	}
+	snapshotSettingsMu.Unlock()
+	defer func() {
+		snapshotSettingsMu.Lock()
+		cfg.Pending = ""
+		cfg.PendingRemoteOnly = false
+		_ = a.writeSnapshotSettings(cfg)
+	}()
 	info, err := os.Lstat(local)
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("the local snapshot is not a regular file")
+	if err == nil && (!info.Mode().IsRegular() || info.Size() == 0 || filepath.Base(local) != cfg.Pending) {
+		err = fmt.Errorf("the local snapshot is missing or invalid")
+	}
+	if localOnly {
+		if err != nil {
+			cfg.UploadStatus = "Cannot verify the local snapshot. Retention skipped."
+			a.recordOperationsEvent("snapshot", cfg.Pending, "Local snapshot verification failed", cfg.UploadStatus, "warning", "system-snapshot/create")
+			return
+		}
+		cfg.UploadStatus = "Local snapshot created"
+		a.applySnapshotRetention(&cfg, local, info)
+		return
 	}
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
-		snapshotSettingsMu.Unlock()
 		_, err = uploadVerified(ctx, cfg.Destination, local, info.Size())
-		snapshotSettingsMu.Lock()
 		cancel()
 	}
 	var cleanupErr error
-	cfg.UploadStatus = finishSnapshotUpload(local, cfg.PendingRemoteOnly, err, func(filename string) error {
-		current, statErr := os.Lstat(filename)
+	if err == nil {
+		current, statErr := os.Lstat(local)
 		switch {
 		case statErr != nil:
 			cleanupErr = statErr
 		case !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()):
 			cleanupErr = fmt.Errorf("the local snapshot changed during upload")
-		default:
+		}
+	}
+	cfg.UploadStatus = finishSnapshotUpload(local, cfg.PendingRemoteOnly, err, func(filename string) error {
+		if cleanupErr == nil {
 			cleanupErr = os.Remove(filename)
 		}
 		return cleanupErr
@@ -491,11 +528,13 @@ func (a *App) uploadPendingSnapshotLocked(cfg snapshotSettings, local string, up
 	if err != nil {
 		a.recordOperationsEvent("snapshot", cfg.Pending, "System snapshot upload failed", "The local snapshot was retained. Review remote storage connectivity and upload status.", "warning", "system-snapshot/create")
 	} else if cleanupErr != nil {
+		if !cfg.PendingRemoteOnly {
+			cfg.UploadStatus = "Uploaded successfully. Local snapshot changed during upload. Retention skipped."
+		}
 		a.recordOperationsEvent("snapshot", cfg.Pending, "Local snapshot cleanup failed", "Remote upload was verified. Check the local ZIP and available disk space.", "warning", "system-snapshot/restore")
+	} else if automatic {
+		a.applySnapshotRetention(&cfg, local, info)
 	}
-	cfg.Pending = ""
-	cfg.PendingRemoteOnly = false
-	_ = a.writeSnapshotSettings(cfg)
 }
 
 func snapshotDetectedFingerprint(scan string) (string, error) {

@@ -67,13 +67,12 @@ func TestSnapshotScheduleStorageUpgradeAndValidation(t *testing.T) {
 
 func TestScheduledSnapshotStorageAndCleanup(t *testing.T) {
 	now := time.Date(2026, 12, 29, 2, 0, 5, 0, time.FixedZone("server", 19800))
-	name := now.UTC().Format(snapshotNameTimeLayout)
 	for _, tc := range []struct {
 		mode, outcome string
 		wantLocal     bool
 		wantStatus    string
 	}{
-		{"local", "success", true, "Local snapshot scheduled"},
+		{"local", "success", true, "Local snapshot created"},
 		{"remote", "success", true, "local snapshot retained"},
 		{"remote-only", "success", false, "remote server only"},
 		{"remote-only", "verification failure", true, "local snapshot retained"},
@@ -92,15 +91,19 @@ func TestScheduledSnapshotStorageAndCleanup(t *testing.T) {
 				}
 				return cfg
 			}
-			local := filepath.Join(t.TempDir(), name)
+			dir := t.TempDir()
+			var name, local string
 			starts := 0
 			start := func(_ context.Context, action, path, confirm string) error {
 				starts++
-				if action != "create" || filepath.Base(path) != name || confirm != "" {
+				name = filepath.Base(path)
+				local = filepath.Join(dir, name)
+				created, ok := generatedSnapshotTime(name)
+				if action != "create" || !scheduledSnapshot(name) || !ok || !created.Equal(now) || confirm != "" {
 					t.Fatalf("unexpected job %s %s", action, path)
 				}
 				claimed := read()
-				if (tc.mode == "local" && claimed.Pending != "") || (tc.mode != "local" && claimed.Pending != name) || claimed.PendingRemoteOnly != (tc.mode == "remote-only") {
+				if claimed.Pending != name || claimed.PendingRemoteOnly != (tc.mode == "remote-only") {
 					t.Fatalf("wrong persisted transfer plan: %s, remote only=%v", claimed.Pending, claimed.PendingRemoteOnly)
 				}
 				if tc.outcome == "startup failure" {
@@ -115,7 +118,7 @@ func TestScheduledSnapshotStorageAndCleanup(t *testing.T) {
 				postSnapshotSchedule(t, a, `{"scheduleStorage":"local"}`, 409)
 				snapshotSettingsMu.Lock()
 				a.uploadPendingSnapshotLocked(cfg, local, func(_ context.Context, d BackupDestination, path string, size int64) (string, error) {
-					if d.Host != "backup.example.test" || path != local || size != 3 {
+					if tc.mode == "local" || d.Host != "backup.example.test" || path != local || size != 3 {
 						t.Errorf("wrong transfer %s %s %d", d.Host, path, size)
 					}
 					switch tc.outcome {

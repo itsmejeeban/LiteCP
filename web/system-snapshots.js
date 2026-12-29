@@ -87,6 +87,8 @@
 
  const config=document.createElement('section');
  config.className='snapshot-configuration';
+ const maxRetention=10000;
+ const retentionFields=['localRetention','remoteRetention'];
  config.innerHTML=`
   <form data-snapshot-settings>
    <h3>Automatic snapshots</h3>
@@ -99,7 +101,15 @@
     <label class="field"><span>Schedule (server time zone)</span><input name="cron" placeholder="0 2 * * *"></label>
     <label class="field"><span>Save automatic snapshots to</span><select name="scheduleStorage">${storageOptions}</select></label>
    </div>
-   <p>This choice applies only to scheduled runs. For remote-only storage, allow temporary space for the full ZIP. LiteCP removes the local ZIP after verifying the uploaded file size. If the upload or verification fails, the ZIP stays here.</p>
+   <p>Remote-only runs need temporary local space for the full ZIP. LiteCP removes this copy only after verifying the uploaded file size.</p>
+   <fieldset class="snapshot-retention">
+    <legend>Snapshot retention</legend>
+    <div class="snapshot-settings-grid">
+     <label class="field"><span>Local snapshots to keep</span><input name="localRetention" type="number" inputmode="numeric" min="0" max="${maxRetention}" step="1" value="0" required aria-describedby="snapshotRetentionHelp"></label>
+     <label class="field"><span>Remote snapshots to keep</span><input name="remoteRetention" type="number" inputmode="numeric" min="0" max="${maxRetention}" step="1" value="0" required aria-describedby="snapshotRetentionHelp"></label>
+    </div>
+    <p id="snapshotRetentionHelp"><strong>0 keeps all.</strong> After a successful scheduled run, LiteCP keeps the newest snapshots in each selected location and deletes older automatic snapshots there. Manual snapshots, recovery copies and snapshots created before this upgrade are excluded.</p>
+   </fieldset>
    <h3>Snapshot remote storage</h3>
    <p>Stored separately from website backups. Leave Host empty if you only need local storage. A blank SFTP fingerprint trusts the first detected key. Later key changes are rejected.</p>
    <div data-snapshot-saved-picker hidden>
@@ -142,6 +152,8 @@
   settings.querySelector('[type=submit]').disabled=locked||!settingsLoaded;
   fields.cron.disabled=!fields.frequency.value;
   fields.cron.required=!!fields.frequency.value;
+  fields.localRetention.disabled=fields.scheduleStorage.value==='remote-only';
+  fields.remoteRetention.disabled=fields.scheduleStorage.value==='local';
   for(const control of card.querySelectorAll('[data-snapshot-delete],[data-snapshot-inspect],[data-snapshot-fetch]'))control.disabled=locked||(scanning&&remoteList.contains(control));
   localSelection.sync();
   remoteSelection.sync();
@@ -176,6 +188,10 @@
     fields.cron.value=c.cron||'';
     fields.frequency.value=c.enabled?([...fields.frequency.options].some(o=>o.value===c.cron)?c.cron:'custom'):'';
     fields.scheduleStorage.value=c.scheduleStorage||(remoteConfigured?'remote':'local');
+    for(const name of retentionFields){
+     fields[name].defaultValue=String(c[name]??0);
+     fields[name].value=fields[name].defaultValue;
+    }
    }
    settingsLoaded=true;
   }
@@ -209,6 +225,15 @@
    const destination=Object.fromEntries(destinationFields.map(name=>[name,fields[name].value.trim()]));
    destination.port=Number(destination.port);
    const body={destination,password:fields.password.value,enabled:!!fields.frequency.value,cron:fields.cron.value.trim(),scheduleStorage:fields.scheduleStorage.value};
+   for(const name of retentionFields){
+    const input=fields[name], count=Number(input.value);
+    if(input.value.trim()&&Number.isInteger(count)&&count>=0&&count<=maxRetention)body[name]=count;
+    else if(input.disabled)body[name]=Number(input.defaultValue);
+    else{
+     settingsStatus.textContent='Enter a whole number from 0 to 10,000 for snapshot retention.';
+     return;
+    }
+   }
    await cp.api('/api/system-snapshots/settings',{method:'POST',body});
    fields.password.value='';
    clearRemote();
@@ -369,7 +394,7 @@
   if(creatingSnapshot){
    if(job.state==='queued')showCreationProgress('queued','System snapshot queued.');
    if(job.state==='running')showCreationProgress('running',job.message||'Creating system snapshot. This continues in the background.');
-   if(job.state==='complete')showCreationProgress(pending?'running':'complete',pending?'Snapshot ZIP created. Waiting for remote verification.':'System snapshot created.');
+   if(job.state==='complete')showCreationProgress(pending?'running':'complete',pending?'Snapshot ZIP created. Finishing storage and retention checks.':'System snapshot created.');
    if(job.state==='failed')showCreationProgress('failed',job.error||'Snapshot creation failed. Review the server log.');
    return;
   }

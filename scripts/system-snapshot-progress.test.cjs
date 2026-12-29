@@ -43,7 +43,7 @@ function setup(savedDestinations = []) {
   const localBar = selection(), remoteBar = selection();
   const settingsFields = [
     'name', 'protocol', 'host', 'port', 'bucket', 'username', 'password', 'remotePath',
-    'hostKeySha256', 'frequency', 'cron', 'scheduleStorage'
+    'hostKeySha256', 'frequency', 'cron', 'scheduleStorage', 'localRetention', 'remoteRetention'
   ];
   const settings = Object.assign(element({'[type=submit]': element()}), {reset() {}, elements: Object.fromEntries(settingsFields.map(name => [name, element()]))});
   settings.elements.frequency.options = [{value: '0 2 * * *'}, {value: '0 * * * *'}];
@@ -165,6 +165,7 @@ function setup(savedDestinations = []) {
     createView, restoreView, localBar, remoteBar, remoteList, remoteDeleted, failures,
     configure(destination) { snapshotDestination = destination; },
     schedule: () => savedSchedule,
+    settingsStatus: config.querySelector('[data-settings-status]'),
     transfer: card.querySelector('[data-snapshot-transfer]'),
     async tick(response) {
       if (response) responses.push(response);
@@ -225,26 +226,62 @@ test('automatic destination is independent of manual storage and survives saved 
   assert.equal(page.createView.hidden, false);
   assert.equal(page.restoreView.hidden, true);
   const form = page.settings, f = form.elements;
+  assert.equal(f.localRetention.value, '0');
+  assert.equal(f.remoteRetention.value, '0');
   f.frequency.value = '0 2 * * *';
   f.frequency.onchange();
+  f.localRetention.value = '3';
   f.scheduleStorage.value = 'remote-only';
   f.scheduleStorage.onchange();
+  f.remoteRetention.value = '14';
   assert.equal(page.savedPicker.hidden, false);
   page.savedDestination.value = 'saved';
   page.savedDestination.onchange();
   await page.useSaved.onclick();
   assert.equal(f.scheduleStorage.value, 'remote-only');
   assert.equal(f.cron.value, '0 2 * * *');
+  assert.equal(f.localRetention.value, '3');
+  assert.equal(f.remoteRetention.value, '14');
+  assert.equal(page.schedule().remoteRetention, undefined);
   for (const mode of ['remote-only', 'remote', 'local']) {
     f.scheduleStorage.value = mode;
+    f.scheduleStorage.onchange();
+    assert.equal(f.localRetention.disabled, mode === 'remote-only');
+    assert.equal(f.remoteRetention.disabled, mode === 'local');
     await form.onsubmit({preventDefault() {}});
     assert.equal(page.schedule().scheduleStorage, mode);
     assert.equal(page.schedule().enabled, true);
+    assert.equal(page.schedule().localRetention, 3);
+    assert.equal(page.schedule().remoteRetention, 14);
     assert.equal(page.storage.value, 'local');
   }
   await page.navigate({state:'idle'});
   assert.equal(page.createView.hidden, true);
   assert.equal(page.restoreView.hidden, false);
+  assert.deepEqual(page.errors, []);
+});
+
+test('retention values load independently, reject invalid counts and allow unlimited storage', async () => {
+  const page = setup();
+  Object.assign(page.schedule(), {scheduleStorage:'remote',localRetention:4,remoteRetention:30});
+  await page.navigate({state:'idle'}, 'system-snapshot/create');
+  const form = page.settings, f = form.elements;
+  assert.equal(f.localRetention.value, '4');
+  assert.equal(f.remoteRetention.value, '30');
+  for (const bad of ['', '-1', '3.5', '10001']) {
+    f.localRetention.value = bad;
+    await form.onsubmit({preventDefault() {}});
+    assert.match(page.settingsStatus.textContent, /whole number/);
+    assert.equal(page.schedule().localRetention, 4);
+    assert.equal(page.schedule().remoteRetention, 30);
+  }
+  f.localRetention.value = '0';
+  f.remoteRetention.value = '10000';
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(page.schedule().localRetention, 0);
+  assert.equal(page.schedule().remoteRetention, 10000);
+  assert.deepEqual(page.deleted, []);
+  assert.deepEqual(page.remoteDeleted, []);
   assert.deepEqual(page.errors, []);
 });
 
@@ -271,13 +308,24 @@ test('polling an automatic local job preserves unsaved changes to the schedule',
   Object.assign(page.schedule(),{lastRun:'2026-12-28T02:00:00Z',scheduleStorage:'local'});
   await page.navigate({state:'idle'},'system-snapshot/create');
   page.settings.elements.scheduleStorage.value='remote-only';
+  page.settings.elements.localRetention.value='5';
+  page.settings.elements.remoteRetention.value='20';
   page.schedule().lastRun='2026-12-29T02:00:00Z';
+  page.schedule().pending='snapshot.zip';
   await page.tick({state:'running',action:'create'});
   assert.equal(page.create.disabled,true);
   assert.match(page.progressText.textContent,/Creating system snapshot/);
   await page.poll({state:'complete',action:'create'});
+  assert.match(page.progressText.textContent,/retention/);
+  assert.equal(page.create.disabled,true);
+  Object.assign(page.schedule(), {pending:'',uploadStatus:'Local retention complete'});
+  await page.tick();
+  assert.equal(page.transfer.textContent,'Local retention complete');
+  assert.equal(page.progress.hidden,true);
   assert.equal(page.create.disabled,false);
   assert.equal(page.settings.elements.scheduleStorage.value,'remote-only');
+  assert.equal(page.settings.elements.localRetention.value,'5');
+  assert.equal(page.settings.elements.remoteRetention.value,'20');
 });
 
 test('multi-delete is confirmed once, cancels safely and leaves failed local ZIPs selected', async () => {

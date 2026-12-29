@@ -112,7 +112,7 @@ func (a *App) overviewJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, overviewJob{ID: source.title, Title: source.title + " — " + status.Action, Stage: status.State, Message: status.Message, Route: source.route})
 	}
-	if cfg, err := a.readSnapshotSettings(); err == nil && cfg.Pending != "" {
+	if cfg, err := a.readSnapshotSettings(); err == nil && cfg.Pending != "" && !(scheduledSnapshot(cfg.Pending) && cfg.ScheduleStorage == "local") {
 		var status struct{ State string }
 		data, _ := os.ReadFile(filepath.Join(snapshotRoot, "status.json"))
 		_ = json.Unmarshal(data, &status)

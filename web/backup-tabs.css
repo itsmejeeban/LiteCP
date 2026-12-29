@@ -34,6 +34,11 @@
 #systemSnapshotPanel input[type=checkbox] {flex:none;width:16px;height:16px;margin:0;cursor:pointer;}
 #systemSnapshotPanel .snapshot-actions .button {flex:none;white-space:nowrap;}
 #systemSnapshotPanel .snapshot-schedule {grid-template-columns:repeat(3,minmax(0,1fr));}
+#systemSnapshotPanel .snapshot-retention {margin:16px 0 0;min-width:0;border:1px solid var(--line);border-radius:6px;padding:12px 14px;}
+#systemSnapshotPanel .snapshot-retention legend {font-size:13px;font-weight:600;padding:0 5px;}
+#systemSnapshotPanel .snapshot-retention .field {margin:0;}
+#systemSnapshotPanel .snapshot-retention input:disabled {color:var(--muted);background:var(--surface-soft);cursor:not-allowed;}
+#systemSnapshotPanel .snapshot-retention p {margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--muted);}
 #systemSnapshotPanel .field :is(select,input) {min-width:0;width:100%;}
 #systemSnapshotPanel [role=status]:is(p) {color:var(--ink);font-size:13px;}
 @media (max-width:900px) {

@@ -3,9 +3,11 @@ spec=importlib.util.spec_from_file_location('snapshot',pathlib.Path(__file__).wi
 class SnapshotTests(unittest.TestCase):
  def test_settings_keep_schedule_choice_without_replaying_remote_cleanup(self):
   settings = {'enabled':True,'scheduleStorage':'remote-only','pending':'old.zip',
+              'localRetention':2,'remoteRetention':7,
               'pendingRemoteOnly':True,'uploadStatus':'Uploading','destination':{'host':'backup.example'}}
   captured = json.loads(s.snapshot_settings(json.dumps(settings).encode()))
   self.assertEqual(captured, {'enabled':False,'scheduleStorage':'remote-only',
+                              'localRetention':2,'remoteRetention':7,
                               'uploadStatus':'','destination':{'host':'backup.example'}})
   self.assertFalse(json.loads(s.snapshot_settings(b'{}'))['enabled'])
 

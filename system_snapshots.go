@@ -22,6 +22,7 @@ type snapshotJobStatus struct {
 	Action string `json:"action"`
 	Result struct {
 		Path string `json:"path"`
+		Size int64  `json:"size"`
 	} `json:"result"`
 }
 
@@ -192,8 +193,8 @@ func (a *App) deleteLocalSystemSnapshot(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 500, "Cannot check snapshot upload status.")
 		return
 	}
-	if cfg.Pending == input.Name {
-		writeError(w, 409, "Wait for this snapshot's remote upload to finish before deleting it.")
+	if cfg.Pending == input.Name || scheduledSnapshot(cfg.Pending) {
+		writeError(w, 409, "Wait for the current snapshot operation to finish before deleting it.")
 		return
 	}
 	active, err := snapshotJobActive(r.Context())

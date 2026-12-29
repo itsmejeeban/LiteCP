@@ -29,8 +29,13 @@ func snapshotDeletionTargetAllowed(d BackupDestination) bool {
 }
 
 func generatedSnapshotName(name string) bool {
-	stamp, err := time.Parse(snapshotNameTimeLayout, name)
-	return err == nil && stamp.Format(snapshotNameTimeLayout) == name
+	_, ok := generatedSnapshotTime(name)
+	return ok
+}
+
+func snapshotRemoteRecord(d BackupDestination, name string, size int64) Backup {
+	remote := (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: path.Join(d.RemotePath, name)}).String()
+	return Backup{Path: name, RemotePath: remote, Size: size}
 }
 
 func remoteSnapshotInventory(d BackupDestination, names []string) map[string]any {
@@ -104,8 +109,7 @@ func (a *App) deleteRemoteSnapshot(w http.ResponseWriter, r *http.Request,
 		writeError(w, 404, "Remote snapshot not found. Scan remote storage again.")
 		return
 	}
-	remote := (&url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), Path: path.Join(d.RemotePath, input.Name)}).String()
-	record := Backup{Path: input.Name, RemotePath: remote}
+	record := snapshotRemoteRecord(d, input.Name, 0)
 	if err := operation(ctx, &d, record, "remove", ""); err != nil {
 		writeError(w, 502, "Could not confirm remote deletion. Scan remote storage again.")
 		return

@@ -33,11 +33,19 @@ Open **System Snapshot → Create system snapshot**. Use **Save snapshot to** fo
 | Remote storage only | Uploads the completed ZIP, verifies the remote path and byte count, then removes that specific local ZIP if it is unchanged. |
 | Remote storage + local copy | Uploads and verifies the ZIP and keeps the local copy. |
 
-Remote-only creation still needs temporary disk space for the complete ZIP and working files. If upload or verification fails, LiteCP keeps the local ZIP. If cleanup fails, review the status message and check both copies before manually deleting anything. Previous local ZIPs remain untouched. Upgrading preserves existing schedule behavior. A schedule with a remote destination keeps both copies until you explicitly change it. A schedule without one stays local.
+Remote-only creation still needs temporary disk space for the complete ZIP and working files. If upload or verification fails, LiteCP keeps the local ZIP and skips retention for that run. If cleanup fails, review the status message and check both copies before manually deleting anything. Upgrading preserves your existing schedule and storage choice.
 
 To set up remote storage, choose a saved backup destination and click **Use for snapshots**, or enter a separate destination under **Snapshot remote storage**. LiteCP copies saved settings into the snapshot configuration and adds a `litecp-system-snapshots` subfolder under the saved remote path. Website backup destinations stay intact. SFTP uses the saved host-key fingerprint. FTP does not encrypt transport.
 
 Choose hourly, daily, weekly, monthly, or a custom five-field cron schedule. Schedules use the panel time zone, run while LiteCP is running, and do not replay missed times after downtime. LiteCP records the scheduled minute before starting to prevent duplicate starts. The systemd job and pending upload run in the background. You can close the panel while they finish.
+
+### Automatic snapshot retention
+
+Under **Automatic snapshots**, set **Local snapshots to keep** and **Remote snapshots to keep**, then click **Save snapshot settings**. Each field accepts a whole number from 0 to 10,000. **0 keeps all** and is the default for each location. A positive count includes the newest successful snapshot. For example, select **Remote storage + local copy** and enter **2** locally and **7** remotely to keep two recent ZIPs on the server and seven at the destination.
+
+Saving the settings deletes nothing. After the next successful scheduled run, LiteCP permanently removes older automatic ZIPs beyond the limit in each selected location. Local-only runs leave remote storage alone. Remote-only runs remove their temporary local ZIP after verification and leave previous local snapshots alone. Allow space for the next full ZIP before cleanup.
+
+LiteCP tracks successful scheduled copies on this server, separately for each remote destination and folder. Manual snapshots, uploads, retrieved files, failed-upload recovery copies and ZIPs created before retention tracking began are excluded. The tracking files stay on the original server and are excluded from snapshot exports. A restored server starts its own history. If cleanup cannot finish, check the status on the Create tab. LiteCP retries outstanding cleanup on the next successful run for that location.
 
 ## Restore and delete snapshots
 
