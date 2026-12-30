@@ -277,10 +277,11 @@ func (a *App) recordOperationsEvent(category, key, title, detail, severity, rout
 		log.Print("LiteCP could not record an administrator alert")
 		return
 	}
+	event := operationsAlert{
+		ID: id, Category: category, Event: true, Title: title, Detail: detail,
+		Severity: severity, Route: route, FirstSeen: now, LastSeen: now,
+	}
 	if category == adminLoginAlertCategory {
-		if !s.Settings.alertEmailEnabled(operationsAlert{Category: category}) {
-			return
-		}
 		retained := s.Alerts[:0]
 		for _, alert := range s.Alerts {
 			if alert.Category != category || now.Sub(alert.LastSeen) < 7*24*time.Hour {
@@ -288,14 +289,21 @@ func (a *App) recordOperationsEvent(category, key, title, detail, severity, rout
 			}
 		}
 		s.Alerts = retained
+		// Record every sign-in, but never queue an email for a sign-in that
+		// happened while these notifications were disabled.
+		if !s.Settings.alertEmailEnabled(event) {
+			s.recordAlertOpened(event)
+			if err := a.saveOperations(s); err != nil {
+				log.Print("LiteCP could not persist an administrator sign-in alert")
+			}
+			return
+		}
 	}
 	for i := range s.Alerts {
 		if s.Alerts[i].ID == id {
 			if s.Alerts[i].ResolvedAt != nil {
-				s.Alerts[i].FirstSeen = now
-				s.Alerts[i].Acknowledged = false
-				s.Alerts[i].LastEmail = time.Time{}
-				s.Alerts[i].EmailError = ""
+				s.Alerts[i] = event
+				s.recordAlertOpened(event)
 			}
 			s.Alerts[i].LastSeen = now
 			s.Alerts[i].ResolvedAt = nil
@@ -309,10 +317,8 @@ func (a *App) recordOperationsEvent(category, key, title, detail, severity, rout
 		log.Print("LiteCP administrator alert history is full")
 		return
 	}
-	s.Alerts = append(s.Alerts, operationsAlert{
-		ID: id, Category: category, Event: true, Title: title, Detail: detail,
-		Severity: severity, Route: route, FirstSeen: now, LastSeen: now,
-	})
+	s.Alerts = append(s.Alerts, event)
+	s.recordAlertOpened(event)
 	if err := a.saveOperations(s); err != nil {
 		log.Print("LiteCP could not persist an administrator alert")
 	}

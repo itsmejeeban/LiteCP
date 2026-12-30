@@ -153,6 +153,7 @@
   "/api/website-cron/run",
   "/api/website-ftp",
   "/api/operations",
+  "/api/operations/alert-history",
   "/api/panel-repair",
   "/api/operators",
   "/internal/phpmyadmin-ticket",

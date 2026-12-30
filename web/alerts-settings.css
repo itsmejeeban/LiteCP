@@ -1,7 +1,6 @@
 #alertsSettingsPanel {max-width:100%}
-#alertsSettingsPanel [data-alert-status]:empty {display:none}
+#alertsSettingsPanel [hidden],#alertsSettingsPanel [data-alert-status]:empty,#alertsSettingsPanel [data-alert-history-status]:empty {display:none!important}
 #alertsSettingsPanel form {display:grid;gap:24px}
-#alertsSettingsPanel form[hidden] {display:none}
 #alertsSettingsPanel fieldset {min-width:0;padding:0;border:0;margin:0}
 #alertsSettingsPanel legend {font-weight:600;padding:0;margin-bottom:12px}
 #alertsSettingsPanel .alerts-delivery {display:grid;gap:20px}
@@ -24,5 +23,36 @@
 #alertsSettingsPanel .alerts-rule input:disabled + .alerts-switch {opacity:.5}
 #alertsSettingsPanel .alerts-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #alertsSettingsPanel .alerts-actions .button {width:auto;margin:0}
+#alertsSettingsPanel .alerts-tabs {padding-bottom:16px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.settings-tab-panel[data-settings-panel="alerts"]:has(#alertHistoryView:not([hidden])) {grid-template-columns:minmax(0,1080px)}
+#alertHistoryView .alerts-filters {display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,24%);gap:12px}
+#alertHistoryView .field {min-width:0;margin:0}
+#alertHistoryView .alerts-selection {padding:14px 0;font-size:13px}
+#alertHistoryView .alerts-selection label {display:flex;align-items:center;gap:6px;font-weight:600;cursor:pointer}
+#alertHistoryView [data-alert-count] {color:var(--muted);margin-right:auto}
+#alertHistoryView input[type="checkbox"] {width:16px;height:16px;min-height:0;margin:0;flex:none;cursor:pointer}
+#alertHistoryView [data-alert-list] {list-style:none;padding:0;margin:0}
+#alertHistoryView .alerts-entry {display:grid;grid-template-columns:16px minmax(0,1fr) minmax(152px,21%) auto;align-items:start;gap:14px;padding:16px 0;line-height:1.5;font-size:13px;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+#alertHistoryView .alerts-entry input {margin-top:4px}
+#alertHistoryView .alerts-issue {display:grid;gap:6px;min-width:0}
+#alertHistoryView .alerts-issue strong {font-size:14px}
+#alertHistoryView .alerts-meta {display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--muted)}
+#alertHistoryView .badge {text-transform:capitalize}
+#alertHistoryView [data-severity="warning"] {background:var(--cf-warning-bg);color:var(--cf-warning-ink);border-color:transparent}
+#alertHistoryView :is([data-severity="critical"],[data-severity="error"]) {background:var(--cf-error-bg);color:var(--red);border-color:transparent}
+#alertHistoryView .alerts-issue p {margin:0;white-space:pre-wrap}
+#alertHistoryView .alerts-email {color:var(--muted)}
+#alertHistoryView [data-delivery="sent"] strong {color:var(--cf-success-ink)}
+#alertHistoryView [data-delivery="failed"] strong {color:var(--red)}
+#alertHistoryView .alerts-email small {margin-top:2px}
+#alertHistoryView .alerts-entry .button {width:auto;margin:0}
+#alertHistoryView .alerts-empty {padding:26px 0;color:var(--muted);border-top:1px solid var(--line);text-align:center}
+#alertHistoryView .list-pagination {padding-inline:0}
+@media(max-width:760px){
+  #alertHistoryView .alerts-filters {grid-template-columns:minmax(0,1fr)}
+  #alertHistoryView .alerts-entry {grid-template-columns:16px minmax(0,1fr) auto;gap:10px}
+  #alertHistoryView .alerts-issue {grid-column:2/-1}
+  #alertHistoryView .alerts-email {grid-column:2}
+}
 @media(prefers-reduced-motion:reduce){#alertsSettingsPanel .alerts-switch::after{transition:none}}
 @media(max-width:480px){#alertsSettingsPanel .alerts-recipient{gap:6px}#alertsSettingsPanel .alerts-recipient .button{padding-inline:8px}}

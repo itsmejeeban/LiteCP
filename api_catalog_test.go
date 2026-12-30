@@ -22,6 +22,7 @@ func TestAPICatalogCoversPanelRoutes(t *testing.T) {
 	}
 	// Session-specific operations must stay outside the external API.
 	excluded := map[string]bool{
+		"/api/operations/alert-history": true,
 		"/api/databases/website": true, "/api/hosting-accounts": true, "/api/whmcs/sso": true, "/api/sso": true,
 		"/api/panel-repair": true, "/api/system/hostname/postfix": true, "/api/phpmyadmin/": true,
 		"/api/firewall/profiles": true, "/api/sites/convert-whmcs": true,

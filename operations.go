@@ -47,6 +47,7 @@ type operationsAlert struct {
 	EmailError   string     `json:"emailError,omitempty"`
 }
 type operationsState struct {
+	history      []alertHistoryItem
 	Settings     operationsSettings            `json:"settings"`
 	Alerts       []operationsAlert             `json:"alerts"`
 	Verification map[string]backupVerification `json:"verification"`
@@ -68,8 +69,13 @@ func (a *App) readOperations() (operationsState, error) {
 	if err != nil {
 		return s, err
 	}
-	if err = json.Unmarshal(data, &s); err != nil {
+	file := operationsFile{operationsState: &s}
+	if err = json.Unmarshal(data, &file); err != nil {
 		return s, err
+	}
+	s.history = file.History
+	if s.history == nil {
+		s.importAlertHistory()
 	}
 	if s.Verification == nil {
 		s.Verification = map[string]backupVerification{}
@@ -87,7 +93,7 @@ func (a *App) readOperations() (operationsState, error) {
 	return s, nil
 }
 func (a *App) saveOperations(s operationsState) error {
-	b, err := json.Marshal(s)
+	b, err := json.Marshal(operationsFile{operationsState: &s, History: s.history})
 	if err != nil {
 		return err
 	}
@@ -110,7 +116,8 @@ func mergeOperationsAlerts(s *operationsState, observations []operationsAlert, n
 				continue
 			}
 			found = true
-			if old.ResolvedAt != nil {
+			reopened := old.ResolvedAt != nil
+			if reopened {
 				old.FirstSeen = now
 				old.Acknowledged = false
 				old.LastEmail = time.Time{}
@@ -123,12 +130,16 @@ func mergeOperationsAlerts(s *operationsState, observations []operationsAlert, n
 			old.Severity = v.Severity
 			old.LastSeen = now
 			old.ResolvedAt = nil
+			if reopened {
+				s.recordAlertOpened(*old)
+			}
 			break
 		}
 		if !found && len(s.Alerts) < 10000 {
 			v.FirstSeen = now
 			v.LastSeen = now
 			s.Alerts = append(s.Alerts, v)
+			s.recordAlertOpened(v)
 		}
 	}
 	for i := range s.Alerts {
@@ -372,14 +383,17 @@ func (a *App) operationsCycle(ctx context.Context) error {
 		operationsMu.Lock()
 		next, e := a.readOperations()
 		if e == nil {
-			for i := range next.Alerts {
-				for _, sent := range mailItems {
+			at := time.Now().UTC()
+			for _, sent := range mailItems {
+				next.recordAlertSubmission(sent, at, mailErr)
+				for i := range next.Alerts {
 					if next.Alerts[i].ID == sent.ID && next.Alerts[i].FirstSeen.Equal(sent.FirstSeen) {
-						next.Alerts[i].LastEmail = time.Now().UTC()
+						next.Alerts[i].LastEmail = at
 						next.Alerts[i].EmailError = ""
 						if mailErr != nil {
 							next.Alerts[i].EmailError = mailErr.Error()
 						}
+						break
 					}
 				}
 			}
@@ -647,7 +661,10 @@ func (a *App) operationsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		if err := sendOperationsEmail(ctx, settings, []operationsAlert{{Title: "Notification test", Detail: "This test confirms local mail submission only. Check recipient delivery.", Severity: "info", Route: "operations"}}); err != nil {
+		test := operationsAlert{ID: "test-email", Category: "test-email", Title: "Notification test", Detail: "An administrator requested a test of email notifications. Check the recipient inboxes to confirm delivery.", Severity: "info", Route: "settings/alerts"}
+		err := sendOperationsEmail(ctx, settings, []operationsAlert{test})
+		a.recordAlertTest(test, err)
+		if err != nil {
 			writeError(w, 502, err.Error())
 			return
 		}

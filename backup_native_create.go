@@ -154,7 +154,12 @@ func writeNativeBackupTreeMode(ctx context.Context, root, destination string, ex
 		if err != nil {
 			return err
 		}
-		if after.Size() != info.Size() || (!consume && !after.ModTime().Equal(info.ModTime())) {
+		// A live application log can grow between opening it and finishing
+		// the read. CopyN already captured exactly the original header size.
+		// Never tolerate short reads, same-size edits or changed staging files.
+		growingLog := !consume && after.Size() > header.Size &&
+			strings.HasSuffix(name, ".log") && filepath.Base(filepath.Dir(name)) == "logs"
+		if !growingLog && (after.Size() != header.Size || (!consume && !after.ModTime().Equal(info.ModTime()))) {
 			return fmt.Errorf("file changed during backup: %s", name)
 		}
 		total += header.Size

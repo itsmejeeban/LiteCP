@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNativeBackupCreationIncludesPrivateFilesAndAllDatabaseDumps(t *testing.T) {
@@ -117,6 +118,88 @@ func TestNativeBackupDumpFailureNeverPublishesCompleteArchive(t *testing.T) {
 	}
 }
 
+// Arm the mutation when the walk selects the file. The next cancellation
+// check is in migrationContextReader, after the archive header has been sized.
+type nativeBackupReadContext struct {
+	context.Context
+	beforeRead func()
+}
+
+func (c *nativeBackupReadContext) Err() error {
+	if change := c.beforeRead; change != nil {
+		c.beforeRead = nil
+		change()
+	}
+	return c.Context.Err()
+}
+
+func captureChangingBackupFile(t *testing.T, home, dest, name string, change func(string) error) (int64, error) {
+	t.Helper()
+	ctx := &nativeBackupReadContext{Context: context.Background()}
+	changed := false
+	size, err := writeNativeBackupTree(ctx, home, dest, func(relative string) bool {
+		if relative == name {
+			ctx.beforeRead = func() {
+				if err := change(filepath.Join(home, filepath.FromSlash(name))); err != nil {
+					t.Fatal(err)
+				}
+				changed = true
+			}
+		}
+		return excludedNativeHomeCapturePath(relative)
+	})
+	if !changed {
+		t.Fatalf("did not exercise a concurrent change to %s: %v", name, err)
+	}
+	return size, err
+}
+
+func appendBackupLogLine(path string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString("next job\n"); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func TestNativeBackupRejectsOtherConcurrentChanges(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(string) error
+	}{
+		{"app/.env", appendBackupLogLine},
+		{"app/storage/logs/data.sqlite", appendBackupLogLine},
+		{"app/exports/records.log", appendBackupLogLine},
+		{"app/storage/logs/truncated.log", func(path string) error { return os.Truncate(path, 1) }},
+		{"app/storage/logs/rewritten.log", func(path string) error {
+			if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
+				return err
+			}
+			at := time.Unix(1600000000, 0)
+			return os.Chtimes(path, at, at)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, filepath.FromSlash(test.name))
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := captureChangingBackupFile(t, home, filepath.Join(t.TempDir(), "home.tar.gz"), test.name, test.change)
+			if err == nil || !strings.Contains(err.Error(), test.name) {
+				t.Fatalf("unsafe change was not reported: %v", err)
+			}
+		})
+	}
+}
+
 func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
@@ -124,7 +207,10 @@ func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 	parts := t.TempDir()
 	body := strings.Repeat("compressible website data\n", 8192)
 	private := "private application settings"
+	const logPath = "application/storage/logs/scheduler.log"
+	const originalLog = "finished job\n"
 	for path, data := range map[string]string{
+		logPath:                                  originalLog,
 		"public_html/index.php":                  body,
 		"application/config.ini":                 private,
 		"backups/scheduled/previous.tar.gz":      "previous archive",
@@ -145,9 +231,12 @@ func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	extras, err := writeNativeBackupTree(ctx, home, filepath.Join(parts, "home.tar.gz"), excludedNativeHomeCapturePath)
-	if err != nil || files != int64(len(body)) || extras != int64(len(private)) {
+	extras, err := captureChangingBackupFile(t, home, filepath.Join(parts, "home.tar.gz"), logPath, appendBackupLogLine)
+	if err != nil || files != int64(len(body)) || extras != int64(len(private)+len(originalLog)) {
 		t.Fatalf("source counts are wrong: %d + %d, %v", files, extras, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(logPath))); err != nil || string(data) != originalLog+"next job\n" {
+		t.Fatalf("source log lost an appended line: %q, %v", data, err)
 	}
 	sqlDir := filepath.Join(parts, "databases")
 	if err := os.Mkdir(sqlDir, 0700); err != nil {
@@ -182,7 +271,7 @@ func TestNativeBackupRoundTripShowsActualFileCoverage(t *testing.T) {
 		!reflect.DeepEqual(preview.Roots, []string{"public_html"}) || !preview.HasPrivateFiles || preview.Bytes != files+extras+18 {
 		t.Fatalf("incorrect restore contents: %+v", preview)
 	}
-	for path, want := range map[string]string{"public_html/index.php": body, "home/application/config.ini": private} {
+	for path, want := range map[string]string{"public_html/index.php": body, "home/application/config.ini": private, "home/" + logPath: originalLog} {
 		data, err := os.ReadFile(filepath.Join(stage, "files", filepath.FromSlash(path)))
 		if err != nil || string(data) != want {
 			t.Fatalf("staged file %s differs: %v", path, err)

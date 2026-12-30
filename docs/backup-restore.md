@@ -29,7 +29,11 @@ stay on the server.
 
 Existing backups, backup staging, and other websites' data are excluded. A
 hosting ZIP also excludes administrator Trash and protected server-managed
-paths. Growing logs can be copied through the end recorded when capture starts.
+paths. Run Backup and scheduled backups include application logs such as
+`app/storage/logs/scheduler.log` up to the size recorded when each file opens.
+New lines appended to a `.log` file directly inside a `logs/` directory stay
+in the live log for the next backup. Truncated logs and changes to ordinary
+application files still stop the backup to prevent an incomplete archive.
 A temporary file that disappears or keeps changing can be skipped. Check the
 backup report for skipped entries. The broader
 [System Snapshot](system-snapshot.md) covers server-level recovery.

@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "9.0.7"
+var version = "9.0.8"
 var buildRevision = ""
 
 //go:embed web/*
@@ -389,6 +389,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/logout", only(http.MethodPost, a.withAuth(a.logout)))
 	mux.HandleFunc("/api/state", only(http.MethodGet, a.withAuth(a.state)))
 	mux.HandleFunc("/api/operations", a.withAuth(a.operationsAPI))
+	mux.HandleFunc("/api/operations/alert-history", a.withAuth(a.alertHistoryAPI))
 	mux.HandleFunc("/api/panel-repair", a.withAuth(a.panelRepair))
 	mux.HandleFunc("/api/operators", a.withAuth(a.operatorsAPI))
 	mux.HandleFunc("/api/hosting-accounts", a.withAuth(a.hostingAccountsAPI))

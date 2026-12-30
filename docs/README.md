@@ -30,6 +30,7 @@
 
 ## Security and server tools
 
+- [Administrator alerts and email history](administrator-alerts.md)
 - [Panel privilege separation](privilege-separation.md)
 - [SSH port configuration](ssh-port.md) and [brute-force protection](brute-force-protection.md)
 - [Cloudflare firewall restrictions](cloudflare-firewall.md) and [firewall rule remarks](firewall-remarks.md)
