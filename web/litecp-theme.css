@@ -437,7 +437,6 @@ body.fm-fullscreen-open .sidebar-toggle-bar {display:none;}
 #mailDeliveryPanel .delivery-sent,#mailDeliveryPanel .delivery-delivered {background:#1e3426;color:#92bb9b;}
 #mailDeliveryPanel .delivery-deferred,#mailDeliveryPanel .delivery-queued {background:#332b17;color:#c8ac64;}
 #mailDeliveryPanel .delivery-bounced,#mailDeliveryPanel .delivery-rejected,#mailDeliveryPanel .delivery-expired {background:#3a2222;color:#d59797;}
-.email-tab-panel[data-email-panel="delivery"] {max-width:none;}
 
 :root[data-theme] #siteModal .modal-card {border:1px solid #626973;box-shadow:0 18px 60px rgba(0,0,0,.65);}
 
@@ -587,6 +586,9 @@ body.fm-fullscreen-open .sidebar-toggle-bar {display:none;}
 .service-controls { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .service-card { min-width:0; }
 .service-card-actions { flex-shrink:0; }
+
+/* In paired card grids, let the final card fill an otherwise empty row. */
+:is(.services-page-grid, .security-posture-grid, .usage-graphs) > :last-child:nth-child(odd) { grid-column:1 / -1; }
 
 /* System update schedule and pager: align controls without field margins. */
 [data-page-view="system-updates"] .system-update-schedule { align-items:flex-end; }

@@ -24,7 +24,6 @@
 #alertsSettingsPanel .alerts-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #alertsSettingsPanel .alerts-actions .button {width:auto;margin:0}
 #alertsSettingsPanel .alerts-tabs {padding-bottom:16px;border-bottom:1px solid var(--line);margin-bottom:16px}
-.settings-tab-panel[data-settings-panel="alerts"]:has(#alertHistoryView:not([hidden])) {grid-template-columns:minmax(0,1080px)}
 #alertHistoryView .alerts-filters {display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,24%);gap:12px}
 #alertHistoryView .field {min-width:0;margin:0}
 #alertHistoryView .alerts-selection {padding:14px 0;font-size:13px}

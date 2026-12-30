@@ -1,5 +1,5 @@
-.backup-tab-panel {max-width:820px;}
-.backup-tab-panel[data-backup-panel="restore"],.backup-tab-panel[data-backup-panel="destinations"],.backup-tab-panel[data-backup-panel="history"] {max-width:none;overflow-x:auto;}
+.backup-tab-panel {min-width:0;}
+.backup-tab-panel[data-backup-panel="restore"],.backup-tab-panel[data-backup-panel="destinations"],.backup-tab-panel[data-backup-panel="history"] {overflow-x:auto;}
 .backup-tab-panel .settings-body {padding:18px;}
 .backup-tab-panel .compact-form-card {margin:0;}
 .snapshot-row {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--line);}
@@ -8,7 +8,6 @@
 .snapshot-progress {margin:14px 0;}
 .snapshot-progress progress:not([hidden]) {display:block;width:100%;max-width:480px;height:12px;accent-color:var(--teal);}
 .snapshot-progress p {margin:6px 0 0;color:var(--muted);}
-[data-backup-panel="system-snapshot"] {max-width:1080px;min-width:0;}
 #systemSnapshotPanel [hidden],#systemSnapshotPanel p:empty {display:none;}
 #systemSnapshotPanel :is(p,code) {overflow-wrap:anywhere;}
 #systemSnapshotPanel :is(h2,h3) {font-size:15px;margin:0;}
@@ -50,7 +49,6 @@
   .snapshot-selection {gap:8px;}
 }
 
-.backup-tab-panel[data-backup-panel="restore"] {width:100%;min-width:0;}
 .backup-tab-panel[data-backup-panel="restore"] > .panel {width:100%;max-width:none;min-width:0;}
 
 #backupRestoreInventory .restore-tools {padding-bottom:0;}
@@ -106,7 +104,10 @@
 @media(max-width:640px){.snapshot-settings-grid {grid-template-columns:1fr;}}
 
 .dashboard-total-metrics {margin-top:16px;grid-template-columns:repeat(5,minmax(0,1fr));}
-@media(max-width:1100px){.dashboard-total-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:1100px){
+  .dashboard-total-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
+  .dashboard-total-metrics > :last-child:nth-child(odd) {grid-column:1/-1;}
+}
 @media(max-width:540px){.dashboard-total-metrics{grid-template-columns:1fr;}}
 :root[data-theme] .backup-note { color: var(--ink); background: var(--paper); border: 1px solid var(--line); }
 :root[data-theme] .backup-note p { color: var(--muted); font-size: 12px; line-height: 1.5; }
