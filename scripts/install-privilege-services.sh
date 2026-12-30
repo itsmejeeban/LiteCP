@@ -82,6 +82,11 @@ systemctl daemon-reload
 [[ $(systemctl show litecp.service -p User --value) == litecp-web ]] || { echo 'A service override prevents unprivileged operation. Previous units are retained for recovery.' >&2; exit 1; }
 systemctl enable litecp-captcha.service
 bash "$source_dir/scripts/install-application-boot-order.sh"
+# Older panel updaters also invoke this installer from the candidate release.
+# A custom vault policy must not prevent the panel from starting.
+if ! python3 -I "$source_dir/scripts/repair-cockpit-vault.py"; then
+  echo 'Warning: Review Cockpit vault access before enabling SELinux enforcement.' >&2
+fi
 install -d -m 0755 /usr/local/lib/litecp /etc/letsencrypt/renewal-hooks/deploy
 install -m 0700 "$source_dir/scripts/panel-bind.sh" /usr/local/lib/litecp/panel-bind.sh
 install -m 0700 "$source_dir/scripts/sync-ftps-tls.py" /usr/local/lib/litecp/sync-ftps-tls.py

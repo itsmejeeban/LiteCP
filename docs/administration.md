@@ -35,6 +35,16 @@ sudo journalctl -u litecp-panel-update.service -n 80 --no-pager
 
 **System Update** handles operating system packages. Those packages can restart services during their own upgrades. For a private repository, configure [GitHub read access for panel updates](private-updates.md).
 
+### Cockpit vault access on SELinux hosts
+
+Starting in 9.0.10, LiteCP checks the private Cockpit application's runtime key label during panel installation and upgrades, before enabling SELinux enforcement, and after manual or scheduled **System Update** operations. Existing update schedules pick up the check when the upgraded broker starts.
+
+The check applies to a root-managed `cockpit-vault.service` with `RuntimeDirectory=cockpit-vault` and a root-managed `zz-cockpit-vault-path.ini` that allows `/run/cockpit-vault` in the PHP `open_basedir` for exactly one `[PATH=/home/litecp/<domain>/public_html]` site. The runtime directory must be root-owned with mode `0750`. The regular file `/run/cockpit-vault/service` must be root-owned with mode `0440`. Both must use the site's private runtime group.
+
+LiteCP applies the read-only `httpd_sys_content_t` label to that file alone and installs a systemd post-start hook to reapply the label when the file is recreated. It leaves PHP restrictions, key data and Unix permissions unchanged. No new vault or key is created.
+
+If the check reports a conflicting policy, review the unit, file ownership and the administrator's SELinux rules before retrying. Use `matchpathcon -V /run/cockpit-vault/service` to check the label without displaying key contents. System Update records errors in `/var/lib/litecp/system-updates/operations.log`.
+
 ## Recover panel access
 
 Open **Settings → Repair Panel** and run **Check only** to diagnose the panel and its required services. If the panel is unreachable, run the following over SSH or from the provider console.

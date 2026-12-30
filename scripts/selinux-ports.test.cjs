@@ -1,4 +1,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
+test('the candidate installer and guarded enforcement run the private vault check',()=>{
+ const enable=fs.readFileSync('scripts/enable-selinux.sh','utf8');
+ const check=enable.indexOf('python3 -I "$script_dir/repair-cockpit-vault.py"');
+ assert.ok(check>=0 && check<enable.indexOf('setenforce 1'));
+ const installer=fs.readFileSync('scripts/install-privilege-services.sh','utf8');
+ assert.ok(installer.includes('python3 -I "$source_dir/scripts/repair-cockpit-vault.py"'));
+ for (const path of ['scripts/install.sh','scripts/update-panel.sh','scripts/deploy-published-update.sh']){
+  assert.match(fs.readFileSync(path,'utf8'),/install-privilege-services\.sh"$/m);
+ }
+});
 test('installer and guarded repair label both LiteCP HTTP listeners',()=>{
  for(const file of ['scripts/install.sh','scripts/enable-selinux.sh']){
   const source=fs.readFileSync(file,'utf8');

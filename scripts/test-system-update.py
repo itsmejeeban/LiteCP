@@ -9,6 +9,27 @@ if sys.platform == 'win32': sys.modules['fcntl'] = types.SimpleNamespace()
 spec=importlib.util.spec_from_file_location('system_update',pathlib.Path(__file__).with_name('system-update.py'))
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 class SystemUpdateTests(unittest.TestCase):
+ def setUp(self):
+  host=patch.object(pathlib.Path,'is_file',return_value=False)
+  host.start()
+  self.addCleanup(host.stop)
+ def test_vault_check_after_selected_and_scheduled_upgrades(self):
+  package='selinux-policy-targeted.noarch'
+  data={'manager':'dnf','items':[{'name':package,'updateAvailable':True}]}
+  for request in ({},{'packages':[package]}):
+   with self.subTest(request=request),patch.object(module,'inventory',return_value=data),patch.object(module,'run') as run,patch.object(pathlib.Path,'is_file',return_value=True):
+    module.update(request)
+    self.assertIn('upgrade',run.call_args_list[0].args[0])
+    self.assertEqual(run.call_args_list[1].args[0],['/usr/bin/python3','-I',str(module.ROOT/'repair-cockpit-vault.py')])
+    self.assertEqual(run.call_count,2)
+ def test_vault_check_after_noop_and_check_failure(self):
+  with patch.object(module,'inventory',return_value={'manager':'dnf','items':[]}),patch.object(module,'run',side_effect=RuntimeError('detail')),patch.object(pathlib.Path,'is_file',return_value=True):
+   with self.assertRaisesRegex(RuntimeError,'Cockpit vault label verification failed'):
+    module.update({})
+ def test_absent_vault_does_not_start_a_helper(self):
+  with patch.object(pathlib.Path,'is_file',return_value=False),patch.object(module,'run') as run:
+   module.verify_vault_label()
+   run.assert_not_called()
  def test_dnf_version_comparison(self):
   def command(args,*unused):
    if args[0]=='rpm': return 'nginx.x86_64\t0:1.26.3-1\nopenssl.x86_64\t1:3.2.0-1\n'

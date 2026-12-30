@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,36 @@ import (
 var systemUpdateHelper string
 
 const systemUpdateRoot = "/var/lib/litecp/system-updates"
+
+// Existing timers launch the on-disk worker directly, even if the administrator
+// never opens System Update again. Refresh it when the upgraded broker starts.
+func refreshScheduledUpdateScripts(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || !updateCredentialRootOwned(info) {
+		return errors.New("unsafe system update directory")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "system-update.py")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return stageSystemUpdateScripts(dir)
+}
+
+func stageSystemUpdateScripts(dir string) error {
+	// Publish the dependency first so a timer never picks up a new worker
+	// without its matching label check.
+	if err := writeAtomic(filepath.Join(dir, "repair-cockpit-vault.py"), []byte(selinuxVaultScript), 0700); err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(dir, "system-update.py"), []byte(systemUpdateHelper), 0700)
+}
 
 func (a *App) systemUpdates(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -90,7 +121,7 @@ func (a *App) systemUpdates(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Cannot prepare system update storage.")
 		return
 	}
-	if err := writeAtomic(filepath.Join(systemUpdateRoot, "system-update.py"), []byte(systemUpdateHelper), 0700); err != nil {
+	if err := stageSystemUpdateScripts(systemUpdateRoot); err != nil {
 		writeError(w, 500, "Cannot prepare the system update helper.")
 		return
 	}

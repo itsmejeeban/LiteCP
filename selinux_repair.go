@@ -24,6 +24,9 @@ var selinuxPHP73Script string
 //go:embed scripts/selinux-runtime.sh
 var selinuxRuntimeScript string
 
+//go:embed scripts/repair-cockpit-vault.py
+var selinuxVaultScript string
+
 //go:embed scripts/selinux-repair-job.sh
 var selinuxJobScript string
 
@@ -60,6 +63,7 @@ func stageSELinuxRepairScripts(job string) error {
 		"repair-waf-labels.sh":    selinuxWAFScript,
 		"repair-php73-selinux.sh": selinuxPHP73Script,
 		"selinux-runtime.sh":      selinuxRuntimeScript,
+		"repair-cockpit-vault.py": selinuxVaultScript,
 		"job.sh":                  selinuxJobScript,
 	}
 	for name, content := range scripts {

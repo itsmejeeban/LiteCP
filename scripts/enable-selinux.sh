@@ -23,6 +23,7 @@ if command -v selinuxenabled >/dev/null && selinuxenabled; then
 fi
 bash "$script_dir/repair-waf-labels.sh"
 bash "$script_dir/repair-php73-selinux.sh"
+python3 -I "$script_dir/repair-cockpit-vault.py"
 backup="/var/backups/litecp/selinux-$(date -u +%Y%m%dT%H%M%S)-$$.config"
 install -d -m 0700 /var/backups/litecp
 cp -p "$config" "$backup"

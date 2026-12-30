@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "9.0.9"
+var version = "9.0.10"
 var buildRevision = ""
 
 //go:embed web/*
@@ -342,6 +342,11 @@ func main() {
 	app.startIntegrityMonitor()
 	app.startOperationsMonitor()
 	if len(os.Args) == 2 && os.Args[1] == "broker" {
+		if !app.system.demo {
+			if err := refreshScheduledUpdateScripts(systemUpdateRoot); err != nil {
+				log.Printf("Could not refresh the scheduled system update worker: %v", err)
+			}
+		}
 		if err := runPrivilegeBroker(app); err != nil {
 			log.Fatal(err)
 		}

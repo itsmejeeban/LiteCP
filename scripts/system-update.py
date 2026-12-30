@@ -49,13 +49,23 @@ def inventory(refresh=True):
     result=dict(manager=kind,checkedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),items=items)
     save(ROOT/'inventory.json',result); return result
 
+def verify_vault_label():
+    if not pathlib.Path('/etc/systemd/system/cockpit-vault.service').is_file():
+        return
+    try:
+        run(['/usr/bin/python3', '-I', str(ROOT/'repair-cockpit-vault.py')], 300)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise RuntimeError('Cockpit vault label verification failed. Review /var/lib/litecp/system-updates/operations.log.') from error
+
 def update(request):
     data=inventory(); available={item['name'] for item in data['items'] if item['updateAvailable'] and not item.get('blocked')}
     packages=request.get('packages',[])
     if packages:
         if len(packages)>512 or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.:-]*',p) or p not in available for p in packages): raise RuntimeError('One or more selected packages no longer have an available update. Check updates again.')
         packages=list(dict.fromkeys(packages))
-    if not available: return
+    if not available:
+        verify_vault_label()
+        return
     kind=data['manager']
     if kind=='apt':
         run(['apt-get','-y','--no-remove','-o','Dpkg::Options::=--force-confold']+(['--only-upgrade','install']+packages if packages else ['upgrade']),3600)
@@ -63,6 +73,7 @@ def update(request):
         # No allowerasing, autoremove, distribution upgrade, or repository changes.
         protected=['--exclude=nginx*'] if any(item.get('blocked') for item in data['items']) else []
         run(['dnf','-y','--setopt=install_weak_deps=False','--setopt=obsoletes=False']+protected+['upgrade']+packages,3600)
+    verify_vault_label()
     inventory(False)
 
 def schedule(request):
