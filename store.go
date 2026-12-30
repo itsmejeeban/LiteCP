@@ -125,6 +125,7 @@ type MailAlias struct {
 	ID          string    `json:"id"`
 	Source      string    `json:"source"`
 	Destination string    `json:"destination"`
+	KeepCopy    bool      `json:"keepCopy,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 

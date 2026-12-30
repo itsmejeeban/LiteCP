@@ -178,6 +178,8 @@
           "Use Add mail domain for an email-only domain with no website hosted here.",
           "Choose the domain, local part, strong password and quota, then Create mailbox. Use the full email address as the mail-client username.",
           "Aliases forward a locally hosted source address to a destination address. An alias is not a separate IMAP mailbox.",
+          "To keep new mail in an existing mailbox and send a copy elsewhere, open Email Forward. Enter the mailbox address as the source and one other address under Forward to. Select Keep a copy in the inbox and choose Add forward.",
+          "To stop forwarding, delete the Inbox + forward rule. The mailbox and its messages remain in place. A catch-all such as *@example.com handles only unmatched addresses.",
           "Password resets require updating mail clients. Removing a mailbox disables login while retaining stored Maildir messages. Disabling email hosting stops mail services, preserving accounts and messages."
         ]
       },

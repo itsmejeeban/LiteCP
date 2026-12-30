@@ -119,6 +119,9 @@ func validateMailRoute(source, destination string) error {
 }
 
 var errCatchAllLoop = errors.New("this change would create a catch-all forwarding loop. Point the catch-all to an existing mailbox or an address that delivers elsewhere")
+var errMailboxCopyLoop = errors.New("this forward would send mail back to the source mailbox. Choose a different destination")
+var errMailboxCopySource = errors.New("choose an existing mailbox as the source to keep a copy in the inbox")
+var errMailboxNeedsCopy = errors.New("this address already has a mailbox. In Email Forward, select “Keep a copy in the inbox” to forward new messages")
 
 // Postfix consults virtual_alias_maps before mailbox delivery. A domain
 // fallback therefore needs explicit self-mappings for that domain's mailboxes.
@@ -128,13 +131,32 @@ func postfixAliasMap(domains []MailDomain, mailboxes []Mailbox, aliases []MailAl
 	for _, domain := range domains {
 		hosted[strings.ToLower(domain.Domain)] = true
 	}
+	inboxes := make(map[string]bool, len(mailboxes))
+	for _, box := range mailboxes {
+		if err := validateMailboxAddress(box.Address, box.Domain); err != nil {
+			return "", err
+		}
+		inboxes[strings.ToLower(strings.TrimSpace(box.Address))] = true
+	}
 	routes := make(map[string]string, len(aliases))
-	var catchAlls []string
+	var catchAlls, copies []string
 	for _, alias := range aliases {
 		if err := validateMailRoute(alias.Source, alias.Destination); err != nil {
 			return "", err
 		}
 		key := strings.ToLower(strings.TrimSpace(alias.Source))
+		if alias.KeepCopy {
+			_, domain, _ := strings.Cut(key, "@")
+			if !hosted[domain] || !inboxes[key] {
+				return "", errMailboxCopySource
+			}
+			if strings.EqualFold(key, strings.TrimSpace(alias.Destination)) {
+				return "", errMailboxCopyLoop
+			}
+			copies = append(copies, key)
+		} else if inboxes[key] {
+			return "", errMailboxNeedsCopy
+		}
 		if strings.HasPrefix(key, "*@") {
 			if !hosted[key[2:]] {
 				return "", errors.New("the catch-all source domain is not hosted by LiteCP")
@@ -147,20 +169,22 @@ func postfixAliasMap(domains []MailDomain, mailboxes []Mailbox, aliases []MailAl
 		}
 		routes[key] = strings.TrimSpace(alias.Destination)
 	}
-	for _, box := range mailboxes {
-		if _, ok := routes["@"+strings.ToLower(box.Domain)]; !ok {
-			continue
-		}
-		if err := validateMailboxAddress(box.Address, box.Domain); err != nil {
-			return "", err
-		}
-		address := strings.ToLower(strings.TrimSpace(box.Address))
-		if _, explicit := routes[address]; !explicit {
+	for address := range inboxes {
+		_, domain, _ := strings.Cut(address, "@")
+		if routes["@"+domain] != "" && routes[address] == "" {
 			routes[address] = address
 		}
 	}
-	if err := checkCatchAllRoutes(routes, catchAlls); err != nil {
+	if err := checkForwardRoutes(routes, catchAlls, errCatchAllLoop); err != nil {
 		return "", err
+	}
+	if err := checkForwardRoutes(routes, copies, errMailboxCopyLoop); err != nil {
+		return "", err
+	}
+	// Only the forwarding branch can loop. Add the terminal self-recipient
+	// after validation so Postfix also delivers to the original mailbox.
+	for _, address := range copies {
+		routes[address] = address + ", " + routes[address]
 	}
 	keys := make([]string, 0, len(routes))
 	for key := range routes {
@@ -176,13 +200,13 @@ func postfixAliasMap(domains []MailDomain, mailboxes []Mailbox, aliases []MailAl
 
 // Follow exact aliases before domain fallbacks, including across hosted
 // domains. Recheck on every sync so removing a target cannot introduce a loop.
-func checkCatchAllRoutes(routes map[string]string, catchAlls []string) error {
+func checkForwardRoutes(routes map[string]string, sources []string, loopErr error) error {
 	visited := make(map[string]string)
-	for _, start := range catchAlls {
+	for _, start := range sources {
 		for key := start; routes[key] != ""; {
 			if previous, seen := visited[key]; seen {
 				if previous == start {
-					return errCatchAllLoop
+					return loopErr
 				}
 				break // A previous walk already verified this route.
 			}
@@ -269,9 +293,6 @@ func (s *System) SyncMailConfig(ctx context.Context, domains []MailDomain, mailb
 		domainMap.WriteString(domain.Domain + " OK\n")
 	}
 	for _, mailbox := range mailboxes {
-		if err := validateMailboxAddress(mailbox.Address, mailbox.Domain); err != nil {
-			return err
-		}
 		if mailbox.PasswordHash != lockedMailboxPasswordHash && !strings.HasPrefix(mailbox.PasswordHash, "{SHA512-CRYPT}") {
 			return fmt.Errorf("mailbox %s has an invalid password hash", mailbox.Address)
 		}

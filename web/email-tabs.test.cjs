@@ -24,6 +24,91 @@ test('Email Forward lists existing rules with Edit and Delete actions',()=>{
 });
 test('Email Forward has an empty state',()=>{assert.match(harness('email/forward',true).forwardList,/No email forwards yet/)});
 
+function mailboxForward(){
+ const aliases=[],h=harness('email/forward',true,aliases),form=h.forward,requests=[],toasts=[];
+ const source=form.querySelector('[name="source"]'),choice=form.querySelector('[name="keepCopy"]');
+ const status=form.querySelector('[data-forward-status]'),destination={value:'archive@example.net'};
+ source.focus=choice.focus=()=>{};
+ form.elements={source,destination,keepCopy:choice};
+ form.reportValidity=()=>true;
+ form.reset=()=>{source.value='';destination.value=''};
+ const state=h.cp.state();
+ state.mailboxes=[{address:'sales@example.com'}];
+ h.cp.state=()=>state;
+ h.cp.api=async(path,{method,body})=>{
+   requests.push({path,method,...body});
+   aliases[0]={id:'rule1',...body};
+ };
+ h.cp.refresh=async()=>{};
+ h.cp.showToast=(_,message)=>toasts.push(message);
+ return {
+   h,choice,status,destination,requests,toasts,
+   address(value){source.value=value;source.oninput();},
+   submit(){return form.onsubmit({preventDefault(){}});},
+   edit(){return form.children[0].onclick({target:{closest:s=>s==='[data-edit-forward]'?{dataset:{editForward:'rule1'}}:null}});},
+   cancel(){form.querySelector('[data-view-forwards]').onclick();}
+ };
+}
+
+test('an existing mailbox requires explicit inbox delivery and retains it on edit',async()=>{
+ const ui=mailboxForward();
+ assert.match(ui.h.forward.innerHTML,/name="keepCopy"[^>]*disabled/);
+ assert.match(ui.h.forward.innerHTML,/Keep a copy in the inbox/);
+ assert.ok(ui.choice.disabled);
+ ui.address(' SALES@EXAMPLE.COM ');
+ assert.equal(ui.choice.disabled,false);
+ assert.ok(!ui.choice.checked);
+ await ui.submit();
+ assert.equal(ui.requests.length,0);
+ assert.match(ui.status.textContent,/Keep a copy/);
+ ui.choice.checked=true;
+ ui.choice.onchange();
+ assert.equal(ui.status.textContent,'');
+ await ui.submit();
+ assert.match(ui.h.forwardList,/Inbox \+ forward/);
+ assert.match(ui.toasts[0],/stay in the inbox/);
+ assert.equal(ui.choice.checked,false);
+ assert.ok(ui.choice.disabled);
+ await ui.edit();
+ assert.equal(ui.choice.checked,true);
+ assert.equal(ui.choice.disabled,false);
+ ui.destination.value='second@example.net';
+ await ui.submit();
+ assert.deepEqual(ui.requests,[
+   {path:'/api/mail/aliases',method:'POST',source:'sales@example.com',destination:'archive@example.net',keepCopy:true},
+   {path:'/api/mail/aliases/rule1',method:'PUT',source:'sales@example.com',destination:'second@example.net',keepCopy:true}
+ ]);
+ await ui.edit();
+ ui.cancel();
+ assert.equal(ui.choice.checked,false);
+ assert.equal(ui.choice.disabled,true);
+});
+
+test('changing to a catch-all or non-mailbox never silently removes a selected inbox copy',async()=>{
+ const ui=mailboxForward();
+ ui.address('*@example.com');
+ assert.equal(ui.choice.disabled,true);
+ ui.address('sales@example.com');
+ ui.choice.checked=true;
+ await ui.submit();
+ await ui.edit();
+ for(const source of ['*@example.com','team@example.com']){
+   ui.address(source);
+   assert.equal(ui.choice.checked,true);
+   assert.equal(ui.choice.disabled,false);
+   await ui.submit();
+   assert.equal(ui.requests.length,1);
+   assert.match(ui.status.textContent,/clear this option/);
+ }
+ ui.choice.checked=false;
+ ui.choice.onchange();
+ assert.equal(ui.choice.disabled,true);
+ await ui.submit();
+ assert.equal(ui.requests[1].keepCopy,false);
+ assert.equal(ui.requests[1].source,'team@example.com');
+ assert.doesNotMatch(ui.h.forwardList,/Inbox \+ forward/);
+});
+
 test('both alias forms explain catch-all priority and accept only an entire wildcard local part',()=>{
  const index=fs.readFileSync(__dirname+'/index.html','utf8');
  const alias=index.match(/<form[^>]*id="mailAliasForm"[\s\S]*?<\/form>/)[0];

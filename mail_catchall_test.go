@@ -98,8 +98,12 @@ func TestMailCatchAllPostmap(t *testing.T) {
 		t.Fatal(err)
 	}
 	content, err := postfixAliasMap([]MailDomain{{Domain: "example.com"}},
-		[]Mailbox{{Domain: "example.com", Address: "inbox@example.com"}},
-		[]MailAlias{{Source: "*@example.com", Destination: "owner@outside.test"}, {Source: "help@example.com", Destination: "inbox@example.com"}})
+		[]Mailbox{{Domain: "example.com", Address: "inbox@example.com"}, {Domain: "example.com", Address: "sales@example.com"}},
+		[]MailAlias{
+			{Source: "*@example.com", Destination: "owner@outside.test"},
+			{Source: "help@example.com", Destination: "inbox@example.com"},
+			{Source: "sales@example.com", Destination: "copy@outside.test", KeepCopy: true},
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +120,12 @@ func TestMailCatchAllPostmap(t *testing.T) {
 			if out, err := exec.Command("postmap", table).CombinedOutput(); err != nil {
 				t.Fatalf("compile: %v: %s", err, out)
 			}
-			for key, want := range map[string]string{"@example.com": "owner@outside.test", "help@example.com": "inbox@example.com", "inbox@example.com": "inbox@example.com"} {
+			for key, want := range map[string]string{
+				"@example.com":      "owner@outside.test",
+				"help@example.com":  "inbox@example.com",
+				"inbox@example.com": "inbox@example.com",
+				"sales@example.com": "sales@example.com, copy@outside.test",
+			} {
 				got, err := exec.Command("postmap", "-q", key, table).Output()
 				if err != nil || strings.TrimSpace(string(got)) != want {
 					t.Errorf("lookup %q: got %q, %v, want %q", key, got, err, want)

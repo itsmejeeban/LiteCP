@@ -19,6 +19,16 @@ Publish each mail domain's MX, SPF, DKIM, and DMARC records from **DNS records**
 
 On the current test server, `litecp.litimcsellcop.com` resolves to the server and has trusted TLS. Roundcube responds successfully at `https://litecp.litimcsellcop.com:8444/`, and SMTP/IMAP certificate checks pass. An isolated generated mailbox successfully logged into IMAP, authenticated to SMTP on 465 and 587, and reached Roundcube's authenticated mail page. Its credentials are retained root-only on the server. The existing `tmail.hostingtom.org` mail domain currently returns NXDOMAIN, and PTR still identifies the provider's default hostname. External delivery remains unverified; no test email was sent and no existing password was changed.
 
+## Keep a local copy and forward new mail
+
+In **Email → Email Forward**, enter the full address of an existing LiteCP mailbox in **Source email address**. Enter one other address in **Forward to**, select **Keep a copy in the inbox**, then choose **Add forward**.
+
+The rule appears as **Inbox + forward**. For example, a rule from `sales@example.com` to `owner@example.net` delivers new incoming mail to both addresses. Messages already in the mailbox stay there. An existing catch-all continues to handle unmatched addresses only.
+
+Choose **Edit** to change the destination. To stop forwarding, delete the rule in **Email Forward**. The mailbox and its messages stay intact. Remove this rule before deleting the mailbox.
+
+API clients can set `"keepCopy": true` on both `POST /api/mail/aliases` and `PUT /api/mail/aliases/{id}` alongside `source` and `destination`. This option requires a specific hosted mailbox. Ordinary aliases and catch-alls use the default value of `false`.
+
 ## Forward mail for unmatched addresses
 
 1. Check that the exact domain appears in **Email → Mail Domains** and that its MX records direct incoming mail to this server.

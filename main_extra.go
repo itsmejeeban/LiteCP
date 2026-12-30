@@ -991,11 +991,14 @@ func (a *App) deleteFirewallRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeMailSyncError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errCatchAllLoop) {
+	switch {
+	case errors.Is(err, errMailboxNeedsCopy):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errCatchAllLoop), errors.Is(err, errMailboxCopyLoop), errors.Is(err, errMailboxCopySource):
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	default:
+		writeError(w, http.StatusBadGateway, err.Error())
 	}
-	writeError(w, http.StatusBadGateway, err.Error())
 }
 
 func (a *App) createMailDomain(w http.ResponseWriter, r *http.Request) {
@@ -1147,6 +1150,12 @@ func (a *App) deleteMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domains, mailboxes, aliases := a.store.MailConfig()
+	for _, alias := range aliases {
+		if alias.KeepCopy && strings.EqualFold(alias.Source, mailbox.Address) {
+			writeError(w, http.StatusConflict, "Remove the inbox copy rule in Email Forward before deleting this mailbox.")
+			return
+		}
+	}
 	mailboxes = filterMailboxes(mailboxes, func(value Mailbox) bool { return value.ID != id })
 	if err := a.system.SyncMailConfig(r.Context(), domains, mailboxes, aliases); err != nil {
 		writeMailSyncError(w, err)
@@ -1204,38 +1213,48 @@ func (a *App) resetMailboxPassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *App) createMailAlias(w http.ResponseWriter, r *http.Request) {
-	var input struct{ Source, Destination string }
+func (a *App) readMailForward(w http.ResponseWriter, r *http.Request, alias *MailAlias) bool {
+	var input struct {
+		Source, Destination string
+		KeepCopy            bool `json:"keepCopy"`
+	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return false
 	}
 	input.Source = strings.ToLower(strings.TrimSpace(input.Source))
 	input.Destination = strings.TrimSpace(input.Destination)
 	if err := validateAliasAddress(input.Source, input.Destination); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return false
 	}
 	parts := strings.Split(input.Source, "@")
 	if !a.store.HasMailDomain(parts[1]) {
 		writeError(w, http.StatusBadRequest, "The alias source domain is not hosted by LiteCP.")
+		return false
+	}
+	alias.Source, alias.Destination, alias.KeepCopy = input.Source, input.Destination, input.KeepCopy
+	return true
+}
+
+func (a *App) createMailAlias(w http.ResponseWriter, r *http.Request) {
+	var alias MailAlias
+	if !a.readMailForward(w, r, &alias) {
 		return
 	}
 	domains, mailboxes, aliases := a.store.MailConfig()
-	for _, alias := range aliases {
-		if alias.Source == input.Source {
+	for _, item := range aliases {
+		if item.Source == alias.Source {
 			writeError(w, http.StatusConflict, "That alias source already exists.")
 			return
 		}
 	}
-	for _, mailbox := range mailboxes {
-		if mailbox.Address == input.Source {
-			writeError(w, http.StatusConflict, "That source address is already a mailbox.")
-			return
-		}
+	id, err := randomToken(8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not allocate a mail forward ID.")
+		return
 	}
-	id, _ := randomToken(8)
-	alias := MailAlias{ID: id, Source: input.Source, Destination: input.Destination, CreatedAt: time.Now().UTC()}
+	alias.ID, alias.CreatedAt = id, time.Now().UTC()
 	if err := a.system.SyncMailConfig(r.Context(), domains, mailboxes, append(aliases, alias)); err != nil {
 		writeMailSyncError(w, err)
 		return
@@ -1248,7 +1267,7 @@ func (a *App) createMailAlias(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Alias creation was rolled back because panel state could not be saved.")
 		return
 	}
-	a.store.AddActivity("Mail alias created", alias.Source+" → "+alias.Destination, "success")
+	a.store.AddActivity("Mail alias created", mailForwardDetail(alias), "success")
 	writeJSON(w, http.StatusCreated, alias)
 }
 
@@ -1259,34 +1278,14 @@ func (a *App) updateMailAlias(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Mail forward not found.")
 		return
 	}
-	var input struct{ Source, Destination string }
-	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	input.Source = strings.ToLower(strings.TrimSpace(input.Source))
-	input.Destination = strings.TrimSpace(input.Destination)
-	if err := validateAliasAddress(input.Source, input.Destination); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	if !a.store.HasMailDomain(strings.Split(input.Source, "@")[1]) {
-		writeError(w, 400, "The source domain is not hosted by LiteCP.")
+	updated := *original
+	if !a.readMailForward(w, r, &updated) {
 		return
 	}
 	domains, mailboxes, aliases := a.store.MailConfig()
-	updated := *original
-	updated.Source = input.Source
-	updated.Destination = input.Destination
 	for _, item := range aliases {
-		if item.ID != id && item.Source == input.Source {
+		if item.ID != id && item.Source == updated.Source {
 			writeError(w, 409, "That source already has a forward.")
-			return
-		}
-	}
-	for _, item := range mailboxes {
-		if item.Address == input.Source {
-			writeError(w, 409, "That source address is already a mailbox.")
 			return
 		}
 	}
@@ -1308,8 +1307,16 @@ func (a *App) updateMailAlias(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Forward could not be saved; previous configuration restored.")
 		return
 	}
-	a.store.AddActivity("Mail forward updated", updated.Source+" -> "+updated.Destination, "success")
+	a.store.AddActivity("Mail forward updated", mailForwardDetail(updated), "success")
 	writeJSON(w, 200, updated)
+}
+
+func mailForwardDetail(alias MailAlias) string {
+	detail := alias.Source + " → " + alias.Destination
+	if alias.KeepCopy {
+		detail += " (keep a copy in the inbox)"
+	}
+	return detail
 }
 
 func (a *App) deleteMailAlias(w http.ResponseWriter, r *http.Request) {
