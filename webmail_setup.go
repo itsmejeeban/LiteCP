@@ -104,6 +104,17 @@ func (a *App) configureWebmail(w http.ResponseWriter, r *http.Request) {
 		return "not-started"
 	}
 	if r.Method == http.MethodGet {
+		setupStatus := status()
+		response := map[string]any{
+			"status":     setupStatus,
+			"configured": a.system.WebmailAvailable() && setupStatus != "running",
+			"url":        a.system.WebmailURL(),
+		}
+		// Mail tabs need only the current status, never setup logs or settings.
+		if r.URL.Query().Get("statusOnly") == "1" {
+			writeJSON(w, http.StatusOK, response)
+			return
+		}
 		host := a.system.mailHostname(r.Context())
 		port := 8444
 		var saved webmailSetupInput
@@ -120,8 +131,14 @@ func (a *App) configureWebmail(w http.ResponseWriter, r *http.Request) {
 		if directory != "" {
 			logLines = webmailSetupLog(filepath.Join(directory, "setup.log"))
 		}
-		setupStatus := status()
-		writeJSON(w, 200, map[string]any{"status": setupStatus, "configured": a.system.WebmailAvailable() && setupStatus != "running", "url": a.system.WebmailURL(), "hostname": host, "stage": stage, "log": logLines, "port": port, "certificate": "/etc/letsencrypt/live/" + host + "/fullchain.pem", "privateKey": "/etc/letsencrypt/live/" + host + "/privkey.pem", "logPath": filepath.Join(directory, "setup.log")})
+		response["hostname"] = host
+		response["stage"] = stage
+		response["log"] = logLines
+		response["port"] = port
+		response["certificate"] = "/etc/letsencrypt/live/" + host + "/fullchain.pem"
+		response["privateKey"] = "/etc/letsencrypt/live/" + host + "/privkey.pem"
+		response["logPath"] = filepath.Join(directory, "setup.log")
+		writeJSON(w, http.StatusOK, response)
 		return
 	}
 	if r.Method != http.MethodPost {

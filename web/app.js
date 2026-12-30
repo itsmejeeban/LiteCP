@@ -249,6 +249,13 @@
     if (path === "/api/mail/domains" && options.method === "POST") { const item = { id: `md_${Date.now()}`, domain: options.body.domain, createdAt: new Date().toISOString() }; demoState.mailDomains.push(item); return item; }
     if (path === "/api/mail/mailboxes" && options.method === "POST") { const item = { id: `mb_${Date.now()}`, address: `${options.body.localPart}@${options.body.domain}`, domain: options.body.domain, quotaMb: options.body.quotaMb, createdAt: new Date().toISOString() }; demoState.mailboxes.push(item); return item; }
     if (path === "/api/mail/aliases" && options.method === "POST") { const item = { id: `ma_${Date.now()}`, source: options.body.source, destination: options.body.destination, createdAt: new Date().toISOString() }; demoState.mailAliases.push(item); return item; }
+    if (path.startsWith("/api/mail/aliases/") && options.method === "PUT") {
+      const item = demoState.mailAliases.find(alias => alias.id === path.split("/").pop());
+      if (!item) throw new Error("Alias not found.");
+      item.source = options.body.source;
+      item.destination = options.body.destination;
+      return item;
+    }
     if (path.startsWith("/api/mail/domains/") && options.method === "DELETE") { demoState.mailDomains = demoState.mailDomains.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
     if (path.startsWith("/api/mail/mailboxes/") && options.method === "DELETE") { demoState.mailboxes = demoState.mailboxes.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
     if (path.startsWith("/api/mail/aliases/") && options.method === "DELETE") { demoState.mailAliases = demoState.mailAliases.filter(item => item.id !== path.split("/").pop()); return { ok: true }; }
@@ -900,7 +907,7 @@
     if (availableDomains.includes(selected)) $("#mailboxDomain").value = selected;
     $("#mailDomainsTable").innerHTML = domains.length ? `<table class="data-table"><thead><tr><th>DOMAIN</th><th>MAILBOXES</th><th>ALIASES</th><th>CREATED</th><th></th></tr></thead><tbody>${domains.map(domain => `<tr><td><strong>${escapeHTML(domain.domain)}</strong></td><td>${mailboxes.filter(item => item.domain === domain.domain).length}</td><td>${aliases.filter(item => item.source.endsWith("@" + domain.domain)).length}</td><td>${formatDate(domain.createdAt)}</td><td><span class="row-actions"><button class="danger" data-mail-action="domain-delete" data-id="${escapeHTML(domain.id)}" aria-label="Remove mail domain ${escapeHTML(domain.domain)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : '<div class="empty-state"><p>No mail domains configured.</p></div>';
     $("#mailboxesTable").innerHTML = mailboxes.length ? `<table class="data-table"><thead><tr><th>ADDRESS</th><th>QUOTA</th><th>CREATED</th><th></th></tr></thead><tbody>${mailboxes.map(mailbox => `<tr><td><strong>${escapeHTML(mailbox.address)}</strong></td><td>${formatBytes(mailbox.quotaMb * 1024 * 1024)}</td><td>${formatDate(mailbox.createdAt)}</td><td><span class="row-actions"><button class="text-action" data-mail-action="mailbox-password" data-id="${escapeHTML(mailbox.id)}">Password</button><button class="danger" data-mail-action="mailbox-delete" data-id="${escapeHTML(mailbox.id)}" aria-label="Disable mailbox ${escapeHTML(mailbox.address)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : '<div class="empty-state"><p>No mailboxes created.</p></div>';
-    $("#mailAliasesTable").innerHTML = aliases.length ? `<table class="data-table"><thead><tr><th>SOURCE</th><th>DESTINATION</th><th>CREATED</th><th></th></tr></thead><tbody>${aliases.map(alias => `<tr><td><strong>${escapeHTML(alias.source)}</strong></td><td>${escapeHTML(alias.destination)}</td><td>${formatDate(alias.createdAt)}</td><td><span class="row-actions"><button class="danger" data-mail-action="alias-delete" data-id="${escapeHTML(alias.id)}" aria-label="Remove alias ${escapeHTML(alias.source)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : '<div class="empty-state"><p>No forwarding aliases configured.</p></div>';
+    $("#mailAliasesTable").innerHTML = aliases.length ? `<table class="data-table"><thead><tr><th>SOURCE</th><th>DESTINATION</th><th>CREATED</th><th></th></tr></thead><tbody>${aliases.map(alias => `<tr><td><strong>${escapeHTML(alias.source)}</strong>${alias.source.startsWith("*@") ? " <small>(Catch-all)</small>" : ""}</td><td>${escapeHTML(alias.destination)}</td><td>${formatDate(alias.createdAt)}</td><td><span class="row-actions"><button class="danger" data-mail-action="alias-delete" data-id="${escapeHTML(alias.id)}" aria-label="Remove alias ${escapeHTML(alias.source)}">${icons.trash}</button></span></td></tr>`).join("")}</tbody></table>` : '<div class="empty-state"><p>No forwarding aliases configured.</p></div>';
   }
 
   function fillSettings(settings) {
@@ -1776,7 +1783,12 @@
 
   async function createMailAlias(event) {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
-    try { await api("/api/mail/aliases", { method: "POST", body: { source: String(data.get("source")).trim().toLowerCase(), destination: String(data.get("destination")).trim() } }); form.reset(); currentState = await api("/api/state"); renderAll(); showToast("Alias created", "Incoming messages will be forwarded to the destination."); }
+    const source = String(data.get("source")).trim().toLowerCase();
+    try {
+      await api("/api/mail/aliases", { method: "POST", body: { source, destination: String(data.get("destination")).trim() } });
+      form.reset(); currentState = await api("/api/state"); renderAll();
+      showToast("Alias created", source.startsWith("*@") ? "Only mail for unmatched addresses will be forwarded." : "Incoming messages will be forwarded to the destination.");
+    }
     catch (error) { handleError(error); }
   }
 

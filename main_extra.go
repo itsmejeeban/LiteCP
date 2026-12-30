@@ -990,6 +990,14 @@ func (a *App) deleteFirewallRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func writeMailSyncError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errCatchAllLoop) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeError(w, http.StatusBadGateway, err.Error())
+}
+
 func (a *App) createMailDomain(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Domain string `json:"domain"`
@@ -1141,7 +1149,7 @@ func (a *App) deleteMailbox(w http.ResponseWriter, r *http.Request) {
 	domains, mailboxes, aliases := a.store.MailConfig()
 	mailboxes = filterMailboxes(mailboxes, func(value Mailbox) bool { return value.ID != id })
 	if err := a.system.SyncMailConfig(r.Context(), domains, mailboxes, aliases); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMailSyncError(w, err)
 		return
 	}
 	if err := a.store.RemoveMailbox(id); err != nil {
@@ -1229,7 +1237,7 @@ func (a *App) createMailAlias(w http.ResponseWriter, r *http.Request) {
 	id, _ := randomToken(8)
 	alias := MailAlias{ID: id, Source: input.Source, Destination: input.Destination, CreatedAt: time.Now().UTC()}
 	if err := a.system.SyncMailConfig(r.Context(), domains, mailboxes, append(aliases, alias)); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMailSyncError(w, err)
 		return
 	}
 	if err := a.store.AddMailAlias(alias); err != nil {
@@ -1289,7 +1297,7 @@ func (a *App) updateMailAlias(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := a.system.SyncMailConfig(r.Context(), domains, mailboxes, next); err != nil {
-		writeError(w, 502, err.Error())
+		writeMailSyncError(w, err)
 		return
 	}
 	if err := a.store.UpdateMailAlias(updated); err != nil {
@@ -1314,7 +1322,7 @@ func (a *App) deleteMailAlias(w http.ResponseWriter, r *http.Request) {
 	domains, mailboxes, aliases := a.store.MailConfig()
 	aliases = filterMailAliases(aliases, func(value MailAlias) bool { return value.ID != id })
 	if err := a.system.SyncMailConfig(r.Context(), domains, mailboxes, aliases); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMailSyncError(w, err)
 		return
 	}
 	if err := a.store.RemoveMailAlias(id); err != nil {

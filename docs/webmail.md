@@ -19,4 +19,14 @@ Publish each mail domain's MX, SPF, DKIM, and DMARC records from **DNS records**
 
 On the current test server, `litecp.litimcsellcop.com` resolves to the server and has trusted TLS. Roundcube responds successfully at `https://litecp.litimcsellcop.com:8444/`, and SMTP/IMAP certificate checks pass. An isolated generated mailbox successfully logged into IMAP, authenticated to SMTP on 465 and 587, and reached Roundcube's authenticated mail page. Its credentials are retained root-only on the server. The existing `tmail.hostingtom.org` mail domain currently returns NXDOMAIN, and PTR still identifies the provider's default hostname. External delivery remains unverified; no test email was sent and no existing password was changed.
 
+## Forward mail for unmatched addresses
+
+1. Check that the exact domain appears in **Email → Mail Domains** and that its MX records direct incoming mail to this server.
+2. Open **Email → Email Forward**. Enter `*@example.com` as the source, replacing `example.com` with your mail domain.
+3. In **Forward to**, enter one destination address, such as `inbox@example.net`, and choose **Add forward**.
+
+Each domain can have one catch-all. Existing mailboxes and exact forwards take priority, including ones added later. For example, mail for an existing `sales@example.com` mailbox stays there. Only messages to otherwise unmatched addresses go to the catch-all. Subdomains need their own rules.
+
+Use **Email Forward** to edit or delete the catch-all. If it points to a mailbox or forward on the same domain, change the destination before removing that address to avoid a forwarding loop. A catch-all can increase spam because it accepts mail for nonexistent addresses. See [Postfix virtual aliases](https://www.postfix.org/virtual.5.html) for the lookup order.
+
 Official references: [Roundcube releases](https://github.com/roundcube/roundcubemail/releases), [Roundcube configuration](https://github.com/roundcube/roundcubemail/wiki/Configuration).

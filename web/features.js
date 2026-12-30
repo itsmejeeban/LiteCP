@@ -215,7 +215,13 @@
   enhancePasswords();
 
   $("[data-page-view=email] .page-heading").insertAdjacentHTML("beforeend", '<div class="feature-actions"><a class="button button-secondary hidden" id="webmailLink" target="_blank" rel="noopener">Open webmail</a><button class="button button-primary" id="mailHostingToggle">Email hosting</button></div>');
-  $("#mailboxesTable").addEventListener("click",event=>{if(event.target.closest('[data-webmail-unavailable]'))cp.showToast("Webmail setup required","Configure a public mail hostname with a matching TLS certificate and install webmail before logging in.","error");});
+  $("#mailboxesTable").addEventListener("click",event=>{
+    if(!event.target.closest('[data-webmail-unavailable]'))return;
+    const state=cp.state();
+    if(state.settings.emailHostingEnabled===false)cp.showToast("Email hosting is disabled","Enable email hosting before opening a mailbox.","error");
+    else if(state.system.webmailSetupRunning)cp.showToast("Webmail setup in progress","Wait for setup to finish before opening a mailbox.");
+    else cp.showToast("Webmail setup required","Configure webmail before opening a mailbox.","error");
+  });
   $('[data-page-view="email"]').addEventListener("click",async event=>{
     const button=event.target.closest('[data-webmail-login]');if(!button)return;
     const target='litecp_webmail_'+Date.now(),tab=window.open('about:blank',target);
@@ -384,6 +390,10 @@
   });
 
   function fillSiteSelect(id,state){const node=$(`#${id}`),value=node.value;node.innerHTML=state.sites.map(s=>`<option value="${esc(s.id)}">${esc(s.domain)}</option>`).join("");if(state.sites.some(s=>s.id===value))node.value=value;}
+  window.addEventListener('litecp:webmail-status',()=>{
+    const state=cp.state();
+    if(state?.system && !state.accessRole)renderMailActions(state);
+  });
   function render(state){
     if(!state)return;
     $$('[data-site-action="delete"]').forEach(button=>{if(button.parentElement.querySelector('[data-site-action="files"]'))return;button.insertAdjacentHTML("beforebegin",`<button title="Open file manager" aria-label="Open file manager" data-site-action="files" data-id="${esc(button.dataset.id)}">${fileManagerIcon}<span class="site-action-label">Files</span></button>`);});
@@ -391,6 +401,18 @@
     const rows=(state.firewallRules||[]).map(rule=>`<tr><td><span class="firewall-direction firewall-direction-${rule.direction==="outbound"?"outbound":"inbound"}">${rule.direction==="outbound"?"Outbound":"Inbound"}</span></td><td>${esc(rule.action||"allow")}</td><td>${rule.port}/${esc(rule.protocol)}</td><td><code>${esc(rule.source==="cloudflare"?"Cloudflare (IPv4 + IPv6)":rule.direction==="outbound"?rule.destination:rule.source)}</code></td><td>${esc(rule.label)}</td><td class="firewall-remarks">${esc(rule.remarks||"")}</td><td><span class="row-actions"><button class="text-action" data-firewall-action="edit" data-id="${esc(rule.id)}">Edit</button><button class="text-action danger" data-firewall-action="delete" data-id="${esc(rule.id)}">Delete</button></span></td></tr>`).join("");
     $("#firewallTable").innerHTML=`<p class="feature-note">Installer rules for SSH, HTTP, HTTPS and LiteCP remain protected. Other outbound traffic remains allowed unless blocked by a rule. Host rules do not govern separately routed container/VM traffic.</p><table class="data-table"><thead><tr><th>DIRECTION</th><th>ACTION</th><th>PORT</th><th>ADDRESS</th><th>LABEL</th><th>REMARKS</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="7">No custom firewall rules.</td></tr>'}</tbody></table>`;
     $("#mailHostingToggle").textContent=state.settings.emailHostingEnabled===false?"Enable email hosting":"Disable email hosting";
+    renderMailActions(state);
+    ["scanSite","migrationSite"].forEach(id=>fillSiteSelect(id,state));syncMigrationTargetDatabases(state);
+    $("#scannerAvailability").textContent=state.system.antivirusAvailable?"ClamAV is available. Scans do not modify website files.":"ClamAV is not installed. Install antivirus support on the server before running a scan.";
+    $('#scanForm button[type="submit"]').disabled=!state.system.antivirusAvailable;
+    const wafAvailable=Boolean(state.system.wafEngine&&state.system.wafEngine!=="not installed");
+    $("#wafEngineLabel").textContent=wafAvailable?`Engine: ${state.system.wafEngine}. Begin with Detect; Blocking may need application-specific tuning.`:"WAF support is not installed. Install the engine on the server before selecting Detect or Block.";
+    $("#wafTable").innerHTML=`<table class="data-table"><thead><tr><th>WEBSITE</th><th>WAF MODE</th><th>Logs</th></tr></thead><tbody>${state.sites.map(site=>`<tr><td>${esc(site.domain)}</td><td><select data-waf="${esc(site.id)}" aria-label="WAF mode for ${esc(site.domain)}">${[["off","Off"],["detect","Detect / log"],["block","Block attacks"]].map(([v,label])=>`<option value="${v}" ${(site.wafMode||"off")===v?"selected":""}>${label}</option>`).join("")}</select></td><td><div class="waf-log-actions"><button type="button" class="button button-secondary" data-waf-log="detected" data-id="${esc(site.id)}">Detection log</button><button type="button" class="button button-secondary" data-waf-log="blocked" data-id="${esc(site.id)}">Blocked attacks</button></div></td></tr>`).join("")}</tbody></table>`;
+    if(!$("#hostnameForm").dataset.dirty&&document.activeElement!==$("#hostnameInput"))$("#hostnameInput").value=state.system.hostname||"";
+    $$('#wafTable select').forEach(select=>select.disabled=!wafAvailable);
+    if(document.activeElement!==$("#resolversInput"))$("#resolversInput").value=(state.settings.resolvers||[]).join(", ");
+  }
+  function renderMailActions(state){
     // Base tables may retain their DOM between refreshes. Replace our enhancements.
     $$('#mailboxesTable [data-mail-enhancement], #mailDomainsTable [data-mail-enhancement]').forEach(node=>node.remove());
     $$('#mailboxesTable [data-mail-action="mailbox-password"]').forEach(button=>{
@@ -403,15 +425,6 @@
     const available=state.system.webmailAvailable && state.settings.emailHostingEnabled!==false;$("#webmailLink").classList.toggle("hidden",!available);$("#webmailLink").href=state.system.webmailUrl||`https://${location.hostname}:8444/`;
     $$('[data-mail-action="domain-delete"]').forEach(button=>{const domain=state.mailDomains.find(d=>d.id===button.dataset.id);if(domain)button.insertAdjacentHTML("beforebegin",`<button class="text-action" data-mail-enhancement data-dns-domain="${esc(domain.domain)}">DNS records</button>`);});
     $$('[data-service="mail"]').forEach(button=>{const service=state.system.services?.find(service=>service.key==='mail');button.disabled=state.settings.emailHostingEnabled===false||service?.state==='not installed'||(button.dataset.action==='start'&&service?.state==='running')||(button.dataset.action==='stop'&&service?.state==='stopped');});
-    ["scanSite","migrationSite"].forEach(id=>fillSiteSelect(id,state));syncMigrationTargetDatabases(state);
-    $("#scannerAvailability").textContent=state.system.antivirusAvailable?"ClamAV is available. Scans do not modify website files.":"ClamAV is not installed. Install antivirus support on the server before running a scan.";
-    $('#scanForm button[type="submit"]').disabled=!state.system.antivirusAvailable;
-    const wafAvailable=Boolean(state.system.wafEngine&&state.system.wafEngine!=="not installed");
-    $("#wafEngineLabel").textContent=wafAvailable?`Engine: ${state.system.wafEngine}. Begin with Detect; Blocking may need application-specific tuning.`:"WAF support is not installed. Install the engine on the server before selecting Detect or Block.";
-    $("#wafTable").innerHTML=`<table class="data-table"><thead><tr><th>WEBSITE</th><th>WAF MODE</th><th>Logs</th></tr></thead><tbody>${state.sites.map(site=>`<tr><td>${esc(site.domain)}</td><td><select data-waf="${esc(site.id)}" aria-label="WAF mode for ${esc(site.domain)}">${[["off","Off"],["detect","Detect / log"],["block","Block attacks"]].map(([v,label])=>`<option value="${v}" ${(site.wafMode||"off")===v?"selected":""}>${label}</option>`).join("")}</select></td><td><div class="waf-log-actions"><button type="button" class="button button-secondary" data-waf-log="detected" data-id="${esc(site.id)}">Detection log</button><button type="button" class="button button-secondary" data-waf-log="blocked" data-id="${esc(site.id)}">Blocked attacks</button></div></td></tr>`).join("")}</tbody></table>`;
-    if(!$("#hostnameForm").dataset.dirty&&document.activeElement!==$("#hostnameInput"))$("#hostnameInput").value=state.system.hostname||"";
-    $$('#wafTable select').forEach(select=>select.disabled=!wafAvailable);
-    if(document.activeElement!==$("#resolversInput"))$("#resolversInput").value=(state.settings.resolvers||[]).join(", ");
   }
   window.LiteCPFeatures={render,activity,saveFirewall,firewallAction,askPassword,generatePassword,openEditor,editorValue:()=>editor?editor.getValue():$("#editorContent").value,
     reviewMigration:value=>{preview=value;$("#migrationSummary").textContent=`${value.files} files | ${cp.formatBytes(value.bytes)} | ${value.skipped} skipped links/special entries`;$("#migrationRoot").innerHTML=value.roots.map(root=>`<option>${esc(root)}</option>`).join("");$("#migrationSQL").innerHTML='<option value="">Files only</option>'+value.databases.map(file=>`<option>${esc(file)}</option>`).join("");syncMigrationTargetDatabases(cp.state(), true);$("#migrationImportButton").disabled=false;$("#migrationDiscardButton").disabled=false;output("migrationOutput","Live capture staged for website review. Native backup remains retained. Importing this website does not activate email, DNS, SSL or arbitrary source cron jobs.");},

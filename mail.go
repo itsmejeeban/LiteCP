@@ -97,13 +97,106 @@ func validateMailboxAddress(address, domain string) error {
 }
 
 func validateAliasAddress(source, destination string) error {
-	parsed, err := mail.ParseAddress(strings.TrimSpace(destination))
-	if err != nil || parsed.Address != strings.TrimSpace(destination) {
+	if strings.Contains(destination, "*") {
+		return errors.New("enter a single destination address without a wildcard")
+	}
+	return validateMailRoute(source, destination)
+}
+
+// Older versions accepted literal asterisks in exact forwards' destinations.
+// Keep those routes working on a rebuild, but never allow them on a catch-all.
+func validateMailRoute(source, destination string) error {
+	local, domain, ok := strings.Cut(strings.ToLower(strings.TrimSpace(source)), "@")
+	if !ok || (local != "*" && !mailboxLocalPattern.MatchString(local)) || domain != strings.TrimSpace(domain) || validateMailDomain(domain) != nil {
+		return errors.New("enter a valid alias source address or *@example.com for a catch-all")
+	}
+	destination = strings.TrimSpace(destination)
+	parsed, err := mail.ParseAddress(destination)
+	if err != nil || parsed.Address != destination || strings.ContainsAny(destination, "\r\n\t ") || (local == "*" && strings.Contains(destination, "*")) {
 		return errors.New("enter a valid alias destination address")
 	}
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(source)), "@")
-	if len(parts) != 2 || !mailboxLocalPattern.MatchString(parts[0]) || validateMailDomain(parts[1]) != nil {
-		return errors.New("enter a valid alias source address")
+	return nil
+}
+
+var errCatchAllLoop = errors.New("this change would create a catch-all forwarding loop. Point the catch-all to an existing mailbox or an address that delivers elsewhere")
+
+// Postfix consults virtual_alias_maps before mailbox delivery. A domain
+// fallback therefore needs explicit self-mappings for that domain's mailboxes.
+// These entries exist only in the compiled routing data, never in panel state.
+func postfixAliasMap(domains []MailDomain, mailboxes []Mailbox, aliases []MailAlias) (string, error) {
+	hosted := make(map[string]bool, len(domains))
+	for _, domain := range domains {
+		hosted[strings.ToLower(domain.Domain)] = true
+	}
+	routes := make(map[string]string, len(aliases))
+	var catchAlls []string
+	for _, alias := range aliases {
+		if err := validateMailRoute(alias.Source, alias.Destination); err != nil {
+			return "", err
+		}
+		key := strings.ToLower(strings.TrimSpace(alias.Source))
+		if strings.HasPrefix(key, "*@") {
+			if !hosted[key[2:]] {
+				return "", errors.New("the catch-all source domain is not hosted by LiteCP")
+			}
+			key = key[1:] // Postfix uses @domain, while the panel stores *@domain.
+			catchAlls = append(catchAlls, key)
+		}
+		if _, exists := routes[key]; exists {
+			return "", errors.New("duplicate mail forward source")
+		}
+		routes[key] = strings.TrimSpace(alias.Destination)
+	}
+	for _, box := range mailboxes {
+		if _, ok := routes["@"+strings.ToLower(box.Domain)]; !ok {
+			continue
+		}
+		if err := validateMailboxAddress(box.Address, box.Domain); err != nil {
+			return "", err
+		}
+		address := strings.ToLower(strings.TrimSpace(box.Address))
+		if _, explicit := routes[address]; !explicit {
+			routes[address] = address
+		}
+	}
+	if err := checkCatchAllRoutes(routes, catchAlls); err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(routes))
+	for key := range routes {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var result strings.Builder
+	for _, key := range keys {
+		result.WriteString(key + " " + routes[key] + "\n")
+	}
+	return result.String(), nil
+}
+
+// Follow exact aliases before domain fallbacks, including across hosted
+// domains. Recheck on every sync so removing a target cannot introduce a loop.
+func checkCatchAllRoutes(routes map[string]string, catchAlls []string) error {
+	visited := make(map[string]string)
+	for _, start := range catchAlls {
+		for key := start; routes[key] != ""; {
+			if previous, seen := visited[key]; seen {
+				if previous == start {
+					return errCatchAllLoop
+				}
+				break // A previous walk already verified this route.
+			}
+			visited[key] = start
+			target := strings.ToLower(routes[key])
+			if target == key {
+				break // Self-maps stop Postfix's recursive alias expansion.
+			}
+			key = target
+			if _, exact := routes[key]; !exact {
+				_, domain, _ := strings.Cut(target, "@")
+				key = "@" + domain
+			}
+		}
 	}
 	return nil
 }
@@ -141,6 +234,10 @@ func (s *System) HashMailboxPassword(ctx context.Context, password string) (stri
 const lockedMailboxPasswordHash = "{CRYPT}*"
 
 func (s *System) SyncMailConfig(ctx context.Context, domains []MailDomain, mailboxes []Mailbox, aliases []MailAlias) error {
+	aliasMap, err := postfixAliasMap(domains, mailboxes, aliases)
+	if err != nil {
+		return err
+	}
 	if s.demo {
 		return nil
 	}
@@ -162,11 +259,9 @@ func (s *System) SyncMailConfig(ctx context.Context, domains []MailDomain, mailb
 	// ordering for durable-state rollback if a later save fails.
 	domains = append([]MailDomain{}, domains...)
 	mailboxes = append([]Mailbox{}, mailboxes...)
-	aliases = append([]MailAlias{}, aliases...)
 	sort.Slice(domains, func(i, j int) bool { return domains[i].Domain < domains[j].Domain })
 	sort.Slice(mailboxes, func(i, j int) bool { return mailboxes[i].Address < mailboxes[j].Address })
-	sort.Slice(aliases, func(i, j int) bool { return aliases[i].Source < aliases[j].Source })
-	var domainMap, mailboxMap, aliasMap, passwordFile, senderMap strings.Builder
+	var domainMap, mailboxMap, passwordFile, senderMap strings.Builder
 	for _, domain := range domains {
 		if err := validateMailDomain(domain.Domain); err != nil {
 			return err
@@ -201,16 +296,10 @@ func (s *System) SyncMailConfig(ctx context.Context, domains []MailDomain, mailb
 			}
 		}
 	}
-	for _, alias := range aliases {
-		if err := validateAliasAddress(alias.Source, alias.Destination); err != nil {
-			return err
-		}
-		aliasMap.WriteString(alias.Source + " " + alias.Destination + "\n")
-	}
 	files := []mailFileSpec{
 		{"domains", domainMap.String(), 0644},
 		{"mailboxes", mailboxMap.String(), 0644},
-		{"aliases", aliasMap.String(), 0644},
+		{"aliases", aliasMap, 0644},
 		{"senders", senderMap.String(), 0644},
 		{"users", passwordFile.String(), 0600},
 	}
