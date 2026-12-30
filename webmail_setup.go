@@ -51,6 +51,28 @@ func validateWebmailSetup(input webmailSetupInput) error {
 	return nil
 }
 
+func stageWebmailInstaller(directory string) error {
+	// Setup attempts have no sibling deploy directory. Keep the policy next
+	// to prepare-low-memory.sh so it uses the same threshold as the panel.
+	policy := strings.ReplaceAll(memoryProfileThreshold, "\r\n", "\n")
+	if err := os.WriteFile(filepath.Join(directory, "memory-profile-threshold-kib"), []byte(policy), 0600); err != nil {
+		return err
+	}
+	for name, content := range map[string]string{
+		"prepare-low-memory.sh":     lowMemoryInstaller,
+		"panel-bind.sh":             webmailPanelBindReader,
+		"install-features.sh":       webmailFeatureInstaller,
+		"install-webmail-signon.sh": webmailSignonInstaller,
+		"selinux-runtime.sh":        selinuxRuntimeScript,
+		"litecp_signon.php":         webmailSignonPlugin,
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(strings.ReplaceAll(content, "\r\n", "\n")), 0700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *App) configureWebmail(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	baseDirectory := filepath.Join(a.system.dataDir, "webmail-setup")
@@ -158,18 +180,9 @@ func (a *App) configureWebmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Cannot record setup status.")
 		return
 	}
-	for name, content := range map[string]string{
-		"prepare-low-memory.sh":     lowMemoryInstaller,
-		"panel-bind.sh":             webmailPanelBindReader,
-		"install-features.sh":       webmailFeatureInstaller,
-		"install-webmail-signon.sh": webmailSignonInstaller,
-		"selinux-runtime.sh":        selinuxRuntimeScript,
-		"litecp_signon.php":         webmailSignonPlugin,
-	} {
-		if err := os.WriteFile(filepath.Join(directory, name), []byte(strings.ReplaceAll(content, "\r\n", "\n")), 0700); err != nil {
-			writeError(w, 500, "Cannot prepare webmail installer.")
-			return
-		}
+	if err := stageWebmailInstaller(directory); err != nil {
+		writeError(w, 500, "Cannot prepare webmail installer.")
+		return
 	}
 	requestData, _ := json.Marshal(input)
 	if err := os.WriteFile(filepath.Join(directory, "request.json"), requestData, 0600); err != nil {
