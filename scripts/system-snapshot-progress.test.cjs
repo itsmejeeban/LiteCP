@@ -89,7 +89,8 @@ function setup(savedDestinations = []) {
   const timers = [];
   const errors = [];
   const requests = [];
-  const confirmations = [];
+  const confirmations = [], restores=[], retrievals=[], inspections=[];
+  let answer="";
   const deleted = [];
   const uploads = [];
   const targetRequests = [], scans=[], actions=[];
@@ -101,7 +102,7 @@ function setup(savedDestinations = []) {
   const window = {
     LiteCPFeatures: {},
     addEventListener() {},
-    LiteCPDialogs: {confirm: async message => { confirmations.push(message); return confirmDelete; }},
+    LiteCPDialogs: {prompt: async message => { confirmations.push(message); return answer; },confirm: async message => { confirmations.push(message); return confirmDelete; }},
     LiteCP: {
       escapeHTML: String,
       formatDateTime(value, options) {
@@ -122,6 +123,10 @@ function setup(savedDestinations = []) {
           return {...savedSchedule, destinations:savedDestinations, destination: snapshotDestination};
         }
         if (url.split('?')[0].endsWith('/remote')) {
+          if(options?.method==='POST'){
+            retrievals.push([url,options.body.name]);
+            return {name:'remote-validated.zip',preview:{sites:2,databases:1,mailboxes:3}};
+          }
           scans.push(url);
           if (options?.method === 'DELETE') {
             assert.equal(options.body.confirm, true);
@@ -132,6 +137,8 @@ function setup(savedDestinations = []) {
           return {items: remoteItems, destinationID: url.split('destinationID=')[1]||'target', deletable: remoteItems.filter(name => name !== 'other.zip')};
         }
         if (options?.method === 'POST') {
+          if(url.endsWith('/inspect')){inspections.push(options.body.name);return {sites:2,databases:1,mailboxes:3};}
+          if(url.endsWith('/restore')){restores.push(options.body.name);return {message:'Starting restore'};}
           targetRequests.push(options.body.destinationID); requests.push(options.body.storage);
           return new Promise((resolve, reject) => { window.post = {resolve, reject}; });
         }
@@ -183,6 +190,11 @@ function setup(savedDestinations = []) {
     removeLocal() { snapshots = []; },
     add(names) { snapshots.push(...names.map(name => ({name, size: 100}))); },
     confirm(value) { confirmDelete = value; },
+    restores,retrievals,inspections,
+    restore(snapshotInspect,destination='',size='',confirmation=''){
+      answer=confirmation;
+      return card.onclick({target:{closest:()=>({dataset:{snapshotInspect,destination,size}})}});
+    },
     uploadForm, uploadInput, uploadProgress, uploadBar, uploadStatus, uploadPercent, uploads,
     startUpload() {
       uploadInput.files = [{name: 'local.zip'}];
@@ -572,4 +584,40 @@ test('snapshot history displays run outcomes and filters by trigger and status',
  page.historyState.value='complete';page.historyState.onchange();
  assert.equal(page.historyTable.innerHTML,'');
  assert.match(page.historyCount.textContent,/0 of 2/);
+});
+
+test('history links to the correct source and restore uses the validated local name only after confirmation',async()=>{
+ const page=setup();
+ const started='2026-12-18T21:07:50Z';
+ page.historyItems.push(
+  {started,name:'first.zip',source:'remote',destinationID:'other',storage:'remote-only',size:100,state:'complete'},
+  {started,name:'second.zip',source:'local',storage:'remote',size:100,state:'warning'},
+  {started,name:'failed.zip',storage:'remote',state:'failed'},
+  {started,name:'expired.zip',storage:'local',state:'complete'});
+ await page.navigate({state:'idle'},'system-snapshot/history');
+ const html=page.historyTable.innerHTML;
+ assert.match(html,/remote\?destinationID=other&size=100&download=first.zip/);
+ assert.match(html,/system-snapshots\?download=second.zip/);
+ assert.equal((html.match(/>Restore<\/button>/g)||[]).length,2);
+ assert.equal((html.match(/>Download<\/a>/g)||[]).length,2);
+ assert.match(html,/Check storage/);
+ await page.restore('second.zip');
+ assert.deepEqual(page.inspections,['second.zip']);
+ assert.deepEqual(page.restores,[]);
+ await page.restore('first.zip','other','100','RESTORE ENTIRE LITECP');
+ assert.deepEqual(page.retrievals,[['/api/system-snapshots/remote?destinationID=other&size=100','first.zip']]);
+ assert.match(page.confirmations.at(-1),/first.zip.*2 websites/);
+ assert.deepEqual(page.restores,['remote-validated.zip']);
+ assert.deepEqual(page.errors,[]);
+});
+
+test('remote inventory offers download and restore separately and cancellation keeps the validated ZIP',async()=>{
+ const page=setup([{id:'target',name:'Remote',host:'remote.test',port:22,protocol:'sftp',remotePath:'/snapshots'}]);
+ await page.navigate({state:'idle'});
+ assert.match(page.remoteList.innerHTML,/remote\?destinationID=target&download=a.zip/);
+ assert.match(page.remoteList.innerHTML,/data-snapshot-inspect="a.zip" data-destination="target"/);
+ await page.restore('a.zip','target','0');
+ assert.deepEqual(page.restores,[]);
+ assert.match(page.status.textContent,/cancelled.*remote-validated.zip/);
+ assert.deepEqual(page.errors,[]);
 });

@@ -115,10 +115,7 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		if r.URL.Query().Get("history") == "1" {
-			items := cfg.History
-			if cfg.Pending != "" {
-				items = append([]snapshotRun{cfg.snapshotRun()}, items...)
-			}
+			items := cfg.historyItems(snapshotRoot)
 			writeJSON(w, 200, map[string]any{"items": items, "limit": snapshotHistoryLimit})
 			return
 		}
@@ -396,6 +393,18 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Minute)
 	defer cancel()
 	if r.Method == http.MethodGet {
+		if name := r.URL.Query().Get("download"); name != "" {
+			// The external GET permission only allows listing remote files.
+			if validExternalAPIGrant(r) || a.system.demo || r.URL.Query().Get("destinationID") == "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				writeError(w, 403, "Download from the panel using a selected snapshot destination.")
+				return
+			}
+			if !snapshotTransferSpace(w, r) {
+				return
+			}
+			serveRemoteSnapshot(w, r.WithContext(ctx), snapshotRoot, cfg.Destination, name, a.snapshotRemoteNames, a.system.historyRemoteOperation)
+			return
+		}
 		names, e := a.snapshotRemoteNames(ctx, cfg.Destination)
 		if e != nil {
 			writeError(w, 502, e.Error())
@@ -415,20 +424,15 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Choose a snapshot")
 		return
 	}
-	target, err := snapshotPath(input.Name)
-	if err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	if _, err = os.Lstat(target); err == nil {
-		writeError(w, 409, "A local snapshot already has this name. Use its Inspect & restore action.")
-		return
-	} else if !os.IsNotExist(err) {
-		writeError(w, 500, "Cannot check local snapshot")
+	if !validSnapshotTransfer(cfg.Destination, input.Name) {
+		writeError(w, 400, "Choose a valid remote ZIP file.")
 		return
 	}
 	if err = os.MkdirAll(snapshotRoot, 0700); err != nil {
 		writeError(w, 500, "Cannot access snapshot folder")
+		return
+	}
+	if !snapshotTransferSpace(w, r) {
 		return
 	}
 	// Download to a unique name; failed downloads never replace an existing archive.
@@ -439,15 +443,32 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	local := filepath.Join(snapshotRoot, "remote-"+safeSiteID(token)+".zip")
 	b := snapshotRemoteRecord(cfg.Destination, input.Name, 1<<40)
-	if err = a.system.historyRemoteOperation(ctx, &cfg.Destination, b, "download", local); err != nil {
+	partial := local + ".part"
+	defer os.Remove(partial)
+	if err = a.system.historyRemoteOperation(ctx, &cfg.Destination, b, "download", partial); err != nil {
 		writeError(w, 502, err.Error())
 		return
 	}
-	if _, err = a.snapshotCommand(ctx, "inspect", local); err != nil {
+	if expected := r.URL.Query().Get("size"); expected != "" {
+		if info, statErr := os.Lstat(partial); statErr != nil || !info.Mode().IsRegular() || expected != strconv.FormatInt(info.Size(), 10) {
+			writeError(w, 409, "The remote ZIP size differs from the recorded snapshot. Scan remote storage again.")
+			return
+		}
+	}
+	if err = os.Link(partial, local); err != nil {
+		writeError(w, 500, "Could not save the retrieved snapshot.")
+		return
+	}
+	preview, err := a.snapshotCommand(ctx, "inspect", local)
+	if err != nil {
 		writeError(w, 400, "Downloaded snapshot did not pass validation; retained for review")
 		return
 	}
-	writeJSON(w, 200, map[string]string{"name": filepath.Base(local)})
+	result := map[string]any{"name": filepath.Base(local)}
+	if !validExternalAPIGrant(r) {
+		result["preview"] = preview
+	}
+	writeJSON(w, 200, result)
 }
 func (a *App) startSnapshotAutomation() {
 	if a.system.demo {

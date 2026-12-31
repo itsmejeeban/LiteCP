@@ -64,7 +64,11 @@ LiteCP tracks successful scheduled copies on this server, separately for each re
 
 ## Restore and delete snapshots
 
-**System Snapshot → Restore system snapshot** shows local files and scans the saved remote folder. **Scan remote storage** repeats discovery, including ZIPs created on another LiteCP server. **Retrieve & restore** downloads a ZIP to a unique local filename and validates it. Choose **Inspect & restore** in the local list and confirm whole-server replacement. Matching operating system and services are still required. Remote ZIP filenames alone do not establish that an archive is valid or trustworthy.
+**System Snapshot → Restore system snapshot** shows local files and scans the saved remote folder. **Scan remote storage** repeats discovery, including ZIPs created on another LiteCP server. Use **Download** to save a ZIP to your browser with the original filename. A remote download needs enough free space for a temporary copy on the panel server. LiteCP removes the temporary file when the download finishes or disconnects. Transfers from history check for space for the recorded ZIP plus 512 MiB before starting.
+
+**Snapshot History** also offers **Download** and **Restore** for completed snapshots and snapshots saved with warnings. When both copies were requested, LiteCP prefers a local ZIP with the recorded name and size. If it is missing, LiteCP uses the recorded destination. Remote files may have expired since creation. If you see **Check storage**, scan the appropriate location in **Restore system snapshot**.
+
+**Restore** retrieves a remote ZIP under a unique local name, validates it and asks for confirmation. Cancelling keeps the retrieved file under **Local snapshots**. Only typing `RESTORE ENTIRE LITECP` and confirming starts replacement. Matching operating system and services are still required. Remote ZIP filenames alone do not establish that an archive is valid or trustworthy.
 
 Select individual checkboxes or use **Select all** across all pages of one list. Click **Delete selected** and confirm the location and count. Deletion permanently removes only the selected copies in that list. A same-named ZIP in the other location stays intact. LiteCP allows remote deletion only for timestamped LiteCP snapshot names in the scanned destination. Unrelated ZIPs remain available for retrieval. Review the result if some deletions fail and refresh the list before retrying.
 

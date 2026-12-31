@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -10,14 +12,15 @@ const snapshotHistoryLimit = 200
 // Store the destination as it was when the job ran. Never copy credentials,
 // raw transfer errors, or connection settings into the history response.
 type snapshotRun struct {
-	Name        string    `json:"name"`
-	Started     time.Time `json:"started"`
-	Automatic   bool      `json:"automatic"`
-	Storage     string    `json:"storage"`
-	Destination string    `json:"destination,omitempty"`
-	Size        int64     `json:"size,omitempty"`
-	State       string    `json:"state"`
-	Detail      string    `json:"detail"`
+	Name          string    `json:"name"`
+	Started       time.Time `json:"started"`
+	Automatic     bool      `json:"automatic"`
+	Storage       string    `json:"storage"`
+	Destination   string    `json:"destination,omitempty"`
+	DestinationID string    `json:"destinationID,omitempty"`
+	Size          int64     `json:"size,omitempty"`
+	State         string    `json:"state"`
+	Detail        string    `json:"detail"`
 }
 
 func (cfg snapshotSettings) snapshotRun() snapshotRun {
@@ -34,6 +37,7 @@ func (cfg snapshotSettings) snapshotRun() snapshotRun {
 	if run.Storage != "local" && cfg.selectRemote(cfg.PendingTarget) {
 		d := cfg.Destination
 		run.Destination = d.Name + " · " + d.Host
+		run.DestinationID = snapshotRemoteDestinationID(d)
 	}
 	if cfg.UploadStatus == "Uploading snapshot" || cfg.UploadStatus == "Finishing local snapshot" {
 		run.Detail = cfg.UploadStatus
@@ -62,4 +66,57 @@ func (cfg *snapshotSettings) finishSnapshot(run snapshotRun, size int64, capture
 	default:
 		cfg.recordSnapshot(run, "complete", strings.TrimSpace(cfg.UploadStatus), size)
 	}
+}
+
+// Availability is derived when history is read. Retention and manual deletion
+// can remove either copy without removing the record of a successful run.
+type snapshotHistoryItem struct {
+	snapshotRun
+	Source string `json:"source,omitempty"`
+}
+
+func (cfg snapshotSettings) historyItems(root string) []snapshotHistoryItem {
+	items := make([]snapshotHistoryItem, 0, len(cfg.History)+1)
+	if cfg.Pending != "" {
+		items = append(items, snapshotHistoryItem{snapshotRun: cfg.snapshotRun()})
+	}
+	for _, run := range cfg.History {
+		item := snapshotHistoryItem{snapshotRun: run}
+		if (run.State == "complete" || run.State == "warning") && run.Size > 0 && generatedSnapshotName(run.Name) {
+			if run.Storage != "remote-only" {
+				if info, err := os.Lstat(filepath.Join(root, run.Name)); err == nil && info.Mode().IsRegular() && info.Size() == run.Size {
+					item.Source = "local"
+				}
+			}
+			if item.Source == "" && (run.Storage == "remote" || run.Storage == "remote-only") {
+				if id := cfg.historyDestinationID(run); id != "" {
+					item.Source, item.DestinationID = "remote", id
+				}
+			}
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func (cfg snapshotSettings) historyDestinationID(run snapshotRun) string {
+	if run.DestinationID != "" {
+		if cfg.destinationIndex(run.DestinationID) >= 0 {
+			return run.DestinationID
+		}
+		return ""
+	}
+	// Older records only stored the display label. Never guess between
+	// multiple matching folders or fall back to the current default.
+	var match string
+	for i := 0; i <= len(cfg.Additional); i++ {
+		d := cfg.destinationAt(i)
+		if d.Host != "" && run.Destination == d.Name+" · "+d.Host {
+			if match != "" {
+				return ""
+			}
+			match = snapshotRemoteDestinationID(d)
+		}
+	}
+	return match
 }

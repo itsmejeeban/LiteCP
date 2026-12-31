@@ -39,7 +39,7 @@
    <section data-snapshot-view="schedule" hidden></section>
    <section data-snapshot-view="history" hidden>
     <div class="snapshot-list-head"><h2>Snapshot History</h2><button type="button" class="button button-secondary" data-history-refresh>Refresh history</button></div>
-    <p>Review recent creation attempts. For files still available, open <a href="#system-snapshot/restore">Restore system snapshot</a>.</p>
+    <p>Remote downloads need temporary space for the full ZIP on this server. To scan a remote folder, open <a href="#system-snapshot/restore">Restore system snapshot</a>.</p>
     <div class="snapshot-inline">
      <label class="field"><span>Run type</span><select data-history-type><option value="">All runs</option><option value="manual">Manual</option><option value="scheduled">Scheduled</option></select></label>
      <label class="field"><span>Status</span><select data-history-state><option value="">All statuses</option><option value="running">In progress</option><option value="complete">Completed</option><option value="warning">Warning</option><option value="failed">Failed</option></select></label>
@@ -88,6 +88,7 @@
     <div class="snapshot-list-head"><h3>Remote snapshots</h3><button class="button button-secondary" data-snapshot-scan>Scan remote storage</button></div>
     <label class="field"><span>Restore destination</span><select data-restore-target></select></label>
     <p data-snapshot-remote-path></p>
+    <p>Download uses temporary local space for the ZIP. Restore keeps a validated local copy and asks for confirmation.</p>
     <p role="status" data-snapshot-scan-status></p>
     ${selectionBar('remote')}
     <div data-snapshot-remote-list></div>
@@ -164,12 +165,26 @@
  const historyType=card.querySelector('[data-history-type]'),historyState=card.querySelector('[data-history-state]');
  const refreshHistory=card.querySelector('[data-history-refresh]');
  let runs=[],historyRequest=0,historyLimit=0,historyLastRead=0;
+ function remoteURL(id,size){
+  return '/api/system-snapshots/remote?destinationID='+encodeURIComponent(id)+(size?'&size='+encodeURIComponent(size):'');
+ }
+ function snapshotActions(name,id='',size=0){
+  const url=(id?remoteURL(id,size)+'&':'/api/system-snapshots?')+'download='+encodeURIComponent(name);
+  return `<a class="button button-secondary" href="${esc(url)}" target="_blank" rel="noopener">Download</a>
+   <button type="button" class="button button-secondary" data-snapshot-inspect="${esc(name)}" data-destination="${esc(id)}" data-size="${esc(String(size))}">Restore</button>`;
+ }
+ function historyActions(run){
+  if(run.state!=='complete'&&run.state!=='warning')return '&mdash;';
+  if(run.source==='local')return snapshotActions(run.name);
+  if(run.source==='remote'&&run.destinationID)return snapshotActions(run.name,run.destinationID,run.size);
+  return '<a href="#system-snapshot/restore">Check storage</a>';
+ }
  function renderHistory(){
   const states={running:'In progress',complete:'Completed',warning:'Warning',failed:'Failed'};
   const locations={local:'Local server','remote-only':'Remote only',remote:'Remote + local'};
   const filtered=runs.filter(run=>(!historyType.value||historyType.value===(run.automatic?'scheduled':'manual'))&&(!historyState.value||run.state===historyState.value));
   historyCount.textContent=runs.length?`Showing ${filtered.length} of ${runs.length} runs. History keeps the latest ${historyLimit} finished runs.`:'No snapshot runs recorded yet. History starts with the first run after this update.';
-  historyTable.innerHTML=filtered.length?`<table class="data-table"><thead><tr><th>Started</th><th>Run type</th><th>Snapshot</th><th>Requested storage</th><th>ZIP size</th><th>Status</th><th>Details</th></tr></thead>
+  historyTable.innerHTML=filtered.length?`<table class="data-table"><thead><tr><th>Started</th><th>Run type</th><th>Snapshot</th><th>Requested storage</th><th>ZIP size</th><th>Status</th><th>Details</th><th>Actions</th></tr></thead>
    <tbody>${filtered.map(run=>`<tr>
     <td>${esc(cp.formatDateTime(run.started,{year:'numeric'}))}</td>
     <td>${run.automatic?'Scheduled':'Manual'}</td>
@@ -178,7 +193,9 @@
     <td>${run.size>0?(run.size/1048576).toFixed(1)+' MB':'—'}</td>
     <td><strong>${esc(states[run.state]||'Unknown')}</strong></td>
     <td>${esc(run.detail||'')}</td>
+    <td><div class="snapshot-actions">${historyActions(run)}</div></td>
    </tr>`).join('')}</tbody></table>`:'';
+  syncSnapshotControls();
  }
  async function loadHistory(){
   const request=++historyRequest;
@@ -284,7 +301,7 @@
  };
  function syncSnapshotControls(){
   const needsDestination=storage.value!=='local'&&!manualTarget.value;
-  const locked=busy||jobRunning||!!pending;
+  const locked=busy||jobRunning||(historyView.hidden?!!pending:runs[0]?.state==='running');
   createButton.disabled=locked||needsDestination;
   remoteRequired.hidden=!needsDestination;
   manualTarget.closest('label').hidden=storage.value==='local';
@@ -301,7 +318,7 @@
   fields.cron.required=!!fields.frequency.value;
   fields.localRetention.disabled=fields.scheduleStorage.value==='remote-only';
   fields.remoteRetention.disabled=fields.scheduleStorage.value==='local';
-  for(const control of card.querySelectorAll('[data-snapshot-delete],[data-snapshot-inspect],[data-snapshot-fetch]'))control.disabled=locked||(scanning&&remoteList.contains(control));
+  for(const control of card.querySelectorAll('[data-snapshot-delete],[data-snapshot-inspect]'))control.disabled=locked||(scanning&&remoteList.contains(control));
   localSelection.sync();
   remoteSelection.sync();
  }
@@ -452,13 +469,6 @@
   container.onclick=e=>{
    const button=e.target.closest('[data-snapshot-delete]');
    if(button&&names.includes(button.dataset.snapshotDelete))return deleteSnapshots([button.dataset.snapshotDelete]);
-   const fetch=remote&&e.target.closest('[data-snapshot-fetch]');
-   if(fetch)return work(async()=>{
-    status.textContent='Retrieving and validating remote snapshot…';
-    await cp.api('/api/system-snapshots/remote?destinationID='+encodeURIComponent(remoteID),{method:'POST',body:{name:fetch.dataset.snapshotFetch}});
-    await refreshLocalSnapshots();
-    status.textContent='Remote snapshot downloaded and validated. Choose Inspect & restore in the local list to confirm replacement.';
-   });
   };
   return {sync,reset};
  }
@@ -497,7 +507,7 @@
     <div class="snapshot-row">
      ${deletable.has(name)?checkbox('remote',name):''}<strong>${esc(name)}</strong>
      <div class="snapshot-actions">
-      <button class="button button-secondary" data-snapshot-fetch="${esc(name)}">Retrieve & restore</button>
+      ${snapshotActions(name,remoteID)}
       ${deletable.has(name)?deleteButton('remote',name):''}
      </div>
     </div>`).join(''):'<p>No ZIP snapshots found in the configured remote folder.</p>';
@@ -664,7 +674,33 @@
    catch(error){uploadStatus.textContent='Snapshot uploaded. Use Refresh files to update the list.';cp.handleError(error);}
   });
  };
- card.onclick=e=>{const b=e.target.closest('[data-snapshot-inspect]');if(!b)return;work(async()=>{const name=b.dataset.snapshotInspect;status.textContent='Validating snapshot...';const preview=await cp.api('/api/system-snapshots/inspect',{method:'POST',body:{name}});const confirmation=await window.LiteCPDialogs.prompt(`Replace this server's managed LiteCP data with ${name}? Includes ${preview.sites} websites, ${preview.databases} databases and ${preview.mailboxes} mailboxes. Administrator credentials will change to those in the snapshot.`, '',{title:'Restore entire LiteCP',label:'Type RESTORE ENTIRE LITECP',required:true,confirmText:'Restore snapshot'});if(confirmation!=='RESTORE ENTIRE LITECP'){status.textContent='Restore cancelled.';return;}const result=await cp.api('/api/system-snapshots/restore',{method:'POST',body:{name,confirmation}});updateSnapshotJob({state:'queued',action:'restore'});status.textContent=result.message;monitor();});};
+ card.onclick=e=>{
+  const button=e.target.closest('[data-snapshot-inspect]');
+  if(!button||button.disabled)return;
+  return work(async()=>{
+   const {snapshotInspect:original,destination,size}=button.dataset;
+   let name=original,preview;
+   if(destination){
+    status.textContent='Retrieving and validating remote snapshot...';
+    const retrieved=await cp.api(remoteURL(destination,Number(size)),{method:'POST',body:{name:original}});
+    if(!retrieved.name)throw new Error('Could not retrieve the selected snapshot.');
+    name=retrieved.name;
+    preview=retrieved.preview;
+    if(!restoreView.hidden)await refreshLocalSnapshots();
+   }
+   status.textContent='Validating snapshot...';
+   if(!preview)preview=await cp.api('/api/system-snapshots/inspect',{method:'POST',body:{name}});
+   const confirmation=await window.LiteCPDialogs.prompt(`Replace this server's managed LiteCP data with ${original}? Includes ${preview.sites} websites, ${preview.databases} databases and ${preview.mailboxes} mailboxes. Administrator credentials will change to those in the snapshot.`,'',{title:'Restore entire LiteCP',label:'Type RESTORE ENTIRE LITECP',required:true,confirmText:'Restore snapshot'});
+   if(confirmation!=='RESTORE ENTIRE LITECP'){
+    status.textContent=destination?'Restore cancelled. The validated ZIP remains in Local snapshots as '+name+'.':'Restore cancelled.';
+    return;
+   }
+   const result=await cp.api('/api/system-snapshots/restore',{method:'POST',body:{name,confirmation}});
+   updateSnapshotJob({state:'queued',action:'restore'});
+   status.textContent=result.message;
+   monitor();
+  });
+ };
  async function monitor(){
   if(monitoring)return;
   monitoring=true;
