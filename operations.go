@@ -501,6 +501,22 @@ func (a *App) operationsReadiness(r *http.Request, s operationsState) []readines
 	return checks
 }
 
+// A one-off administrator email test must never fall back to alert recipients.
+func (a *App) adminEmailTestSettings(ctx context.Context, recipient, sender string) (operationsSettings, error) {
+	settings := operationsSettings{RetentionDays: 14, EmailEnabled: true, EmailTo: recipient, EmailFrom: sender}
+	if strings.TrimSpace(recipient) == "" {
+		return operationsSettings{}, errors.New("Enter an administrator email address to test.")
+	}
+	if sender == "" {
+		host := strings.ToLower(a.system.mailHostname(ctx))
+		if !validPanelSSLHostname(host) {
+			return operationsSettings{}, errors.New("Set a sender email address in Settings > Alerts before testing.")
+		}
+		settings.EmailFrom = "postmaster@" + host
+	}
+	return settings, nil
+}
+
 func (a *App) operationsAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		operationsMu.Lock()
@@ -628,7 +644,7 @@ func (a *App) operationsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		operationsVerifyCancel()
 		operationsMu.Unlock()
-	case "test-email":
+	case "test-email", "test-admin-email":
 		if a.system.demo {
 			writeError(w, 409, "Live mail delivery is unavailable in demo mode")
 			return
@@ -640,7 +656,8 @@ func (a *App) operationsAPI(w http.ResponseWriter, r *http.Request) {
 			EmailFrom:       input.Settings.EmailFrom,
 			EmailRecipients: input.Settings.EmailRecipients,
 		}
-		if len(settings.alertRecipients()) == 0 && settings.EmailFrom == "" {
+		adminTest := input.Action == "test-admin-email"
+		if adminTest || (len(settings.alertRecipients()) == 0 && settings.EmailFrom == "") {
 			operationsMu.Lock()
 			s, err := a.readOperations()
 			operationsMu.Unlock()
@@ -648,8 +665,16 @@ func (a *App) operationsAPI(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 500, "Could not read email alert settings")
 				return
 			}
-			settings.EmailTo, settings.EmailFrom = s.Settings.EmailTo, s.Settings.EmailFrom
-			settings.EmailRecipients = s.Settings.EmailRecipients
+			if adminTest {
+				settings, err = a.adminEmailTestSettings(r.Context(), input.Settings.EmailTo, s.Settings.EmailFrom)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
+				}
+			} else {
+				settings.EmailTo, settings.EmailFrom = s.Settings.EmailTo, s.Settings.EmailFrom
+				settings.EmailRecipients = s.Settings.EmailRecipients
+			}
 		}
 		if err := validateOperationsSettings(settings); err != nil {
 			writeError(w, 400, err.Error())
@@ -662,6 +687,11 @@ func (a *App) operationsAPI(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		test := operationsAlert{ID: "test-email", Category: "test-email", Title: "Notification test", Detail: "An administrator requested a test of email notifications. Check the recipient inboxes to confirm delivery.", Severity: "info", Route: "settings/alerts"}
+		if adminTest {
+			test.Title = "Administrator email test"
+			test.Detail = "An administrator sent this test from LiteCP to check mail delivery. Your saved settings have not changed."
+			test.Route = "settings/email"
+		}
 		err := sendOperationsEmail(ctx, settings, []operationsAlert{test})
 		a.recordAlertTest(test, err)
 		if err != nil {

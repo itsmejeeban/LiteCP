@@ -388,6 +388,8 @@
       form.addEventListener("input", () => { form.dataset.dirty = "true"; });
       form.addEventListener("change", () => { form.dataset.dirty = "true"; });
     });
+    $("#testAdminEmail").addEventListener("click", testAdminEmail);
+    $("#settingsEmail").addEventListener("input", () => { $("#adminEmailTestStatus").textContent = ""; });
     $("#passwordForm").addEventListener("submit", changePassword);
     $("#reloadLogs").addEventListener("click", loadLogs);
     $("#copyLogs").addEventListener("click", copyLogs);
@@ -1808,6 +1810,33 @@
       }
       currentState = await api("/api/state"); renderAll();
     } catch (error) { handleError(error); }
+  }
+
+  async function testAdminEmail() {
+    const button = $("#testAdminEmail");
+    const field = $("#settingsEmail");
+    const status = $("#adminEmailTestStatus");
+    if (button.disabled) return;
+    const emailTo = field.value.trim();
+    if (!emailTo || !field.reportValidity()) {
+      status.textContent = "Enter a valid administrator email address to test.";
+      field.focus();
+      return;
+    }
+    if (demoMode) {
+      status.textContent = "Live mail delivery is unavailable in demo mode.";
+      return;
+    }
+    button.disabled = true;
+    status.textContent = "Sending test email...";
+    try {
+      await api("/api/operations", { method: "POST", body: { action: "test-admin-email", settings: { emailTo } } });
+      status.textContent = "Mail service accepted the test email for " + emailTo + ". Check your inbox and spam folder.";
+    } catch (error) {
+      status.textContent = "Test email failed. " + error.message;
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function saveSettings(event) {

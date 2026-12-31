@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -243,5 +244,40 @@ func TestOperationFailureAlertsPersistWithoutPrivateContent(t *testing.T) {
 	s, err = a.readOperations()
 	if err != nil || len(s.Alerts) != 2 || s.Alerts[1].emailTitle() != "Hostname address update failed" {
 		t.Fatal("missing specific hostname failure alert", err)
+	}
+}
+
+func TestAdministratorEmailTest(t *testing.T) {
+	a := apiTestApp(t)
+	a.system.dataDir = t.TempDir()
+	saved := operationsSettings{RetentionDays: 28, EmailEnabled: false, EmailFrom: "alerts@example.test", EmailRecipients: []string{"other@example.test"}}
+	if err := a.saveOperations(operationsState{Settings: saved}); err != nil {
+		t.Fatal(err)
+	}
+	post := func(body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		a.operationsAPI(w, httptest.NewRequest("POST", "/api/operations", strings.NewReader(body)))
+		if w.Code != want {
+			t.Fatalf("got %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+	}
+	const valid = `{"action":"test-admin-email","settings":{"emailTo":"draft@example.test"}}`
+	post(valid, http.StatusConflict)
+	a.system.demo = false
+	// Block real delivery even if a malformed request passes validation.
+	a.apiRateAllowed("operations-test-email", 2)
+	a.apiRateAllowed("operations-test-email", 2)
+	post(`{"action":"test-admin-email","settings":{"emailRecipients":["other@example.test"]}}`, http.StatusBadRequest)
+	post(`{"action":"test-admin-email","settings":{"emailTo":"not-an-address"}}`, http.StatusBadRequest)
+	post(`{"action":"test-admin-email","settings":{"emailTo":"draft@example.test\r\nBcc: other@example.test"}}`, http.StatusBadRequest)
+	post(valid, http.StatusTooManyRequests)
+	state, err := a.readOperations()
+	if err != nil || state.Settings.EmailEnabled || len(state.Settings.EmailRecipients) != 1 || state.Settings.EmailRecipients[0] != "other@example.test" || state.Settings.RetentionDays != 28 {
+		t.Fatal("test request changed saved settings", err)
+	}
+	settings, err := a.adminEmailTestSettings(context.Background(), "draft@example.test", state.Settings.EmailFrom)
+	if err != nil || !settings.EmailEnabled || settings.EmailFrom != saved.EmailFrom || len(settings.alertRecipients()) != 1 || settings.alertRecipients()[0] != "draft@example.test" {
+		t.Fatal("expected only the draft recipient and configured sender", err)
 	}
 }
