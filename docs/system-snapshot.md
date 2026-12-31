@@ -8,6 +8,8 @@ This is an application-data snapshot, not a disk image. Install the same OS majo
 
 Click **Create system snapshot** to capture a live backup. Nginx, PHP, application containers, mail, FTP, and cron keep running. Managed MySQL databases use a consistent InnoDB transaction, and Roundcube uses SQLite's online backup. Schedule MySQL schema changes separately from the snapshot.
 
+New local and remote ZIP names identify the source server, for example `litecp-system-20261231-171643-host-panel.example.com-ip-192.0.2.10.zip`. The timestamp is in UTC. Scheduled snapshots add `-auto-` and a unique ID before `.zip`. LiteCP uses the server hostname and primary interface IP, which may be private behind NAT. IPv6 colons appear as underscores. An unavailable hostname or IP appears as `unknown-host` or `unknown`. Older ZIP names still work without renaming.
+
 Files and database contents are captured while applications continue to write, so they can represent different moments. LiteCP retries files that change while they are read and fails the capture if they keep changing. Managed web logs can include the prefix present when the file was opened. The final ZIP appears only after capture succeeds. Download it and keep it private because it includes credentials and private keys.
 
 Under **Restore system snapshot**, upload the ZIP or place it in `/var/backups/litecp/system-snapshots/`, click **Refresh files**, then **Inspect & restore**. Validation checks the archive layout, checksums, links, platform and available space. Type `RESTORE ENTIRE LITECP` to authorize replacement. The source administrator password and two-factor configuration replace the destination's settings, so keep source login credentials available.

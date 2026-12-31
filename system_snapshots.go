@@ -153,7 +153,7 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		name := time.Now().UTC().Format(snapshotNameTimeLayout)
+		name := newSnapshotName(time.Now())
 		path, _ := snapshotPath(name)
 		cfg.Pending = name
 		cfg.PendingTarget = ""

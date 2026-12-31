@@ -4,34 +4,95 @@ import (
 	"archive/zip"
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 )
 
-const snapshotNameTimeLayout = "litecp-system-20060102-150405.zip"
+const snapshotStemLayout = "litecp-system-20060102-150405"
+const snapshotNameTimeLayout = snapshotStemLayout + ".zip" // Legacy manual names.
+
+// Keep filenames portable and leave room for transfer suffixes. Linux hostnames
+// are at most 64 bytes. Never interpolate arbitrary host text into remote paths.
+const snapshotHostPattern = `[A-Za-z0-9_][A-Za-z0-9._-]{0,127}`
+
+var snapshotHost = regexp.MustCompile(`^` + snapshotHostPattern + `$`)
+var snapshotFilename = regexp.MustCompile(`^(litecp-system-[0-9]{8}-[0-9]{6})(-host-(` + snapshotHostPattern + `?)-ip-([a-f0-9._]{2,39}|unknown))?(-auto-[A-Za-z0-9_-]{12})?\.zip$`)
+
+func snapshotHostLabel(host string) string {
+	host = strings.TrimSuffix(host, ".")
+	if !snapshotHost.MatchString(host) || strings.Contains(host, "..") || strings.HasSuffix(host, ".") {
+		return "unknown-host"
+	}
+	return host
+}
+
+func snapshotIPLabel(ip net.IP) string {
+	if !ip.IsGlobalUnicast() {
+		return "unknown"
+	}
+	return strings.ReplaceAll(ip.String(), ":", "_")
+}
+
+func snapshotNameFor(now time.Time, host string, ip net.IP) string {
+	return now.UTC().Format(snapshotStemLayout) + "-host-" + snapshotHostLabel(host) + "-ip-" + snapshotIPLabel(ip) + ".zip"
+}
+
+func newSnapshotName(now time.Time) string {
+	host, _ := os.Hostname()
+	ip := net.ParseIP(primaryIP())
+	// primaryIP prefers IPv4 and returns loopback on IPv6-only hosts.
+	if !ip.IsGlobalUnicast() {
+		addresses, _ := net.InterfaceAddrs()
+		for _, address := range addresses {
+			if candidate, _, err := net.ParseCIDR(address.String()); err == nil && candidate.IsGlobalUnicast() {
+				ip = candidate
+				break
+			}
+		}
+	}
+	return snapshotNameFor(now, host, ip)
+}
 
 // Give each scheduled job a distinct name, even if two servers write to the
 // same destination in the same second. A name alone never authorizes pruning.
-var scheduledSnapshotSuffix = regexp.MustCompile(`-auto-[A-Za-z0-9_-]{12}\.zip$`)
-
 func scheduledSnapshotName(now time.Time) (string, error) {
 	id, err := randomToken(9)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(now.UTC().Format(snapshotNameTimeLayout), ".zip") + "-auto-" + id + ".zip", nil
+	return strings.TrimSuffix(newSnapshotName(now), ".zip") + "-auto-" + id + ".zip", nil
+}
+
+// History, retention and remote deletion must agree on both filename formats.
+func parseSnapshotName(name string) (stamp time.Time, automatic, valid bool) {
+	parts := snapshotFilename.FindStringSubmatch(name)
+	if parts == nil {
+		return time.Time{}, false, false
+	}
+	if host, address := parts[3], parts[4]; host != "" {
+		ip := net.ParseIP(strings.ReplaceAll(address, "_", ":"))
+		if snapshotHostLabel(host) != host || snapshotIPLabel(ip) != address {
+			return time.Time{}, false, false
+		}
+	}
+	t, err := time.Parse(snapshotStemLayout, parts[1])
+	if err != nil {
+		return time.Time{}, false, false
+	}
+	return t, parts[5] != "", true
 }
 
 func generatedSnapshotTime(name string) (time.Time, bool) {
-	base := scheduledSnapshotSuffix.ReplaceAllString(name, ".zip")
-	stamp, err := time.Parse(snapshotNameTimeLayout, base)
-	return stamp, err == nil && stamp.Format(snapshotNameTimeLayout) == base
+	stamp, _, valid := parseSnapshotName(name)
+	return stamp, valid
 }
 
 func scheduledSnapshot(name string) bool {
-	return scheduledSnapshotSuffix.MatchString(name) && generatedSnapshotName(name)
+	_, automatic, _ := parseSnapshotName(name)
+	return automatic
 }
 
 func snapshotListCreatedAt(root, name string, size int64) *time.Time {
