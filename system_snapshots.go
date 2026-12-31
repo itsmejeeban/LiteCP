@@ -155,19 +155,26 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 		}
 		name := time.Now().UTC().Format(snapshotNameTimeLayout)
 		path, _ := snapshotPath(name)
+		cfg.Pending = name
+		cfg.PendingTarget = ""
+		cfg.PendingRemoteOnly = input.Storage == "remote-only"
+		if input.Storage == "local" {
+			cfg.LocalCapture = name
+		} else {
+			cfg.PendingTarget = input.DestinationID
+		}
+		cfg.UploadStatus = "Waiting for snapshot creation"
 		if err := a.startSnapshotJob(r.Context(), "create", path, ""); err != nil {
+			cfg.recordSnapshot(cfg.snapshotRun(), "failed", "Manual snapshot could not start. Check the snapshot service.", 0)
+			cfg.Pending, cfg.PendingTarget, cfg.UploadStatus = "", "", ""
+			cfg.PendingRemoteOnly = false
+			_ = a.writeSnapshotSettings(cfg)
 			writeError(w, 502, err.Error())
 			return
 		}
-		if input.Storage != "local" {
-			cfg.PendingTarget = input.DestinationID
-			cfg.PendingRemoteOnly = input.Storage == "remote-only"
-			cfg.Pending = name
-			cfg.UploadStatus = "Waiting for snapshot creation"
-			if err := a.writeSnapshotSettings(cfg); err != nil {
-				writeError(w, 500, "Snapshot started locally, but upload request could not be saved")
-				return
-			}
+		if err := a.writeSnapshotSettings(cfg); err != nil {
+			writeError(w, 500, "Snapshot started locally, but its tracking and storage request could not be saved")
+			return
 		}
 		a.store.AddActivity("System snapshot requested", name, "info")
 		writeJSON(w, 202, map[string]string{"name": name, "message": "Live snapshot started. Hosted services stay running during capture."})

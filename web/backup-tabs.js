@@ -63,7 +63,9 @@
     {route: 'system-snapshot/create', title: 'Create system snapshot', icon: 'migration-upload'},
     {route: 'system-snapshot/restore', title: 'Restore system snapshot', icon: 'backup-vault'},
     {route: 'system-snapshot/add-destination', title: 'Add Remote Destination', icon: 'add-mail-domain'},
-    {route: 'system-snapshot/destinations', title: 'Remote Destinations', icon: 'services-control'}
+    {route: 'system-snapshot/destinations', title: 'Remote Destinations', icon: 'services-control'},
+    {route: 'system-snapshot/schedule', title: 'Snapshot Schedule', icon: 'settings'},
+    {route: 'system-snapshot/history', title: 'Snapshot History', icon: 'activities'}
   ];
   const snapshotPanel = panelFor('system-snapshot', '#systemSnapshotPanel');
   const backupNav = sidebarGroup('backupsSubmenu', 'Backups', 'backup-vault', backups);

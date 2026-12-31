@@ -110,6 +110,8 @@ def snapshot_settings(data):
     settings = json.loads(data)
     settings.pop('pending', None)
     settings.pop('pendingRemoteOnly', None)
+    settings.pop('pendingTarget', None)
+    settings.pop('localCapture', None)
     settings['uploadStatus'] = ''
     settings['enabled'] = False
     return json.dumps(settings).encode('utf-8')

@@ -2,7 +2,7 @@ import types, importlib.util, pathlib, tempfile, unittest, zipfile, json, hashli
 spec=importlib.util.spec_from_file_location('snapshot',pathlib.Path(__file__).with_name('system-snapshot.py'));s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
 class SnapshotTests(unittest.TestCase):
  def test_settings_keep_schedule_choice_without_replaying_remote_cleanup(self):
-  settings = {'enabled':True,'scheduleStorage':'remote-only','pending':'old.zip',
+  settings = {'enabled':True,'scheduleStorage':'remote-only','pending':'old.zip','localCapture':'local.zip','pendingTarget':'old-id',
               'localRetention':2,'remoteRetention':7,
               'pendingRemoteOnly':True,'uploadStatus':'Uploading','destination':{'host':'backup.example'}}
   captured = json.loads(s.snapshot_settings(json.dumps(settings).encode()))
@@ -10,6 +10,16 @@ class SnapshotTests(unittest.TestCase):
                               'localRetention':2,'remoteRetention':7,
                               'uploadStatus':'','destination':{'host':'backup.example'}})
   self.assertFalse(json.loads(s.snapshot_settings(b'{}'))['enabled'])
+
+ def test_snapshot_history_roundtrip_without_pending_job(self):
+  history=[{'name':'previous.zip','state':'complete','storage':'local'}]
+  settings={'history':history,'localCapture':'current.zip','pendingTarget':'id','enabled':True}
+  archive=s.BASE/'history.zip'
+  with zipfile.ZipFile(archive,'w') as z:
+   z.writestr('data/panel/snapshot-settings.json',s.snapshot_settings(json.dumps(settings).encode()))
+  with zipfile.ZipFile(archive) as z:
+   restored=json.loads(z.read('data/panel/snapshot-settings.json'))
+  self.assertEqual(restored,{'history':history,'enabled':False,'uploadStatus':''})
 
  def test_restore_requires_php73_cli_and_fpm(self):
   from unittest.mock import patch
@@ -246,10 +256,11 @@ class SnapshotTests(unittest.TestCase):
    dest.writestr(name,data)
   with self.assertRaisesRegex(ValueError,'Invalid data location'):s.inspect(other)
  def test_snapshot_settings_do_not_replay_source_upload(self):
-  settings=pathlib.Path(s.ROOTS['panel'],'snapshot-settings.json');settings.write_text(json.dumps({'enabled':True,'scheduleStorage':'remote-only','pendingRemoteOnly':True,'pending':'old.zip','uploadStatus':'Uploading','destination':{'host':'backup.example'}}),encoding='utf-8')
+  settings=pathlib.Path(s.ROOTS['panel'],'snapshot-settings.json');settings.write_text(json.dumps({'enabled':True,'scheduleStorage':'remote-only','pendingRemoteOnly':True,'pending':'old.zip','localCapture':'local.zip','pendingTarget':'old-id','uploadStatus':'Uploading','destination':{'host':'backup.example'}}),encoding='utf-8')
   path=s.BASE/'test.zip';s.create(path);s.inspect(path)
   with zipfile.ZipFile(path) as z:captured=json.loads(z.read('data/panel/snapshot-settings.json'))
   self.assertFalse(captured['enabled']);self.assertNotIn('pending',captured);self.assertEqual(captured['destination']['host'],'backup.example')
+  self.assertNotIn('localCapture',captured);self.assertNotIn('pendingTarget',captured)
   self.assertNotIn('pendingRemoteOnly',captured);self.assertEqual(captured['scheduleStorage'],'remote-only')
   self.assertTrue(json.loads(settings.read_text())['enabled'])
  def test_rejects_corrupt_and_unlisted_members(self):

@@ -123,3 +123,9 @@
   :root[data-theme] .backup-note > div { flex: 1 1 190px; min-width: 0; }
   :root[data-theme] .retention-chip { display: inline-flex; margin-left: 0; }
 }
+
+#systemSnapshotPanel [data-history-table] {overflow-x:auto;}
+#systemSnapshotPanel [data-history-table] table {min-width:900px;}
+#systemSnapshotPanel [data-history-table] td {white-space:normal;overflow-wrap:anywhere;vertical-align:top;}
+#systemSnapshotPanel [data-history-table] td:nth-child(3) {min-width:160px;max-width:280px;}
+#systemSnapshotPanel [data-history-table] td:last-child {min-width:180px;}

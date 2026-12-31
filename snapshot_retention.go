@@ -158,7 +158,7 @@ func retainRemoteSnapshots(ctx context.Context, dir string, latest scheduledSnap
 
 // Pending stays set on disk until all storage operations finish. Each location
 // has its own history, so changing modes never prunes an inactive location.
-func (a *App) applySnapshotRetention(cfg *snapshotSettings, local string, info os.FileInfo) {
+func (a *App) applySnapshotRetention(cfg *snapshotSettings, local string, info os.FileInfo) bool {
 	dir := filepath.Dir(local)
 	latest := scheduledSnapshotCopy{cfg.Pending, info.Size(), info.ModTime().UTC()}
 	var failed []string
@@ -185,6 +185,7 @@ func (a *App) applySnapshotRetention(cfg *snapshotSettings, local string, info o
 	if len(failed) != 0 {
 		msg := "Could not finish automatic retention for " + strings.Join(failed, " and ") + " storage. Check snapshot history and storage permissions."
 		cfg.UploadStatus = strings.TrimSuffix(cfg.UploadStatus, ".") + ". " + msg
-		a.recordOperationsEvent("snapshot", cfg.Pending, "System snapshot retention incomplete", msg, "warning", "system-snapshot/create")
+		a.recordOperationsEvent("snapshot", cfg.Pending, "System snapshot retention incomplete", msg, "warning", "system-snapshot/history")
 	}
+	return len(failed) > 0
 }

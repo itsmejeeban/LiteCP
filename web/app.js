@@ -962,7 +962,7 @@
     const emailRoute=["forward","add-domain","create-mailbox","create-alias","webmail","domains","mailboxes","aliases","delivery","smtp-port-check","configure-webmail"].includes(emailPart)?`email/${emailPart}`:"";
     const backupPart=String(page).startsWith("backups/")?String(page).slice(8):"";
     const backupRoute=["create","restore","add-destination","settings","destinations","history","system-snapshot"].includes(backupPart)?`backups/${backupPart}`:"";
-    const snapshotRoute = ["system-snapshot/create", "system-snapshot/restore", "system-snapshot/add-destination", "system-snapshot/destinations"].includes(page) ? page : "";
+    const snapshotRoute = ["system-snapshot/create", "system-snapshot/restore", "system-snapshot/add-destination", "system-snapshot/destinations", "system-snapshot/schedule", "system-snapshot/history"].includes(page) ? page : "";
     if(backupRoute || snapshotRoute)page="backups";
     const migrationPart=String(page).startsWith("migrations/")?String(page).slice(11):"";
     const migrationRoute=["cpanel","plesk","litecp","upload","folder","jobs","pending","completed"].includes(migrationPart)?`migrations/${migrationPart}`:"";

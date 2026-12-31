@@ -141,6 +141,10 @@ func TestScheduledSnapshotStorageAndCleanup(t *testing.T) {
 			if starts != 1 || cfg.Pending != "" || cfg.PendingRemoteOnly || !cfg.LastRun.Equal(now) || !strings.Contains(cfg.UploadStatus, tc.wantStatus) {
 				t.Fatalf("started %d, pending %q, last run %s, status %q", starts, cfg.Pending, cfg.LastRun, cfg.UploadStatus)
 			}
+			expectedState := map[string]string{"success": "complete", "verification failure": "failed", "replaced during transfer": "warning", "startup failure": "failed"}[tc.outcome]
+			if len(cfg.History) != 1 || !cfg.History[0].Automatic || cfg.History[0].Name != name || cfg.History[0].Storage != tc.mode || cfg.History[0].State != expectedState {
+				t.Fatalf("incorrect scheduled history: %+v", cfg.History)
+			}
 			if _, err := os.Stat(local); (tc.wantLocal && err != nil) || (!tc.wantLocal && !os.IsNotExist(err)) {
 				t.Fatalf("expected local copy=%v, stat: %v", tc.wantLocal, err)
 			}
@@ -210,6 +214,9 @@ func TestSnapshotTargetIsolation(t *testing.T) {
 	})
 	snapshotSettingsMu.Unlock()
 	saved := read()
+	if len(saved.History) != 1 || saved.History[0].Automatic || saved.History[0].Destination != "Renamed · first.example.test" || saved.History[0].State != "complete" {
+		t.Fatalf("wrong manual upload history: %+v", saved.History)
+	}
 	if !called || saved.PendingTarget != "" || saved.Destination.Host != "second.example.test" || !saved.Enabled || saved.RemoteRetention != 4 {
 		t.Fatal("manual upload changed schedule")
 	}

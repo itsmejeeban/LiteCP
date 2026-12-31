@@ -57,7 +57,13 @@ function setup(savedDestinations = []) {
     '[data-schedule-target]':scheduleTarget, '[data-schedule-required]':element(),
     '[data-settings-status]': element()
   });
+  const scheduleView=Object.assign(element(),{append(node){this.child=node;}});
+  const historyView=element(),historyTable=element(),historyType=element(),historyState=element(),historyCount=element();
+  let historyItems=[];
   const card = element({
+    '[data-snapshot-view="schedule"]':scheduleView, '[data-snapshot-view="history"]':historyView,
+    '[data-history-table]':historyTable, '[data-history-type]':historyType, '[data-history-state]':historyState,
+    '[data-history-count]':historyCount, '[data-history-refresh]':element(),
     '[data-snapshot-view="create"]': createView,
     '[data-snapshot-view="restore"]': restoreView,
     '[data-snapshot-selection="local"]': localBar,
@@ -105,6 +111,7 @@ function setup(savedDestinations = []) {
       },
       handleError: error => errors.push(error.message),
       async api(url, options) {
+        if(url.endsWith('/settings?history=1'))return {items:[...historyItems],limit:200};
         if (url.endsWith('/settings')) {
           if (options?.method === 'POST') {
             if(options.body.action==='schedule'){
@@ -161,6 +168,7 @@ function setup(savedDestinations = []) {
     XMLHttpRequest: UploadRequest, FormData: class extends Map { append(name, value) { this.set(name, value); } }
   });
   return {
+    scheduleView,historyView,historyTable,historyType,historyState,historyCount,historyItems,refreshHistory:card.querySelector('[data-history-refresh]'),
     create, progress, bar, progressText, status, list, errors, requests, confirmations, deleted,
     manualTarget, restoreTarget, scheduleTarget, storage, targetRequests, settings, scans, actions, editor, destinationsView, targetList, targetForm,
     createView, restoreView, localBar, remoteBar, remoteList, remoteDeleted, failures,
@@ -223,8 +231,10 @@ function setup(savedDestinations = []) {
 
 test('automatic destination is independent of manual storage and survives saved destination setup', async () => {
   const page = setup([{id:'saved', name:'Remote', protocol:'sftp', host:'storage.example.test', port:'22', remotePath:'/store'}]);
-  await page.navigate({state:'idle'}, 'system-snapshot/create');
-  assert.equal(page.createView.hidden, false);
+  await page.navigate({state:'idle'}, 'system-snapshot/schedule');
+  assert.equal(page.createView.hidden, true);
+  assert.equal(page.scheduleView.hidden,false);
+  assert.equal(page.scheduleView.child.querySelector('form'),page.settings);
   assert.equal(page.restoreView.hidden, true);
   const form = page.settings, f = form.elements;
   assert.equal(f.localRetention.value, '0');
@@ -262,7 +272,7 @@ test('automatic destination is independent of manual storage and survives saved 
 test('retention values load independently, reject invalid counts and allow unlimited storage', async () => {
   const page = setup();
   Object.assign(page.schedule(), {scheduleStorage:'remote',localRetention:4,remoteRetention:30});
-  await page.navigate({state:'idle'}, 'system-snapshot/create');
+  await page.navigate({state:'idle'}, 'system-snapshot/schedule');
   const form = page.settings, f = form.elements;
   assert.equal(f.localRetention.value, '4');
   assert.equal(f.remoteRetention.value, '30');
@@ -304,7 +314,7 @@ test('background upload locks destructive actions and refreshes after verified r
 test('polling an automatic local job preserves unsaved changes to the schedule', async () => {
   const page = setup();
   Object.assign(page.schedule(),{lastRun:'2026-12-28T02:00:00Z',scheduleStorage:'local'});
-  await page.navigate({state:'idle'},'system-snapshot/create');
+  await page.navigate({state:'idle'},'system-snapshot/schedule');
   page.settings.elements.scheduleStorage.value='remote-only';
   page.settings.elements.localRetention.value='5';
   page.settings.elements.remoteRetention.value='20';
@@ -542,4 +552,24 @@ test('upload errors keep the selected ZIP available for retry', async () => {
   await retry;
   assert.match(page.uploadStatus.textContent, /connection was interrupted/);
   assert.equal(page.uploadInput.disabled, false);
+});
+
+test('snapshot history displays run outcomes and filters by trigger and status',async()=>{
+ const page=setup();
+ await page.navigate({state:'idle'},'system-snapshot/history');
+ assert.equal(page.historyView.hidden,false);
+ assert.equal(page.scheduleView.hidden,true);
+ assert.match(page.historyCount.textContent,/No snapshot runs/);
+ const started='2026-12-18T21:07:50Z';
+ page.historyItems.push({name:'first.zip',automatic:true,started,storage:'remote-only',destination:'Example storage',size:1048576,state:'complete',detail:'Verified'},
+  {name:'second.zip',automatic:false,started,storage:'local',state:'failed',detail:'Capture failed'});
+ await page.refreshHistory.onclick();
+ assert.match(page.historyTable.innerHTML,/Example storage/);
+ assert.match(page.historyTable.innerHTML,/1.0 MB/);
+ page.historyType.value='manual';page.historyType.onchange();
+ assert.doesNotMatch(page.historyTable.innerHTML,/first.zip/);
+ assert.match(page.historyTable.innerHTML,/Capture failed/);
+ page.historyState.value='complete';page.historyState.onchange();
+ assert.equal(page.historyTable.innerHTML,'');
+ assert.match(page.historyCount.textContent,/0 of 2/);
 });

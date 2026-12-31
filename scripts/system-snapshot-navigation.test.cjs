@@ -52,7 +52,7 @@ test('System Snapshot has independent sidebar links, one shared panel and a work
   const [toggle, submenu] = ui.snapshot.children;
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(ui.backups.children[1].children.length, 6);
-  assert.deepEqual(submenu.children.map(link => link.href), ['#system-snapshot/create', '#system-snapshot/restore', '#system-snapshot/add-destination', '#system-snapshot/destinations']);
+  assert.deepEqual(submenu.children.map(link => link.href), ['#system-snapshot/create', '#system-snapshot/restore', '#system-snapshot/add-destination', '#system-snapshot/destinations', '#system-snapshot/schedule', '#system-snapshot/history']);
   for (const link of submenu.children) {
     link.onclick({preventDefault() {}});
     assert.equal(ui.location.hash, link.href);
@@ -73,7 +73,7 @@ test('website backup operators cannot navigate to system snapshot controls', () 
   const ui = navigation('backups');
   ui.navigate('backups/create');
   assert.deepEqual(ui.visible(), ['create']);
-  for (const route of ['system-snapshot/create', 'system-snapshot/restore', 'system-snapshot/add-destination', 'system-snapshot/destinations', 'backups/system-snapshot']) {
+  for (const route of ['system-snapshot/create', 'system-snapshot/restore', 'system-snapshot/add-destination', 'system-snapshot/destinations', 'system-snapshot/schedule', 'system-snapshot/history', 'backups/system-snapshot']) {
     ui.navigate(route);
     assert.equal(ui.location.hash, '#dashboard');
     assert.equal(ui.page.classes.has('active'), false);
@@ -83,7 +83,7 @@ test('website backup operators cannot navigate to system snapshot controls', () 
 
 test('hosting users are kept on their own home page for snapshot routes', () => {
   const ui = navigation('hosting');
-  for (const route of ['system-snapshot/create', 'system-snapshot/restore', 'system-snapshot/add-destination', 'system-snapshot/destinations', 'backups/system-snapshot']) {
+  for (const route of ['system-snapshot/create', 'system-snapshot/restore', 'system-snapshot/add-destination', 'system-snapshot/destinations', 'system-snapshot/schedule', 'system-snapshot/history', 'backups/system-snapshot']) {
     ui.navigate(route);
     assert.equal(ui.location.hash, '#hosting');
     assert.equal(ui.page.classes.has('active'), false);

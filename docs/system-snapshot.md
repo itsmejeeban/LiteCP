@@ -1,6 +1,6 @@
 # System Snapshot
 
-Administrators open **System Snapshot** from the sidebar and choose **Create system snapshot**, **Restore system snapshot**, **Add Remote Destination** or **Remote Destinations**. Website backups remain under **Backups**.
+Administrators open **System Snapshot** from the sidebar and choose **Create system snapshot**, **Restore system snapshot**, **Add Remote Destination**, **Remote Destinations**, **Snapshot Schedule** or **Snapshot History**. Website backups remain under **Backups**.
 
 Each system snapshot creates a single ZIP containing LiteCP settings and administrator credentials, website home directories (including private files and website backups), managed MySQL databases and user grants, mail messages/accounts/aliases/DKIM, FTP state, cron definitions, TLS certificates, webmail settings and managed service configuration. Application container images are included when configured.
 
@@ -23,9 +23,15 @@ Portable backups reject external symlinks and special files. They include regist
 New snapshots omit the optional installer's timestamped `/var/backups/litecp/feature-install-*` recovery folders. LiteCP keeps these folders on the server for installer rollback. During restore, it preserves an existing recovery folder if an older ZIP contains a folder with the same name. The source copy remains available in that ZIP.
 
 
+## Snapshot History
+
+Open **System Snapshot → Snapshot History** to see the active creation job and the latest 200 finished attempts, newest first. Filter by manual or scheduled runs and by status. The table shows the start time, ZIP name and size when available, requested storage, and result. A warning can mean that the ZIP was saved but cleanup or retention needs attention. After a failed transfer, check for the local ZIP before retrying.
+
+Tracking starts with this update. History records what happened at the time of creation. Deleting or rotating a ZIP does not delete its history row. To see the files available now, including older ZIPs, go to **Restore system snapshot**. Background job status can take up to 30 seconds to update after capture.
+
 ## Remote storage and automatic snapshots
 
-Open **System Snapshot → Create system snapshot**. Use **Save snapshot to** for one manual run. For a recurring job, choose a frequency under **Automatic snapshots**, select **Save automatic snapshots to**, and click **Save snapshot settings**. Changing the manual destination leaves the schedule unchanged.
+Open **System Snapshot → Create system snapshot**. Use **Save snapshot to** for one manual run. For a recurring job, open **System Snapshot → Snapshot Schedule**, choose a frequency, select **Save automatic snapshots to**, and click **Save snapshot settings**. Changing the manual destination leaves the schedule unchanged.
 
 | Storage choice | After a successful run |
 | --- | --- |
@@ -39,7 +45,7 @@ Remote-only creation still needs temporary disk space for the complete ZIP and w
 
 1. Open **System Snapshot → Add Remote Destination**. Enter a name, protocol, host, port, username, password and absolute remote folder. Prefer SFTP with a verified host-key fingerprint. Leaving it blank trusts the first detected key. FTP sends credentials and data unencrypted.
 2. In **Remote Destinations**, use **Test connection** to create missing folders, including parent directories, and verify access. The account needs permission to create directories under the nearest existing parent. Existing folders and files stay intact. The test does not upload a ZIP or verify permission to write files. Website backup connection tests remain read-only. **Edit** updates a location. Supply a new password when changing the connection or pinned key. **Delete** forgets the connection and leaves remote ZIPs intact. Switch or disable an active remote schedule before removing its destination.
-3. In **Create system snapshot**, choose a remote storage mode and destination separately for manual and automatic runs. Save the schedule to apply automatic changes. A manual selection never changes the schedule. Remote retention applies to the scheduled destination only.
+3. Choose a storage mode and destination under **Create system snapshot** for a manual run and under **Snapshot Schedule** for automatic runs. Save the schedule to apply automatic changes. A manual selection never changes the schedule. Remote retention applies to the scheduled destination only.
 4. In **Restore system snapshot**, choose the remote destination to scan. Switching locations clears any file selection.
 
 Your previously configured snapshot location stays selected on upgrade. Website backup destinations are managed separately under **Backups**. To use the same server for both, register it separately and specify distinct folders. The old website destination import is retired. Existing snapshot copies of imported settings continue to work.

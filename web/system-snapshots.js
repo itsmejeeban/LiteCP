@@ -20,6 +20,8 @@
    <a href="#system-snapshot/restore" class="button button-secondary" data-snapshot-tab="restore">Restore system snapshot</a>
    <a href="#system-snapshot/add-destination" class="button button-secondary" data-snapshot-tab="add-destination">Add Remote Destination</a>
    <a href="#system-snapshot/destinations" class="button button-secondary" data-snapshot-tab="destinations">Remote Destinations</a>
+   <a href="#system-snapshot/schedule" class="button button-secondary" data-snapshot-tab="schedule">Snapshot Schedule</a>
+   <a href="#system-snapshot/history" class="button button-secondary" data-snapshot-tab="history">Snapshot History</a>
   </nav>
   <div class="settings-body">
    <p role="status" data-snapshot-status></p>
@@ -33,6 +35,17 @@
      <button class="button button-primary" data-snapshot-create>Create system snapshot</button>
     </div>
     <p data-snapshot-remote-required hidden role="status">Choose an existing snapshot destination or <a href="#system-snapshot/add-destination">add a remote destination</a>.</p>
+   </section>
+   <section data-snapshot-view="schedule" hidden></section>
+   <section data-snapshot-view="history" hidden>
+    <div class="snapshot-list-head"><h2>Snapshot History</h2><button type="button" class="button button-secondary" data-history-refresh>Refresh history</button></div>
+    <p>Review recent creation attempts. For files still available, open <a href="#system-snapshot/restore">Restore system snapshot</a>.</p>
+    <div class="snapshot-inline">
+     <label class="field"><span>Run type</span><select data-history-type><option value="">All runs</option><option value="manual">Manual</option><option value="scheduled">Scheduled</option></select></label>
+     <label class="field"><span>Status</span><select data-history-state><option value="">All statuses</option><option value="running">In progress</option><option value="complete">Completed</option><option value="warning">Warning</option><option value="failed">Failed</option></select></label>
+    </div>
+    <p role="status" data-history-count></p>
+    <div class="table-scroll" data-history-table></div>
    </section>
    <section data-snapshot-view="add-destination" hidden>
     <form data-target-form>
@@ -120,7 +133,7 @@
  const retentionFields=['localRetention','remoteRetention'];
  config.innerHTML=`
   <form data-snapshot-settings>
-   <h3>Automatic snapshots</h3>
+   <h2>Snapshot Schedule</h2>
    <div class="snapshot-settings-grid snapshot-schedule">
     <label class="field"><span>Frequency</span><select name="frequency">
      <option value="">Disabled</option><option value="0 * * * *">Hourly</option>
@@ -144,7 +157,53 @@
    <div class="feature-actions"><button class="button button-primary" type="submit">Save snapshot settings</button></div>
    <p role="status" data-settings-status></p>
   </form>`;
- createView.append(config);
+ const scheduleView=card.querySelector('[data-snapshot-view="schedule"]');
+ scheduleView.append(config);
+ const historyView=card.querySelector('[data-snapshot-view="history"]');
+ const historyTable=card.querySelector('[data-history-table]'),historyCount=card.querySelector('[data-history-count]');
+ const historyType=card.querySelector('[data-history-type]'),historyState=card.querySelector('[data-history-state]');
+ const refreshHistory=card.querySelector('[data-history-refresh]');
+ let runs=[],historyRequest=0,historyLimit=0,historyLastRead=0;
+ function renderHistory(){
+  const states={running:'In progress',complete:'Completed',warning:'Warning',failed:'Failed'};
+  const locations={local:'Local server','remote-only':'Remote only',remote:'Remote + local'};
+  const filtered=runs.filter(run=>(!historyType.value||historyType.value===(run.automatic?'scheduled':'manual'))&&(!historyState.value||run.state===historyState.value));
+  historyCount.textContent=runs.length?`Showing ${filtered.length} of ${runs.length} runs. History keeps the latest ${historyLimit} finished runs.`:'No snapshot runs recorded yet. History starts with the first run after this update.';
+  historyTable.innerHTML=filtered.length?`<table class="data-table"><thead><tr><th>Started</th><th>Run type</th><th>Snapshot</th><th>Requested storage</th><th>ZIP size</th><th>Status</th><th>Details</th></tr></thead>
+   <tbody>${filtered.map(run=>`<tr>
+    <td>${esc(cp.formatDateTime(run.started,{year:'numeric'}))}</td>
+    <td>${run.automatic?'Scheduled':'Manual'}</td>
+    <td>${esc(run.name||'—')}</td>
+    <td>${esc(locations[run.storage]||'Unknown')}${run.destination?'<br><small>'+esc(run.destination)+'</small>':''}</td>
+    <td>${run.size>0?(run.size/1048576).toFixed(1)+' MB':'—'}</td>
+    <td><strong>${esc(states[run.state]||'Unknown')}</strong></td>
+    <td>${esc(run.detail||'')}</td>
+   </tr>`).join('')}</tbody></table>`:'';
+ }
+ async function loadHistory(){
+  const request=++historyRequest;
+  refreshHistory.disabled=true;
+  try{
+   const result=await cp.api('/api/system-snapshots/settings?history=1');
+   if(request!==historyRequest||historyView.hidden)return;
+   historyLastRead=Date.now();
+   const next=result.items||[];
+   if(historyLimit!==result.limit||JSON.stringify(runs)!==JSON.stringify(next)){
+    runs=next;
+    historyLimit=result.limit;
+    renderHistory();
+   }
+  }catch(error){
+   if(request===historyRequest&&!historyView.hidden){
+    historyLimit=0;
+    runs=[];
+    historyTable.innerHTML='';
+    historyCount.textContent='Cannot load snapshot history. Refresh to try again.';
+   }
+  }finally{if(request===historyRequest)refreshHistory.disabled=false;}
+ }
+ historyType.onchange=historyState.onchange=renderHistory;
+ refreshHistory.onclick=loadHistory;
  const settings=config.querySelector('form'), fields=settings.elements;
  const settingsStatus=config.querySelector('[data-settings-status]');
  const storage=card.querySelector('[data-snapshot-storage]'), remoteRequired=card.querySelector('[data-snapshot-remote-required]');
@@ -202,7 +261,7 @@
    await saveTarget({action:editingID?'edit':'add',destinationID:editingID,destination,password:inputs.password.value});
    openTargetForm(null);
    await loadSettings();
-   status.textContent='Snapshot destination saved. Select it under Create system snapshot or Restore system snapshot.';
+   status.textContent='Snapshot destination saved. Select it for manual snapshots, scheduled snapshots or restores.';
   });
  };
  targetList.onclick=e=>{
@@ -503,6 +562,7 @@
   await refreshLocalSnapshots();
  }
  async function refresh(){
+  if(!historyView.hidden)return loadHistory();
   if(!monitoring){
    updateSnapshotJob(await cp.api('/api/system-snapshots?status=1'));
    if(jobRunning)monitor();
@@ -531,7 +591,7 @@
   showCreationProgress('queued','Requesting system snapshot…');
   try{
    const result=await cp.api('/api/system-snapshots',{method:'POST',body:{storage,destinationID:storage==='local'?'':manualTarget.value}});
-   if(storage!=='local')pending=result.name;
+   pending=result.name;
    transfer.textContent='';
   }catch(error){
    creatingSnapshot=false;
@@ -635,7 +695,7 @@
 
  function snapshotView(){
   if(cp.state&&(!cp.state()||cp.state().accessRole))return '';
-  for(const view of ['restore','add-destination','destinations'])if(location.hash==='#system-snapshot/'+view)return view;
+  for(const view of ['restore','add-destination','destinations','schedule','history'])if(location.hash==='#system-snapshot/'+view)return view;
   return ['#system-snapshot/create','#backups/system-snapshot'].includes(location.hash)?'create':'';
  }
  let currentView='';
@@ -648,6 +708,9 @@
    localSelection.reset([]);
   }
   targetForm.elements.password.value='';
+  scheduleView.hidden=view!=='schedule';
+  historyView.hidden=view!=='history';
+  transfer.hidden=view==='history';
   if(!view)return;
   card.querySelector('[data-snapshot-view="add-destination"]').hidden=view!=='add-destination';
   card.querySelector('[data-snapshot-view="destinations"]').hidden=view!=='destinations';
@@ -668,7 +731,12 @@
   }else refreshQueued=true;
  }
  setInterval(async()=>{
-  if(!snapshotView()||busy||monitoring)return;
+  if(!snapshotView()||busy)return;
+  if(!historyView.hidden){
+   if(!document.hidden&&!refreshHistory.disabled&&(runs[0]?.state==='running'||Date.now()-historyLastRead>=30000))await loadHistory();
+   return;
+  }
+  if(monitoring)return;
   try{
    const scheduled=await loadSettings(false);
    if((!pending&&!scheduled)||busy||monitoring)return;
