@@ -38,6 +38,10 @@ func snapshotRemoteRecord(d BackupDestination, name string, size int64) Backup {
 	return Backup{Path: name, RemotePath: remote, Size: size}
 }
 
+func snapshotRemoteLocation(d BackupDestination) string {
+	return strings.ToUpper(d.Protocol) + " · " + net.JoinHostPort(d.Host, strconv.Itoa(d.Port)) + d.RemotePath
+}
+
 func remoteSnapshotInventory(d BackupDestination, names []string) map[string]any {
 	// Existing folders can also contain unrelated ZIPs. Keep them retrievable
 	// while restricting deletion to LiteCP's generated snapshot names.
@@ -51,7 +55,7 @@ func remoteSnapshotInventory(d BackupDestination, names []string) map[string]any
 	}
 	return map[string]any{
 		"items": names, "destinationID": snapshotRemoteDestinationID(d), "deletable": deletable,
-		"location": strings.ToUpper(d.Protocol) + " · " + net.JoinHostPort(d.Host, strconv.Itoa(d.Port)) + d.RemotePath,
+		"location": snapshotRemoteLocation(d),
 	}
 }
 
@@ -63,6 +67,7 @@ func (a *App) deleteRemoteSnapshot(w http.ResponseWriter, r *http.Request,
 	var input struct {
 		Name          string `json:"name"`
 		DestinationID string `json:"destinationID"`
+		HistorySize   *int64 `json:"historySize,omitempty"`
 		Confirm       bool   `json:"confirm"`
 	}
 	if decodeJSONWithLimit(r, &input, 4096) != nil || !input.Confirm || input.DestinationID == "" || !generatedSnapshotName(input.Name) {
@@ -82,11 +87,16 @@ func (a *App) deleteRemoteSnapshot(w http.ResponseWriter, r *http.Request,
 		writeError(w, 500, "Cannot check snapshot settings.")
 		return
 	}
-	if !cfg.selectRemote(input.DestinationID) || !snapshotDeletionTargetAllowed(cfg.Destination) {
+	i := cfg.destinationIndex(input.DestinationID)
+	if i < 0 || !snapshotDeletionTargetAllowed(cfg.destinationAt(i)) {
 		writeError(w, 409, "Check the snapshot destination and scan remote storage again.")
 		return
 	}
-	d := cfg.Destination
+	d := cfg.destinationAt(i)
+	if input.HistorySize != nil && !cfg.historyCopyMatches(input.Name, *input.HistorySize, input.DestinationID) {
+		writeError(w, 409, "Snapshot history changed. Refresh history and select the remote copy again.")
+		return
+	}
 	if cfg.Pending != "" {
 		writeError(w, 409, "Wait for the snapshot upload to finish before deleting remote snapshots.")
 		return
@@ -110,10 +120,23 @@ func (a *App) deleteRemoteSnapshot(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	record := snapshotRemoteRecord(d, input.Name, 0)
+	if input.HistorySize != nil {
+		record.Size = *input.HistorySize
+		if err := operation(ctx, &d, record, "stat", ""); err != nil {
+			writeError(w, 409, "Cannot verify the recorded size of this remote ZIP. Check remote storage.")
+			return
+		}
+	}
 	if err := operation(ctx, &d, record, "remove", ""); err != nil {
 		writeError(w, 502, "Could not confirm remote deletion. Scan remote storage again.")
 		return
 	}
 	_ = a.store.AddActivity("Remote system snapshot deleted", d.Host+" "+input.Name, "warning")
+	if cfg.markRemoteRemoved(input.Name, input.DestinationID) {
+		if err := a.writeSnapshotSettings(cfg); err != nil {
+			writeJSON(w, http.StatusOK, map[string]string{"warning": "Remote ZIP deleted, but history could not be updated."})
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -45,6 +45,7 @@
      <label class="field"><span>Status</span><select data-history-state><option value="">All statuses</option><option value="running">In progress</option><option value="complete">Completed</option><option value="warning">Warning</option><option value="failed">Failed</option></select></label>
     </div>
     <p role="status" data-history-count></p>
+    ${selectionBar('history')}
     <div class="table-scroll" data-history-table></div>
    </section>
    <section data-snapshot-view="add-destination" hidden>
@@ -179,27 +180,125 @@
   if(run.source==='remote'&&run.destinationID)return snapshotActions(run.name,run.destinationID,run.size);
   return '<a href="#system-snapshot/restore">Check storage</a>';
  }
+ const historyBar=card.querySelector('[data-snapshot-selection="history"]');
+ const historyAll=historyBar.querySelector('[data-select-all]');
+ const historyRemove=historyBar.querySelector('[data-delete-selected]');
+ const historySelected=new Set();
+ let historyChoices=new Map();
+ // Preserve a selection across pagination and refresh only while the exact
+ // same copies are eligible. Never expand a selection to a different target.
+ function historyKey(run){
+  if(!['complete','warning'].includes(run.state)||!run.size||(!run.deleteRemoteLocation&&run.source!=='local'))return '';
+  return JSON.stringify([run.name,run.size,run.source,run.destinationID,run.deleteRemoteLocation]);
+ }
+ function syncHistorySelection(){
+  const locked=busy||jobRunning||runs[0]?.state==='running'||refreshHistory.disabled;
+  const total=historyChoices.size,n=historySelected.size;
+  historyBar.hidden=!total;
+  historyAll.checked=total>0&&n===total;
+  historyAll.indeterminate=n>0&&n<total;
+  historyAll.disabled=locked||!total;
+  historyRemove.disabled=locked||!n;
+  historyBar.querySelector('[data-selection-count]').textContent=`${n} of ${total} eligible runs selected across all filtered pages`;
+  for(const box of historyTable.querySelectorAll('[data-history-pick]')){
+   box.checked=historySelected.has(box.value);
+   box.disabled=locked;
+  }
+  for(const button of historyTable.querySelectorAll('[data-history-delete]'))button.disabled=locked;
+ }
+ historyAll.onchange=()=>{
+  historySelected.clear();
+  if(historyAll.checked)for(const key of historyChoices.keys())historySelected.add(key);
+  syncHistorySelection();
+ };
+ historyTable.onchange=e=>{
+  const box=e.target.closest('[data-history-pick]');
+  if(!box||!historyChoices.has(box.value))return;
+  if(box.checked)historySelected.add(box.value);else historySelected.delete(box.value);
+  syncHistorySelection();
+ };
+ historyTable.onclick=e=>{
+  const button=e.target.closest('[data-history-delete]');
+  if(button&&!button.disabled)return deleteHistory([button.dataset.historyDelete]);
+ };
+ historyRemove.onclick=()=>deleteHistory([...historySelected]);
+ function deleteHistory(keys){
+  if(busy||jobRunning||refreshHistory.disabled||runs[0]?.state==='running')return;
+  const local=[],remote=[];
+  for(const key of keys){
+   const run=historyChoices.get(key);
+   if(!run)return;
+   if(run.deleteRemoteLocation&&run.destinationID)remote.push({key,run,id:run.destinationID,place:run.deleteRemoteLocation});
+   if(run.source==='local')local.push({key,run,id:'',place:'Local server'});
+  }
+  if(!local.length&&!remote.length)return;
+  return work(async()=>{
+   let copies=remote.length?remote:local;
+   if(local.length&&remote.length){
+    const choice=await window.LiteCPDialogs.select('Choose which copies to delete. Unselected locations will be kept.',[
+     {value:'',label:'Choose storage'},
+     {value:'local',label:`Local only (${local.length})`},
+     {value:'remote',label:`Remote only (${remote.length})`},
+     {value:'both',label:`Local and remote (${local.length+remote.length})`}
+    ],'',{title:'Delete snapshots',label:'Delete from',required:true,confirmText:'Review deletion',dismissOnNavigation:true});
+    if(!choice)return;
+    copies=choice==='local'?local:choice==='remote'?remote:[...remote,...local];
+   }
+   const places=new Map();
+   for(const {place} of copies)places.set(place,(places.get(place)||0)+1);
+   const totals=[...places].map(([place,n])=>`${place} (${n})`).join('\n');
+   const names=[...new Set(copies.map(copy=>copy.run.name))];
+   const preview=names.slice(0,8).join('\n')+(names.length>8?`\n... and ${names.length-8} more`:'');
+   const label=copies.length===1?'1 ZIP':`${copies.length} ZIPs`;
+   if(!await window.LiteCPDialogs.confirm(`Permanently delete ${label}?\n\n${totals}\n\n${preview}\n\nHistory records will be kept. Remote files are checked before deletion.`,
+    {title:'Delete system snapshots',confirmText:'Delete '+label,danger:true,dismissOnNavigation:true}))return;
+   const failed=[],warnings=[],retry=new Set();
+   for(const [i,{key,run,id,place}] of copies.entries()){
+    status.textContent=`Deleting ${i+1} of ${copies.length} from ${place}...`;
+    const body={name:run.name,confirm:true,historySize:run.size};
+    if(id)body.destinationID=id;
+    try{
+     const result=await cp.api('/api/system-snapshots'+(id?'/remote':''),{method:'DELETE',body});
+     if(result?.warning)warnings.push(result.warning);
+     historySelected.delete(key);
+    }catch(error){
+     retry.add(key);
+     failed.push(`${run.name} (${place}) - ${error.message}`);
+    }
+   }
+   for(const key of retry)historySelected.add(key);
+   status.textContent=`Deleted ${copies.length-failed.length} of ${label}.`+
+    (failed.length?` ${failed.length} failed. ${failed.slice(0,3).join(' / ')}`:'')+(warnings.length?' '+warnings[0]:'');
+   await loadHistory();
+  });
+ }
  function renderHistory(){
   const states={running:'In progress',complete:'Completed',warning:'Warning',failed:'Failed'};
   const locations={local:'Local server','remote-only':'Remote only',remote:'Remote + local'};
   const filtered=runs.filter(run=>(!historyType.value||historyType.value===(run.automatic?'scheduled':'manual'))&&(!historyState.value||run.state===historyState.value));
+  historyChoices=new Map(filtered.map(run=>[historyKey(run),run]).filter(([key])=>key));
+  for(const key of historySelected)if(!historyChoices.has(key))historySelected.delete(key);
   historyCount.textContent=runs.length?`Showing ${filtered.length} of ${runs.length} runs. History keeps the latest ${historyLimit} finished runs.`:'No snapshot runs recorded yet. History starts with the first run after this update.';
-  historyTable.innerHTML=filtered.length?`<table class="data-table"><thead><tr><th>Started</th><th>Run type</th><th>Snapshot</th><th>Requested storage</th><th>ZIP size</th><th>Status</th><th>Details</th><th>Actions</th></tr></thead>
-   <tbody>${filtered.map(run=>`<tr>
+  historyTable.innerHTML=filtered.length?`<table class="data-table"><thead><tr><th aria-label="Select snapshots"></th><th>Started</th><th>Run type</th><th>Snapshot</th><th>Requested storage</th><th>ZIP size</th><th>Status</th><th>Details</th><th>Actions</th></tr></thead>
+   <tbody>${filtered.map(run=>{
+    const key=historyKey(run);
+    return `<tr>
+    <td>${key?`<input type="checkbox" data-history-pick value="${esc(key)}" aria-label="Select snapshot ${esc(run.name)}">`:''}</td>
     <td>${esc(cp.formatDateTime(run.started,{year:'numeric'}))}</td>
     <td>${run.automatic?'Scheduled':'Manual'}</td>
     <td>${esc(run.name||'—')}</td>
     <td>${esc(locations[run.storage]||'Unknown')}${run.destination?'<br><small>'+esc(run.destination)+'</small>':''}</td>
     <td>${run.size>0?(run.size/1048576).toFixed(1)+' MB':'—'}</td>
     <td><strong>${esc(states[run.state]||'Unknown')}</strong></td>
-    <td>${esc(run.detail||'')}</td>
-    <td><div class="snapshot-actions">${historyActions(run)}</div></td>
-   </tr>`).join('')}</tbody></table>`:'';
+    <td>${esc(run.detail||'')}${run.remoteRemoved?'<br><small>Remote copy deleted</small>':''}</td>
+    <td><div class="snapshot-actions">${historyActions(run)}${key?`<button type="button" class="button button-secondary danger" data-history-delete="${esc(key)}" aria-label="Delete snapshot ${esc(run.name)}">Delete</button>`:''}</div></td>
+   </tr>`;}).join('')}</tbody></table>`:'';
   syncSnapshotControls();
  }
  async function loadHistory(){
   const request=++historyRequest;
   refreshHistory.disabled=true;
+  syncHistorySelection();
   try{
    const result=await cp.api('/api/system-snapshots/settings?history=1');
    if(request!==historyRequest||historyView.hidden)return;
@@ -214,12 +313,13 @@
    if(request===historyRequest&&!historyView.hidden){
     historyLimit=0;
     runs=[];
+    historyChoices.clear();historySelected.clear();
     historyTable.innerHTML='';
     historyCount.textContent='Cannot load snapshot history. Refresh to try again.';
    }
-  }finally{if(request===historyRequest)refreshHistory.disabled=false;}
+  }finally{if(request===historyRequest){refreshHistory.disabled=busy;syncHistorySelection();}}
  }
- historyType.onchange=historyState.onchange=renderHistory;
+ historyType.onchange=historyState.onchange=()=>{historySelected.clear();renderHistory();};
  refreshHistory.onclick=loadHistory;
  const settings=config.querySelector('form'), fields=settings.elements;
  const settingsStatus=config.querySelector('[data-settings-status]');
@@ -319,6 +419,9 @@
   fields.localRetention.disabled=fields.scheduleStorage.value==='remote-only';
   fields.remoteRetention.disabled=fields.scheduleStorage.value==='local';
   for(const control of card.querySelectorAll('[data-snapshot-delete],[data-snapshot-inspect]'))control.disabled=locked||(scanning&&remoteList.contains(control));
+  historyType.disabled=historyState.disabled=busy;
+  refreshHistory.disabled=busy;
+  syncHistorySelection();
   localSelection.sync();
   remoteSelection.sync();
  }
@@ -746,6 +849,7 @@
   targetForm.elements.password.value='';
   scheduleView.hidden=view!=='schedule';
   historyView.hidden=view!=='history';
+  if(historyView.hidden)historySelected.clear();
   transfer.hidden=view==='history';
   if(!view)return;
   card.querySelector('[data-snapshot-view="add-destination"]').hidden=view!=='add-destination';

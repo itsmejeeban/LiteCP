@@ -125,9 +125,10 @@
 }
 
 #systemSnapshotPanel [data-history-table] {overflow-x:auto;}
-#systemSnapshotPanel [data-history-table] table {min-width:900px;}
+#systemSnapshotPanel [data-history-table] table {min-width:1050px;}
+#systemSnapshotPanel [data-history-table] td:first-child {width:1%;}
 #systemSnapshotPanel [data-history-table] td {white-space:normal;overflow-wrap:anywhere;vertical-align:top;}
-#systemSnapshotPanel [data-history-table] td:nth-child(3) {min-width:160px;max-width:280px;}
-#systemSnapshotPanel [data-history-table] td:nth-child(7) {min-width:160px;}
+#systemSnapshotPanel [data-history-table] td:nth-child(4) {min-width:160px;max-width:280px;}
+#systemSnapshotPanel [data-history-table] td:nth-child(8) {min-width:160px;}
 #systemSnapshotPanel [data-history-table] td:last-child {width:1%;white-space:nowrap;}
 #systemSnapshotPanel [data-history-table] .snapshot-actions {flex-wrap:nowrap;gap:8px;}

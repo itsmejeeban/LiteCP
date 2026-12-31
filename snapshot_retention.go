@@ -179,7 +179,14 @@ func (a *App) applySnapshotRetention(cfg *snapshotSettings, local string, info o
 	if cfg.ScheduleStorage != "local" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		count, err := retainRemoteSnapshots(ctx, dir, latest, cfg.RemoteRetention, cfg.Destination, a.snapshotRemoteNames, a.system.historyRemoteOperation)
+		count, err := retainRemoteSnapshots(ctx, dir, latest, cfg.RemoteRetention, cfg.Destination, a.snapshotRemoteNames,
+			func(ctx context.Context, d *BackupDestination, record Backup, op, local string) error {
+				err := a.system.historyRemoteOperation(ctx, d, record, op, local)
+				if err == nil && op == "remove" {
+					cfg.markRemoteRemoved(record.Path, snapshotRemoteDestinationID(*d))
+				}
+				return err
+			})
 		report("remote", count, err)
 	}
 	if len(failed) != 0 {

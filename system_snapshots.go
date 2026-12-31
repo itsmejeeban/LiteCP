@@ -188,8 +188,9 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) deleteLocalSystemSnapshot(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Name    string `json:"name"`
-		Confirm bool   `json:"confirm"`
+		HistorySize *int64 `json:"historySize,omitempty"`
+		Name        string `json:"name"`
+		Confirm     bool   `json:"confirm"`
 	}
 	if decodeJSONWithLimit(r, &input, 4096) != nil || !input.Confirm {
 		writeError(w, 400, "Confirm deletion of one local snapshot.")
@@ -220,6 +221,10 @@ func (a *App) deleteLocalSystemSnapshot(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 409, "Wait for the current snapshot creation or restore to finish before deleting snapshots.")
 		return
 	}
+	if input.HistorySize != nil && !cfg.localHistoryCopyMatches(path, *input.HistorySize) {
+		writeError(w, 409, "The recorded local ZIP is missing or changed. Refresh snapshot history.")
+		return
+	}
 	switch err := removeLocalSnapshotFile(path); {
 	case errors.Is(err, os.ErrNotExist):
 		writeError(w, 404, "Local snapshot not found.")
@@ -231,6 +236,14 @@ func (a *App) deleteLocalSystemSnapshot(w http.ResponseWriter, r *http.Request) 
 		_ = a.store.AddActivity("Local system snapshot deleted", input.Name, "warning")
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (cfg snapshotSettings) localHistoryCopyMatches(path string, size int64) bool {
+	if !cfg.historyCopyMatches(filepath.Base(path), size, "") {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() == size
 }
 
 func removeLocalSnapshotFile(path string) error {

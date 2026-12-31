@@ -40,7 +40,7 @@ function setup(savedDestinations = []) {
   const createView = Object.assign(element(), {append() {}});
   const restoreView = Object.assign(element(), {hidden: true});
   const selection = () => element({'[data-select-all]': element(), '[data-selection-count]': element(), '[data-delete-selected]': element()});
-  const localBar = selection(), remoteBar = selection();
+  const localBar = selection(), remoteBar = selection(), historyBar=selection();
   const settingsFields = [
     'name', 'protocol', 'host', 'port', 'bucket', 'username', 'password', 'remotePath',
     'hostKeySha256', 'frequency', 'cron', 'scheduleStorage', 'localRetention', 'remoteRetention'
@@ -66,6 +66,7 @@ function setup(savedDestinations = []) {
     '[data-history-count]':historyCount, '[data-history-refresh]':element(),
     '[data-snapshot-view="create"]': createView,
     '[data-snapshot-view="restore"]': restoreView,
+    '[data-snapshot-selection="history"]': historyBar,
     '[data-snapshot-selection="local"]': localBar,
     '[data-snapshot-selection="remote"]': remoteBar,
     '[data-snapshot-transfer]': element(),
@@ -97,12 +98,13 @@ function setup(savedDestinations = []) {
   let snapshotDestination=savedDestinations[0], savedSchedule = {}, tick;
   const remoteItems = ['a.zip', 'b.zip', 'other.zip'], remoteDeleted = [], failures = new Set();
   let snapshots = [{name: 'snapshot.zip', size: 1024, createdAt: '2026-12-18T21:07:50Z'}];
-  let confirmDelete = false;
+  let confirmDelete = false, storageChoice=null;
+  const historyDeletes=[];
   const location = {hash: ''};
   const window = {
     LiteCPFeatures: {},
     addEventListener() {},
-    LiteCPDialogs: {prompt: async message => { confirmations.push(message); return answer; },confirm: async message => { confirmations.push(message); return confirmDelete; }},
+    LiteCPDialogs: {select:async()=>storageChoice,prompt: async message => { confirmations.push(message); return answer; },confirm: async message => { confirmations.push(message); return confirmDelete; }},
     LiteCP: {
       escapeHTML: String,
       formatDateTime(value, options) {
@@ -112,7 +114,23 @@ function setup(savedDestinations = []) {
       },
       handleError: error => errors.push(error.message),
       async api(url, options) {
-        if(url.endsWith('/settings?history=1'))return {items:[...historyItems],limit:200};
+        if(url.endsWith('/settings?history=1'))return {items:historyItems.map(item=>({...item})),limit:200};
+        if(options?.method==='DELETE'&&options.body.historySize){
+          const {name,destinationID,historySize,confirm}=options.body;
+          assert.equal(confirm,true);
+          assert.equal(url,destinationID?'/api/system-snapshots/remote':'/api/system-snapshots');
+          historyDeletes.push([name,destinationID||'local',historySize]);
+          if(failures.has(name))throw new Error('Size changed');
+          const item=historyItems.find(item=>item.name===name);
+          if(destinationID){
+            assert.equal(destinationID,item.destinationID);
+            item.remoteRemoved=true;
+            delete item.deleteRemoteLocation;
+            if(item.source==='remote')delete item.source;
+          }else if(item.deleteRemoteLocation)item.source='remote';
+          else delete item.source;
+          return {};
+        }
         if (url.endsWith('/settings')) {
           if (options?.method === 'POST') {
             if(options.body.action==='schedule'){
@@ -190,7 +208,15 @@ function setup(savedDestinations = []) {
     removeLocal() { snapshots = []; },
     add(names) { snapshots.push(...names.map(name => ({name, size: 100}))); },
     confirm(value) { confirmDelete = value; },
-    restores,retrievals,inspections,
+    restores,retrievals,inspections,historyDeletes,
+    allHistory:historyBar.querySelector('[data-select-all]'),
+    deleteHistory:historyBar.querySelector('[data-delete-selected]'),
+    chooseStorage(choice){storageChoice=choice;},
+    selectHistory(item,single=false){
+      const value=JSON.stringify([item.name,item.size,item.source,item.destinationID,item.deleteRemoteLocation]);
+      if(single)return historyTable.onclick({target:{closest:()=>({dataset:{historyDelete:value}})}});
+      historyTable.onchange({target:{closest:()=>({value,checked:true})}});
+    },
     restore(snapshotInspect,destination='',size='',confirmation=''){
       answer=confirmation;
       return card.onclick({target:{closest:()=>({dataset:{snapshotInspect,destination,size}})}});
@@ -620,4 +646,79 @@ test('remote inventory offers download and restore separately and cancellation k
  assert.deepEqual(page.restores,[]);
  assert.match(page.status.textContent,/cancelled.*remote-validated.zip/);
  assert.deepEqual(page.errors,[]);
+});
+
+function historyRun(name,fields={}){
+ return {name,started:'2026-12-18T21:07:50Z',size:1024,storage:'local',source:'local',state:'complete',...fields};
+}
+test('history Delete selects a location, requires confirmation and preserves the opposite copy',async()=>{
+ const p=setup();
+ const run=historyRun('both.zip',{storage:'remote',destinationID:'second',deleteRemoteLocation:'SFTP remote.test:22/vault'});
+ p.historyItems.push(run);
+ await p.navigate({},'system-snapshot/history');
+ assert.match(p.historyTable.innerHTML,/>Delete<\/button>/);
+ await p.selectHistory(run,true);
+ assert.equal(p.confirmations.length,0);
+ p.chooseStorage('remote');
+ await p.selectHistory(run,true);
+ assert.match(p.confirmations[0],/remote.test:22\/vault/);
+ assert.deepEqual(p.historyDeletes,[]);
+ p.confirm(true);
+ await p.selectHistory(run,true);
+ assert.deepEqual(p.historyDeletes,[['both.zip','second',1024]]);
+ assert.match(p.historyTable.innerHTML,/Remote copy deleted/);
+ assert.match(p.historyTable.innerHTML,/system-snapshots\?download=both.zip/);
+ assert.equal(p.historyItems.length,1);
+ assert.deepEqual(p.errors,[]);
+});
+test('history Select all spans filtered pages, skips ineligible rows and allows partial retry',async()=>{
+ const p=setup();
+ for(let i=0;i<13;i++)p.historyItems.push(historyRun('job'+i+'.zip',{automatic:true}));
+ p.historyItems.push(historyRun('failed.zip',{automatic:true,state:'failed'}),historyRun('expired.zip',{automatic:true,source:''}),historyRun('manual.zip'));
+ await p.navigate({},'system-snapshot/history');
+ p.selectHistory(p.historyItems.at(-1));
+ assert.equal(p.allHistory.indeterminate,true);
+ p.historyType.value='scheduled';p.historyType.onchange();
+ assert.equal(p.deleteHistory.disabled,true);
+ p.allHistory.checked=true;p.allHistory.onchange();
+ p.failures.add('job4.zip');p.confirm(true);
+ await p.deleteHistory.onclick();
+ assert.equal(p.historyDeletes.length,13);
+ assert.equal(p.historyDeletes.every(([name])=>name.startsWith('job')),true);
+ assert.match(p.status.textContent,/12 of 13 ZIPs.*Size changed/);
+ assert.equal(p.deleteHistory.disabled,false);
+ p.failures.clear();await p.deleteHistory.onclick();
+ assert.equal(p.historyDeletes.length,14);
+ assert.equal(p.historyDeletes.at(-1)[0],'job4.zip');
+ assert.equal(p.deleteHistory.disabled,true);
+ assert.deepEqual(p.errors,[]);
+});
+test('multiple history selections delete only the explicitly chosen copies at each destination',async()=>{
+ for(const scope of ['both','local','remote']){
+  const p=setup();
+  for(const id of ['one','two'])p.historyItems.push(historyRun(id+'.zip',{storage:'remote',destinationID:id,deleteRemoteLocation:'SFTP '+id}));
+  await p.navigate({},'system-snapshot/history');
+  p.historyItems.forEach(item=>p.selectHistory(item));
+  p.chooseStorage(scope);p.confirm(true);
+  await p.deleteHistory.onclick();
+  const locations=p.historyDeletes.map(row=>row[1]);
+  assert.deepEqual(locations,scope==='both'?['one','two','local','local']:scope==='local'?['local','local']:['one','two']);
+  assert.equal(p.historyItems.length,2);
+  assert.deepEqual(p.errors,[]);
+ }
+});
+test('history clears stale selections on target changes and locks deletion during a job',async()=>{
+ const p=setup();
+ const run=historyRun('remote.zip',{storage:'remote-only',source:'remote',destinationID:'old',deleteRemoteLocation:'Remote'});
+ p.historyItems.push(run);
+ await p.navigate({},'system-snapshot/history');
+ p.selectHistory(run);
+ run.destinationID='changed';
+ await p.refreshHistory.onclick();
+ assert.equal(p.deleteHistory.disabled,true);
+ p.historyItems.unshift(historyRun('active.zip',{state:'running'}));
+ await p.refreshHistory.onclick();
+ p.confirm(true);await p.selectHistory(run,true);
+ assert.equal(p.allHistory.disabled,true);
+ assert.deepEqual(p.historyDeletes,[]);
 });
