@@ -28,6 +28,14 @@ func backupConnectionCurlConfig(destination BackupDestination, password string) 
 	return strings.Join(lines, "\n") + "\n", nil
 }
 
+func ftpConnectionProbe(destination BackupDestination, password string, createMissing bool) (string, error) {
+	config, err := backupConnectionCurlConfig(destination, password)
+	if err == nil && createMissing {
+		config += "globoff\nftp-create-dirs\n"
+	}
+	return config, err
+}
+
 func backupSFTPDirectoryProbe(remotePath string) string {
 	// OpenSSH's SFTP `ls` does not support the shell's -d flag. Entering
 	// the directory and printing its path verifies access without listing data.
@@ -35,6 +43,30 @@ func backupSFTPDirectoryProbe(remotePath string) string {
 }
 
 func (s *System) testBackupConnection(ctx context.Context, destination BackupDestination) error {
+	return s.testRemoteConnection(ctx, destination, false)
+}
+
+func (s *System) testSnapshotConnection(ctx context.Context, destination BackupDestination) error {
+	// Only create literal, absolute paths. Reject traversal before path.Clean
+	// can silently redirect a request to a different folder.
+	if !supportedSnapshotDestination(destination.Protocol) || !strings.HasPrefix(destination.RemotePath, "/") ||
+		strings.Contains("/"+destination.RemotePath+"/", "/../") || strings.ContainsAny(destination.RemotePath, "*?[]{}\\\r\n\x00") ||
+		len(destination.RemotePath) > 4096 || strings.Count(destination.RemotePath, "/") > 128 {
+		return errors.New("use an absolute snapshot folder without wildcards or parent traversal (maximum 128 levels and 4096 bytes)")
+	}
+	destination.RemotePath = path.Clean(destination.RemotePath)
+	return s.testRemoteConnection(ctx, destination, true)
+}
+
+func sftpConnectionProbe(remotePath string, createMissing bool) string {
+	probe := backupSFTPDirectoryProbe(remotePath)
+	if createMissing {
+		return sftpCreateParents(remotePath) + probe
+	}
+	return probe
+}
+
+func (s *System) testRemoteConnection(ctx context.Context, destination BackupDestination, createMissing bool) error {
 	if err := validateBackupDestination(destination, true); err != nil {
 		return err
 	}
@@ -59,12 +91,13 @@ func (s *System) testBackupConnection(ctx context.Context, destination BackupDes
 	if destination.Protocol == backblazeProtocol {
 		err = testBackblazeConnection(ctx, destination, password)
 	} else if destination.Protocol == "sftp" {
-		// These SFTP batch commands only read the configured directory. Reuse
-		// the uploader's pinned host key and anonymous credential pipe.
-		err = s.runBackupSFTP(ctx, destination, password, backupSFTPDirectoryProbe(destination.RemotePath))
+		err = s.runBackupSFTP(ctx, destination, password, sftpConnectionProbe(destination.RemotePath, createMissing))
+		if createMissing && errors.Is(err, errSFTPFolderMissing) {
+			err = errors.New("SFTP login succeeded, but the snapshot folder could not be created or opened. Check the path and permission to create directories in its parent folder")
+		}
 	} else {
 		var config string
-		config, err = backupConnectionCurlConfig(destination, password)
+		config, err = ftpConnectionProbe(destination, password, createMissing)
 		if err == nil {
 			_, err = runCommandInput(ctx, 40*time.Second, config, "curl", "--disable", "--config", "-")
 		}

@@ -56,7 +56,7 @@
    </section>
    <section data-snapshot-view="destinations" hidden>
     <div class="snapshot-list-head"><h2>Remote Destinations</h2><a href="#system-snapshot/add-destination" class="button button-primary">Add Remote Destination</a></div>
-    <p>These locations are for system snapshots only. Manage website backup storage under Backups.</p>
+    <p>These locations are for system snapshots only. Test connection creates missing folders if the account has permission. It does not upload a file.</p>
     <div data-target-list></div>
    </section>
    <section data-snapshot-view="restore" hidden>
@@ -217,7 +217,7 @@
   }
   return work(async()=>{
    if(action==='delete'&&!await window.LiteCPDialogs.confirm('Remove '+d.name+' from snapshot destinations? Remote ZIPs will stay on the server.',{title:'Remove snapshot destination',confirmText:'Delete',danger:true,dismissOnNavigation:true}))return;
-   status.textContent=action==='test'?'Checking remote folder…':'Removing destination…';
+   status.textContent=action==='test'?'Checking the remote folder and creating missing directories…':'Removing destination…';
    await saveTarget({action,destinationID:id});
    if(action==='delete')await loadSettings();
    status.textContent=action==='test'?'Connected to '+d.name+'. The remote folder is accessible.':'Snapshot destination removed. Remote ZIPs were kept.';

@@ -16,16 +16,24 @@ import (
 func sftpBatchQuote(value string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`
 }
-func (s *System) uploadSFTPBackup(ctx context.Context, destination BackupDestination, localPath, password, remoteURL string) (string, error) {
-	batch := ""
+
+// Existing parents can reject mkdir. The caller must finish with a mandatory
+// command (cd or put) so ignored mkdir errors cannot produce a false success.
+func sftpCreateParents(remotePath string) string {
+	var batch strings.Builder
 	current := "/"
-	for _, segment := range strings.Split(path.Clean(destination.RemotePath), "/") {
+	for _, segment := range strings.Split(path.Clean(remotePath), "/") {
 		if segment == "" {
 			continue
 		}
 		current = path.Join(current, segment)
-		batch += "-mkdir " + sftpBatchQuote(current) + "\n"
+		batch.WriteString("-mkdir " + sftpBatchQuote(current) + "\n")
 	}
+	return batch.String()
+}
+
+func (s *System) uploadSFTPBackup(ctx context.Context, destination BackupDestination, localPath, password, remoteURL string) (string, error) {
+	batch := sftpCreateParents(destination.RemotePath)
 	batch += "put " + sftpBatchQuote(localPath) + " " + sftpBatchQuote(path.Join(destination.RemotePath, filepath.Base(localPath))) + "\n"
 
 	if err := s.runBackupSFTP(ctx, destination, password, batch); err != nil {
@@ -96,6 +104,8 @@ func runPinnedBackupSFTP(ctx context.Context, destination BackupDestination, pas
 	return string(output), nil
 }
 
+var errSFTPFolderMissing = errors.New("SFTP login succeeded, but the configured remote folder does not exist. Choose an existing folder or create it on the backup server. Backup uploads will try to create missing folders when the account has permission")
+
 // SFTP prints its batch command prompt only after the SSH authentication and
 // subsystem startup succeeded. Separate remote filesystem errors from login
 // failures so users do not keep replacing an already valid saved password.
@@ -108,7 +118,7 @@ func backupSFTPFailure(output []byte, password string) error {
 	authenticated := strings.HasPrefix(lower, "sftp> ") || strings.Contains(lower, "\nsftp> ")
 	if authenticated {
 		if strings.Contains(lower, "no such file or directory") {
-			return errors.New("SFTP login succeeded, but the configured remote folder does not exist. Choose an existing folder or create it on the backup server. Backup uploads will try to create missing folders when the account has permission")
+			return errSFTPFolderMissing
 		}
 		if strings.Contains(lower, "permission denied") {
 			return errors.New("SFTP login succeeded, but access to the remote folder or file was denied. Check that this account can access the configured backup folder")

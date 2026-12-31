@@ -162,7 +162,7 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		d := cfg.destinationAt(idx)
 		// Connection probes use a copy and must not hold up the scheduler.
 		snapshotSettingsMu.Unlock()
-		err := a.system.testBackupConnection(r.Context(), d)
+		err := a.system.testSnapshotConnection(r.Context(), d)
 		snapshotSettingsMu.Lock()
 		if err != nil {
 			writeError(w, 502, err.Error())

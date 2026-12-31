@@ -61,3 +61,46 @@ func TestBackupSFTPDirectoryProbeUsesSupportedReadOnlyCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotSFTPConnectionCreatesParentsThenVerifiesAccess(t *testing.T) {
+	folder := "/existing/nested folder/daily"
+	expected := "-mkdir \"/existing\"\n-mkdir \"/existing/nested folder\"\n-mkdir \"/existing/nested folder/daily\"\ncd \"/existing/nested folder/daily\"\npwd\n"
+	if got := sftpConnectionProbe(folder, true); got != expected {
+		t.Fatalf("unexpected batch %q", got)
+	}
+	if got := sftpConnectionProbe(folder, false); got != backupSFTPDirectoryProbe(folder) {
+		t.Fatal("website destination test must remain read-only")
+	}
+	if got := sftpConnectionProbe("/", true); got != "cd \"/\"\npwd\n" {
+		t.Fatalf("attempted to create root: %q", got)
+	}
+}
+
+func TestSnapshotFTPConnectionCreatesMissingFoldersWithoutUploading(t *testing.T) {
+	for _, protocol := range []string{"ftps", "ftp"} {
+		d := BackupDestination{Protocol: protocol, Host: "storage.example.test", Port: 21, Username: "fixture", RemotePath: "/one/two words"}
+		cfg, err := ftpConnectionProbe(d, "fixture", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"ftp-create-dirs\n", "globoff\n", "list-only\n", "/one/two%20words/"} {
+			if !strings.Contains(cfg, want) {
+				t.Fatalf("%s missing %s", protocol, want)
+			}
+		}
+		if strings.Contains(cfg, "upload-file") || strings.Contains(cfg, "quote =") || strings.Contains(cfg, "ssl-reqd") != (protocol == "ftps") {
+			t.Fatal("unsafe connection probe")
+		}
+	}
+}
+
+func TestSnapshotProbeRejectsUnsafePathsBeforeConnecting(t *testing.T) {
+	d := snapshotDeleteDestination()
+	for _, folder := range []string{"relative", "/a/../b", "/a/*", "/a\nrm other", "/a/[bc]", "/a/..", strings.Repeat("/a", 129)} {
+		d.RemotePath = folder
+		err := (&System{demo: true}).testSnapshotConnection(context.Background(), d)
+		if err == nil || !strings.Contains(err.Error(), "absolute snapshot folder") {
+			t.Errorf("unexpected validation for %q: %v", folder, err)
+		}
+	}
+}
