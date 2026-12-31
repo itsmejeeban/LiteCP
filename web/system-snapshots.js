@@ -39,7 +39,7 @@
    <section data-snapshot-view="schedule" hidden></section>
    <section data-snapshot-view="history" hidden>
     <div class="snapshot-list-head"><h2>Snapshot History</h2><button type="button" class="button button-secondary" data-history-refresh>Refresh history</button></div>
-    <p>Remote downloads need temporary space for the full ZIP on this server. To scan a remote folder, open <a href="#system-snapshot/restore">Restore system snapshot</a>.</p>
+    <p>Remote ZIPs stream through LiteCP to your browser without saving a copy on the server. To scan a remote folder, open <a href="#system-snapshot/restore">Restore system snapshot</a>.</p>
     <div class="snapshot-inline">
      <label class="field"><span>Run type</span><select data-history-type><option value="">All runs</option><option value="manual">Manual</option><option value="scheduled">Scheduled</option></select></label>
      <label class="field"><span>Status</span><select data-history-state><option value="">All statuses</option><option value="running">In progress</option><option value="complete">Completed</option><option value="warning">Warning</option><option value="failed">Failed</option></select></label>
@@ -89,7 +89,7 @@
     <div class="snapshot-list-head"><h3>Remote snapshots</h3><button class="button button-secondary" data-snapshot-scan>Scan remote storage</button></div>
     <label class="field"><span>Restore destination</span><select data-restore-target></select></label>
     <p data-snapshot-remote-path></p>
-    <p>Download uses temporary local space for the ZIP. Restore keeps a validated local copy and asks for confirmation.</p>
+    <p>Download streams the ZIP to your browser. Restore keeps a validated local copy and asks for confirmation.</p>
     <p role="status" data-snapshot-scan-status></p>
     ${selectionBar('remote')}
     <div data-snapshot-remote-list></div>

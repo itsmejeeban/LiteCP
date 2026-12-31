@@ -53,6 +53,16 @@ func (s *System) backupSFTPOutput(ctx context.Context, destination BackupDestina
 			return "", fmt.Errorf("SFTP requires %s", name)
 		}
 	}
+	known, err := backupSFTPHostKey(ctx, destination)
+	if err != nil {
+		return "", err
+	}
+	return withBackupSFTPHostKey(s.dataDir, known, func(knownPath string) (string, error) {
+		return runPinnedBackupSFTP(ctx, destination, password, batch, knownPath)
+	})
+}
+
+func backupSFTPHostKey(ctx context.Context, destination BackupDestination) (string, error) {
 	scan, err := runCommand(ctx, 20*time.Second, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(destination.Port), "-t", "ed25519,ecdsa,rsa", "--", destination.Host)
 	if err != nil {
 		return "", errors.New("cannot reach the SFTP server to verify its host key")
@@ -61,9 +71,7 @@ func (s *System) backupSFTPOutput(ctx context.Context, destination BackupDestina
 	if err != nil {
 		return "", errors.New("SFTP host key differs from the saved fingerprint. Verify it before editing the destination")
 	}
-	return withBackupSFTPHostKey(s.dataDir, known, func(knownPath string) (string, error) {
-		return runPinnedBackupSFTP(ctx, destination, password, batch, knownPath)
-	})
+	return known, nil
 }
 
 func withBackupSFTPHostKey(dataDir, known string, run func(string) (string, error)) (string, error) {

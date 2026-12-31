@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 func validSnapshotTransfer(d BackupDestination, name string) bool {
@@ -18,7 +21,7 @@ func validSnapshotTransfer(d BackupDestination, name string) bool {
 
 // History provides a recorded size. Files discovered by scanning another
 // server's folder may have no size on record.
-func snapshotTransferSpace(w http.ResponseWriter, r *http.Request) bool {
+func snapshotRestoreSpace(w http.ResponseWriter, r *http.Request) bool {
 	value := r.URL.Query().Get("size")
 	if value == "" {
 		return true
@@ -40,24 +43,39 @@ func snapshotTransferSpace(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// Avoid staging several large temporary downloads at once. The transfer is
-// independent of restore and never creates an entry in the local ZIP list.
+// Keep the transfer bounded even on a slow browser. Only this authenticated
+// response can exceed the broker's ordinary byte and time limits.
+const snapshotStreamLimit int64 = 1 << 40
+const snapshotStreamTimeout = 24 * time.Hour
+
 var snapshotDownloadMu sync.Mutex
 
-func serveRemoteSnapshot(w http.ResponseWriter, r *http.Request, root string, d BackupDestination, name string,
+type sendSnapshot func(io.Reader, int64) error
+
+func serveRemoteSnapshot(w http.ResponseWriter, r *http.Request, d BackupDestination, name string,
 	scan func(context.Context, BackupDestination) ([]string, error),
-	operation func(context.Context, *BackupDestination, Backup, string, string) error,
+	stream func(context.Context, BackupDestination, string, sendSnapshot) error,
 ) {
-	if !validSnapshotTransfer(d, name) {
+	if !validSnapshotTransfer(d, name) || r.ContentLength != 0 {
 		writeError(w, 400, "Choose a valid remote ZIP file.")
 		return
+	}
+	// Consume the empty request frame so that the broker observes disconnects
+	// even if the source stalls before it sends the first bytes.
+	if r.Body != nil {
+		var b [1]byte
+		if n, err := r.Body.Read(b[:]); n != 0 || err != io.EOF {
+			writeError(w, 400, "Downloads require an empty request.")
+			return
+		}
 	}
 	if !snapshotDownloadMu.TryLock() {
 		writeError(w, 409, "Wait for the current snapshot download to finish.")
 		return
 	}
 	defer snapshotDownloadMu.Unlock()
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), snapshotStreamTimeout)
+	defer cancel()
 	names, err := scan(ctx, d)
 	if err != nil {
 		writeError(w, 502, "Cannot verify the remote snapshot listing.")
@@ -67,33 +85,61 @@ func serveRemoteSnapshot(w http.ResponseWriter, r *http.Request, root string, d 
 		writeError(w, 404, "This snapshot is no longer available in the selected remote folder.")
 		return
 	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		writeError(w, 500, "Cannot access snapshot storage.")
+	started := false
+	stale := errors.New("snapshot size changed")
+	err = stream(ctx, d, name, func(src io.Reader, size int64) error {
+		if size <= 0 || size > snapshotStreamLimit {
+			return errors.New("unsupported snapshot size")
+		}
+		if want := r.URL.Query().Get("size"); want != "" && want != strconv.FormatInt(size, 10) {
+			return stale
+		}
+
+		// Hold only the last block until the transport confirms EOF. On a
+		// late error the browser sees a short response, never a successful ZIP.
+		buf := make([]byte, 256<<10)
+		for remaining := size; remaining > 0; {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			block := buf
+			if remaining < int64(len(buf)) {
+				block = buf[:remaining]
+			}
+			if _, err := io.ReadFull(src, block); err != nil {
+				return err
+			}
+			remaining -= int64(len(block))
+			if remaining == 0 {
+				var extra [1]byte
+				if n, err := io.ReadFull(src, extra[:]); n != 0 || err != io.EOF {
+					return errors.New("incomplete or changed snapshot")
+				}
+			}
+			if !started {
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("Content-Type", "application/zip")
+				w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+				w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+				w.Header().Set("X-Accel-Buffering", "no")
+				started = true
+			}
+			n, err := w.Write(block)
+			if err != nil {
+				return err
+			}
+			if n != len(block) {
+				return io.ErrShortWrite
+			}
+		}
+		return nil
+	})
+	if started || ctx.Err() != nil {
 		return
 	}
-	file, err := os.CreateTemp(root, ".download-*.part")
-	if err != nil {
-		writeError(w, 500, "Cannot allocate temporary snapshot storage.")
-		return
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-	record := snapshotRemoteRecord(d, name, 1<<40)
-	if err := operation(ctx, &d, record, "download", file.Name()); err != nil {
-		writeError(w, 502, "Remote download failed. Check the destination and available local space.")
-		return
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
-		writeError(w, 502, "Remote snapshot is empty or unavailable.")
-		return
-	}
-	if expected := r.URL.Query().Get("size"); expected != "" && expected != strconv.FormatInt(info.Size(), 10) {
+	if errors.Is(err, stale) {
 		writeError(w, 409, "The remote ZIP size differs from the recorded snapshot. Scan remote storage again.")
 		return
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	http.ServeContent(w, r, name, info.ModTime(), file)
+	writeError(w, 502, "Cannot stream the selected ZIP. Check the remote file and connection.")
 }

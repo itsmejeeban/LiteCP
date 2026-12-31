@@ -64,7 +64,9 @@ LiteCP tracks successful scheduled copies on this server, separately for each re
 
 ## Restore and delete snapshots
 
-**System Snapshot → Restore system snapshot** shows local files and scans the saved remote folder. **Scan remote storage** repeats discovery, including ZIPs created on another LiteCP server. Use **Download** to save a ZIP to your browser with the original filename. A remote download needs enough free space for a temporary copy on the panel server. LiteCP removes the temporary file when the download finishes or disconnects. Transfers from history check for space for the recorded ZIP plus 512 MiB before starting.
+**System Snapshot → Restore system snapshot** shows local files and scans the saved remote folder. **Scan remote storage** repeats discovery, including ZIPs created on another LiteCP server. Use **Download** to save a ZIP to your browser with the original filename. For SFTP, FTP and FTPS destinations, LiteCP relays the file directly to the browser in bounded chunks. The server does not save a temporary ZIP for a download. Your computer needs space for the file, and the panel server carries the network traffic in both directions.
+
+The remote server must report the ZIP size. LiteCP checks that size against the history record when available. One remote download can run at a time, up to 1 TiB and 24 hours. If a download is interrupted, start it again. LiteCP requests unbuffered forwarding from Nginx. If you use an additional reverse proxy, check its buffering and timeout settings for large downloads. Snapshot creation and restore still need local disk space.
 
 **Snapshot History** also offers **Download** and **Restore** for completed snapshots and snapshots saved with warnings. When both copies were requested, LiteCP prefers a local ZIP with the recorded name and size. If it is missing, LiteCP uses the recorded destination. Remote files may have expired since creation. If you see **Check storage**, scan the appropriate location in **Restore system snapshot**.
 

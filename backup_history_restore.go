@@ -38,7 +38,7 @@ func (s *System) uploadVerifiedBackup(ctx context.Context, destination BackupDes
 // curl emits Content-Length for FTP SIZE. OpenSSH's numeric long listing
 // reports the byte count in the fifth column. Never guess at missing or
 // ambiguous metadata, or include the remote command output in an error.
-func verifyRemoteBackupSize(protocol, remote, output string, expected int64) error {
+func remoteBackupSize(protocol, remote, output string) (int64, error) {
 	var size string
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
@@ -49,7 +49,7 @@ func verifyRemoteBackupSize(protocol, remote, output string, expected int64) err
 			}
 			fields := strings.Fields(line)
 			if len(fields) < 9 || !(strings.HasSuffix(line, " "+remote) || strings.HasSuffix(line, " "+path.Base(remote))) {
-				return errors.New("unexpected SFTP backup listing")
+				return 0, errors.New("unexpected SFTP backup listing")
 			}
 			value = fields[4]
 		} else {
@@ -60,15 +60,26 @@ func verifyRemoteBackupSize(protocol, remote, output string, expected int64) err
 			value = strings.TrimSpace(header)
 		}
 		if size != "" || value == "" {
-			return errors.New("ambiguous remote backup size")
+			return 0, errors.New("ambiguous remote backup size")
 		}
 		size = value
 	}
 	bytes, err := strconv.ParseUint(size, 10, 63)
-	if err != nil || expected <= 0 {
+	if err != nil || bytes == 0 {
+		return 0, errors.New("remote backup size unavailable")
+	}
+	return int64(bytes), nil
+}
+
+func verifyRemoteBackupSize(protocol, remote, output string, expected int64) error {
+	bytes, err := remoteBackupSize(protocol, remote, output)
+	if err != nil {
+		return err
+	}
+	if expected <= 0 {
 		return errors.New("remote backup size unavailable")
 	}
-	if int64(bytes) != expected {
+	if bytes != expected {
 		return fmt.Errorf("remote backup size mismatch (expected %d bytes, received %d)", expected, bytes)
 	}
 	return nil

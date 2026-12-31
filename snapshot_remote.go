@@ -390,21 +390,18 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "Configure and save snapshot remote storage before scanning or retrieving snapshots.")
 		return
 	}
+	if name := r.URL.Query().Get("download"); r.Method == http.MethodGet && name != "" {
+		// The external GET permission only allows listing remote files.
+		if validExternalAPIGrant(r) || a.system.demo || r.URL.Query().Get("destinationID") == "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			writeError(w, 403, "Download from the panel using a selected snapshot destination.")
+			return
+		}
+		serveRemoteSnapshot(w, r, cfg.Destination, name, a.snapshotRemoteNames, a.system.streamRemoteSnapshot)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Minute)
 	defer cancel()
 	if r.Method == http.MethodGet {
-		if name := r.URL.Query().Get("download"); name != "" {
-			// The external GET permission only allows listing remote files.
-			if validExternalAPIGrant(r) || a.system.demo || r.URL.Query().Get("destinationID") == "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-				writeError(w, 403, "Download from the panel using a selected snapshot destination.")
-				return
-			}
-			if !snapshotTransferSpace(w, r) {
-				return
-			}
-			serveRemoteSnapshot(w, r.WithContext(ctx), snapshotRoot, cfg.Destination, name, a.snapshotRemoteNames, a.system.historyRemoteOperation)
-			return
-		}
 		names, e := a.snapshotRemoteNames(ctx, cfg.Destination)
 		if e != nil {
 			writeError(w, 502, e.Error())
@@ -432,7 +429,7 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Cannot access snapshot folder")
 		return
 	}
-	if !snapshotTransferSpace(w, r) {
+	if !snapshotRestoreSpace(w, r) {
 		return
 	}
 	// Download to a unique name; failed downloads never replace an existing archive.

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -171,12 +172,28 @@ func (w *brokerBodyWriter) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+// Use the larger response budget only for an authorized download after the
+// handler has opened the ZIP and provided its actual length. Request limits,
+// directory listings, errors and all other operations keep the default limits.
+func brokerSnapshotSize(r *http.Request, status int, h http.Header) int64 {
+	if r == nil || r.Method != http.MethodGet || r.URL.Path != "/api/system-snapshots/remote" ||
+		r.URL.Query().Get("download") == "" || status != http.StatusOK || h.Get("Content-Type") != "application/zip" {
+		return 0
+	}
+	size, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64)
+	if err != nil || size <= 0 || size > snapshotStreamLimit {
+		return 0
+	}
+	return size
+}
+
 type brokerResponseWriter struct {
-	conn   io.Writer
-	header http.Header
-	sent   bool
-	err    error
-	body   brokerBodyWriter
+	request *http.Request
+	conn    io.Writer
+	header  http.Header
+	sent    bool
+	err     error
+	body    brokerBodyWriter
 }
 
 func (w *brokerResponseWriter) Header() http.Header { return w.header }
@@ -185,6 +202,12 @@ func (w *brokerResponseWriter) WriteHeader(status int) {
 		return
 	}
 	w.sent = true
+	if size := brokerSnapshotSize(w.request, status, w.header); size > 0 {
+		w.body.remaining = size
+		if c, ok := w.conn.(net.Conn); ok {
+			_ = c.SetDeadline(time.Now().Add(snapshotStreamTimeout))
+		}
+	}
 	w.err = writeBrokerJSON(w.conn, brokerResponse{status, w.header})
 }
 func (w *brokerResponseWriter) Write(p []byte) (int, error) {
@@ -258,7 +281,7 @@ func serveBrokerRequest(conn net.Conn, app *App, mux *http.ServeMux, expectedUID
 		r.TLS = &tls.ConnectionState{}
 	}
 	r = r.WithContext(ctx)
-	w := &brokerResponseWriter{conn: conn, header: make(http.Header), body: brokerBodyWriter{target: conn, remaining: brokerStreamLimit}}
+	w := &brokerResponseWriter{request: r, conn: conn, header: make(http.Header), body: brokerBodyWriter{target: conn, remaining: brokerStreamLimit}}
 	// Disconnects cancel the handler once it has consumed the framed body.
 	// Deadlines and operation-specific context timeouts also bound background work.
 	app.securityHeaders(mux).ServeHTTP(w, r)
@@ -360,19 +383,38 @@ func forwardBrokerRequest(w http.ResponseWriter, r *http.Request, mux *http.Serv
 	}
 	// Closing a server Body alone can block behind an in-progress Read.
 	stopUpload()
+	remaining := brokerStreamLimit
+	out := &brokerFlushingWriter{ResponseWriter: w}
+	if size := brokerSnapshotSize(r, response.Status, response.Header); size > 0 {
+		remaining = size
+		deadline := time.Now().Add(snapshotStreamTimeout)
+		_ = conn.SetDeadline(deadline)
+		if raw, ok := r.Context().Value(frontendConnectionKey{}).(net.Conn); ok {
+			_ = raw.SetReadDeadline(deadline)
+			out.download = raw
+		}
+	}
 	w.WriteHeader(response.Status)
 	if flush, ok := w.(http.Flusher); ok {
 		flush.Flush()
 	}
-	if _, err = io.Copy(brokerFlushingWriter{w}, &brokerBodyReader{source: conn, remaining: brokerStreamLimit}); err != nil {
+	if _, err = io.Copy(out, &brokerBodyReader{source: conn, remaining: remaining}); err != nil {
 		// Do not terminate a truncated archive with a successful HTTP chunk.
 		panic(http.ErrAbortHandler)
 	}
 }
 
-type brokerFlushingWriter struct{ http.ResponseWriter }
+type brokerFlushingWriter struct {
+	http.ResponseWriter
+	download net.Conn
+	refresh  time.Time
+}
 
-func (w brokerFlushingWriter) Write(data []byte) (int, error) {
+func (w *brokerFlushingWriter) Write(data []byte) (int, error) {
+	if w.download != nil && time.Now().After(w.refresh) {
+		_ = w.download.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+		w.refresh = time.Now().Add(time.Minute)
+	}
 	n, err := w.ResponseWriter.Write(data)
 	if flush, ok := w.ResponseWriter.(http.Flusher); ok {
 		flush.Flush()
