@@ -1,6 +1,8 @@
+.api-access-page [data-whmcs-sso-form] {padding-bottom:12px;}
 .api-access-page .api-table-wrap{overflow-x:auto;margin:18px 0;}
 .api-access-page table{width:100%;border-collapse:collapse;text-align:left;}
 .api-access-page th,.api-access-page td{padding:12px;vertical-align:top;border-bottom:1px solid var(--border,#444);}
+.api-access-page .api-role-actions,
 .api-access-page .api-credential-actions {
   display: flex;
   flex-wrap: wrap;

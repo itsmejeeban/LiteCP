@@ -9,16 +9,20 @@ const metrics = 'panel.overview.metrics.get';
 const snapshots = ['panel.system_snapshots.get', 'panel.system_snapshots.post', 'panel.system_snapshots.restore.post'];
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function editRule(selected) {
+async function editRule(selected, {create = false, assigned = false, confirm = false} = {}) {
   const rule = {id: 'app', name: 'App', permissions: selected};
   const permissions = [sso, metrics, ...snapshots, 'sites.list', 'whmcs.admin_sso'].map(name =>
     ({name, group: 'Test', description: name}));
-  const requests = [];
-  const window = {LiteCPFeatures: {}, LiteCP: {
+  permissions.push({name:'blocked', group:'Test', description:'Unavailable', unavailable:'Unsupported'});
+  const requests = [], prompts = [];
+  const credentials = assigned ? [{identifier:'app-key',ruleIds:[rule.id]}] : [];
+  const window = {LiteCPFeatures: {}, LiteCPDialogs: {
+    confirm: async message => { prompts.push(message); return confirm; }
+  }, LiteCP: {
     escapeHTML: String,
     api: async (path, options) => {
       if (options) requests.push(options.body);
-      return {rules: [rule], credentials: [], permissions};
+      return {rules: [rule], credentials, permissions};
     }
   }};
   const nodes = new Map();
@@ -34,26 +38,33 @@ async function editRule(selected) {
   let boxes;
   class FormData {
     get(name) { return rule[name]; }
-    getAll(name) { return boxes.filter(box => box.checked && name === 'permissions').map(box => box.value); }
+    getAll(name) { return boxes.filter(box => !box.disabled && box.checked && name === 'permissions').map(box => box.value); }
   }
   vm.runInNewContext(source, {window, document, FormData, location: {hash: ''}});
   window.LiteCPFeatures.navigate('api-access');
   await flush();
   Object.defineProperty(querySelector('[data-api-editor]'), 'innerHTML', {
     set(html) {
+      assert.match(html, /type="button"[^>]*data-api-select-roles>Select all roles/);
       boxes = [...html.matchAll(/name="permissions" value="([^"]+)"([^>]*)>/g)].map(([, value, attrs]) => {
         const label = {textContent: value, hidden: false};
-        return {value, checked: attrs.includes('checked'), closest: () => label};
+        return {value, disabled: attrs.includes('disabled'), checked: attrs.includes('checked'), closest: () => label};
       });
     }
   });
   const group = {querySelectorAll: () => boxes.map(box => box.closest())};
   const form = querySelector('form');
-  form.querySelectorAll = selector => selector === 'fieldset' ? [group] : boxes;
-  page.onclick({target: {closest: () => ({dataset: {apiEditRule: rule.id}, hasAttribute: () => false})}});
+  form.querySelectorAll = selector => selector === 'fieldset' ? [group] : boxes.filter(box => !box.disabled);
+  page.onclick({target: {closest: () => ({dataset: create ? {apiNew:'rule'} : {apiEditRule: rule.id}, hasAttribute: () => false})}});
   return {
     count() { return querySelector('[data-api-selected-count]').textContent; },
-    filter(value) { querySelector('[data-api-permission-search]').oninput({target: {value}}); },
+    prompts, requests,
+    roles: querySelector('[data-api-select-roles]'),
+    filter(value) {
+      const input = querySelector('[data-api-permission-search]');
+      input.value = value;
+      input.oninput({target: input});
+    },
     check(value) {
       const box = boxes.find(item => item.value === value);
       assert.equal(box.closest().hidden, false);
@@ -92,4 +103,54 @@ test('selecting standard permissions never grants either administrator sign-in p
   const editor = await editRule([metrics]);
   editor.selectStandard();
   assert.deepEqual(await editor.save(), [metrics, ...snapshots, 'sites.list']);
+});
+
+test('Select all roles in a new rule confirms sign-in and skips unavailable permissions', async () => {
+  const editor = await editRule([], {create:true, confirm:true});
+  assert.equal(editor.roles.textContent, 'Select all roles');
+  await editor.roles.onclick();
+  assert.match(editor.prompts[0], /sso.admin_login.*whmcs.admin_sso/);
+  assert.equal(editor.count(), '7 selected');
+  assert.equal(editor.roles.textContent, 'Deselect all roles');
+  assert.equal(editor.requests.length, 0);
+  assert.deepEqual(await editor.save(), [sso, metrics, ...snapshots, 'sites.list', 'whmcs.admin_sso']);
+});
+
+test('cancelling Select all roles leaves the original rule unchanged', async () => {
+  const editor = await editRule([sso,metrics]);
+  await editor.roles.onclick();
+  assert.equal(editor.prompts.length, 1);
+  assert.equal(editor.count(), '2 selected');
+  assert.deepEqual(await editor.save(), [sso, metrics]);
+});
+
+test('selecting and clearing matching roles preserves other selections', async () => {
+  const editor = await editRule([sso, metrics]);
+  editor.filter('snapshot');
+  assert.equal(editor.roles.textContent, 'Select matching roles');
+  await editor.roles.onclick();
+  assert.equal(editor.count(), '5 selected (2 outside this search)');
+  assert.equal(editor.roles.textContent, 'Deselect matching roles');
+  await editor.roles.onclick();
+  assert.equal(editor.prompts.length, 0);
+  editor.filter('no-matches');
+  assert.equal(editor.roles.disabled, true);
+  editor.filter('');
+  assert.equal(editor.roles.disabled, false);
+  assert.deepEqual(await editor.save(), [sso,metrics]);
+});
+
+test('Select all respects the restriction on adding custom SSO to an assigned rule', async () => {
+  const editor = await editRule([metrics], {assigned:true, confirm:true});
+  await editor.roles.onclick();
+  assert.deepEqual(await editor.save(), [metrics, ...snapshots, 'sites.list', 'whmcs.admin_sso']);
+});
+
+test('Deselect all clears the draft without saving it', async () => {
+  const editor = await editRule([sso, metrics, ...snapshots, 'sites.list', 'whmcs.admin_sso']);
+  await editor.roles.onclick();
+  assert.equal(editor.count(), '0 selected');
+  assert.equal(editor.roles.textContent, 'Select all roles');
+  assert.equal(editor.requests.length, 0);
+  assert.equal(editor.prompts.length, 0);
 });

@@ -32,24 +32,65 @@ $secret = getenv('LITECP_SSO_SECRET');</pre>
  async function load(){data=await cp.api('/api/access');render();}
  async function work(fn){if(busy)return;busy=true;page.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();}catch(e){status.textContent=e.message;cp.handleError(e);}finally{busy=false;page.querySelectorAll('button').forEach(b=>b.disabled=false);render();}}
  function checklist(name,items,selected=[]){return items.map(i=>`<label class="api-choice"><input type="checkbox" name="${name}" value="${esc(i.value)}" ${selected.includes(i.value)?'checked':''} ${i.disabled?'disabled':''}><span>${esc(i.label)}</span></label>`).join('');}
- function openRule(id){const r=data.rules.find(r=>r.id===id)||{name:'',description:'',permissions:[]};editor.innerHTML=`<form data-api-rule-form class="api-editor"><h2>${id?'Edit':'Create'} API Rule</h2><label class="field"><span>Rule name</span><input name="name" required maxlength="100" value="${esc(r.name)}"></label><label class="field"><span>Description</span><input name="description" maxlength="500" value="${esc(r.description)}"></label><button type="button" class="button button-secondary" data-api-select-all>Select standard permissions</button><p>Choose sign-in permissions individually. Combine sso.admin_login with any available permission. Bulk selection affects only visible permissions and skips sign-in. Changes apply immediately to all credentials using this rule.</p><label class="field"><span>Search permissions</span><input type="search" data-api-permission-search placeholder="Backup, FTP, resource limit, security, settings…"></label><small data-api-selected-count role="status"></small>${[...new Set(data.permissions.map(p=>p.group))].map(group=>`<fieldset><legend>${esc(group)}</legend>${checklist('permissions',data.permissions.filter(p=>p.group===group).map(p=>({value:p.name,label:p.description+' ('+p.name+')'+(p.unavailable?' — '+p.unavailable:''),disabled:!!p.unavailable})),r.permissions)}</fieldset>`).join('')}<div class="feature-actions"><button class="button button-primary" type="submit">Save rule</button><button class="button button-secondary" type="button" data-api-cancel>Cancel</button></div></form>`;
+ function openRule(id){
+  const r=data.rules.find(rule=>rule.id===id)||{name:'',description:'',permissions:[]};
+  const signIn=['sso.admin_login','whmcs.admin_sso'];
+  const assignedWithoutSSO=id && !r.permissions.includes('sso.admin_login') &&
+   data.credentials.some(c=>c.ruleIds.includes(id));
+  function permissionItem(p){
+   const reason=p.unavailable || (assignedWithoutSSO && p.name==='sso.admin_login'
+    ? 'This rule is already assigned. Create a separate SSO rule and assign it to the intended credential.' : '');
+   return {value:p.name,label:p.description+' ('+p.name+')'+(reason?' \u2014 '+reason:''),disabled:!!reason};
+  }
+  editor.innerHTML=`<form data-api-rule-form class="api-editor">
+   <h2>${id?'Edit':'Create'} API Rule</h2>
+   <label class="field"><span>Rule name</span><input name="name" required maxlength="100" value="${esc(r.name)}"></label>
+   <label class="field"><span>Description</span><input name="description" maxlength="500" value="${esc(r.description)}"></label>
+   <label class="field"><span>Search permissions</span><input type="search" data-api-permission-search placeholder="Backup, FTP, resource limit, security, settings&hellip;"></label>
+   <div class="api-role-actions">
+    <button type="button" class="button button-secondary" data-api-select-roles>Select all roles</button>
+    <button type="button" class="button button-secondary" data-api-select-all>Select standard permissions</button>
+    <small data-api-selected-count role="status"></small>
+   </div>
+   <small>Selection applies to visible permissions. Standard permissions skip administrator sign-in. Saving changes affects every credential using this rule.</small>
+   ${[...new Set(data.permissions.map(p=>p.group))].map(group=>`<fieldset><legend>${esc(group)}</legend>${checklist('permissions',data.permissions.filter(p=>p.group===group).map(permissionItem),r.permissions)}</fieldset>`).join('')}
+   <div class="feature-actions"><button class="button button-primary" type="submit">Save rule</button><button class="button button-secondary" type="button" data-api-cancel>Cancel</button></div>
+  </form>`;
   const form=editor.querySelector('form');form.onsubmit=e=>{e.preventDefault();work(async()=>{const f=new FormData(form);await cp.api('/api/access',{method:'POST',body:{operation:'save-rule',rule:{id:id||'',name:f.get('name'),description:f.get('description'),permissions:f.getAll('permissions')}}});editor.replaceChildren();await load();status.textContent='API rule saved.';});};
   const boxes=[...form.querySelectorAll('[name=permissions]:not(:disabled)')];
   const count=form.querySelector('[data-api-selected-count]');
+  const roles=form.querySelector('[data-api-select-roles]');
+  const standard=form.querySelector('[data-api-select-all]');
+  const searchInput=form.querySelector('[data-api-permission-search]');
+  const visibleBoxes=()=>boxes.filter(box=>!box.closest('.api-choice').hidden);
+  const isStandard=box=>!signIn.includes(box.value);
   function updateSelection(){
    const selected=boxes.filter(box=>box.checked);
    const hidden=selected.filter(box=>box.closest('.api-choice').hidden).length;
    count.textContent=selected.length+' selected'+(hidden?' ('+hidden+' outside this search)':'');
+   const visible=visibleBoxes();
+   const regular=visible.filter(isStandard);
+   roles.disabled=!visible.length;
+   standard.disabled=!regular.length;
+   roles.textContent=(visible.length && visible.every(box=>box.checked)?'Deselect':'Select')+
+    (searchInput.value.trim()?' matching roles':' all roles');
+   standard.textContent=regular.length && regular.every(box=>box.checked)?'Deselect standard permissions':'Select standard permissions';
   }
   form.onchange=updateSelection;
-  form.querySelector('[data-api-select-all]').onclick=()=>{
-   const visible=boxes.filter(box=>!box.closest('.api-choice').hidden &&
-    !['sso.admin_login','whmcs.admin_sso'].includes(box.value));
-   const checked=!visible.every(box=>box.checked);
-   visible.forEach(box=>box.checked=checked);
+  async function toggleRoles(includeSignIn){
+   const targets=visibleBoxes().filter(box=>includeSignIn || isStandard(box));
+   const checked=!targets.every(box=>box.checked);
+   const added=targets.filter(box=>!isStandard(box) && !box.checked);
+   if(added.length && !await window.LiteCPDialogs.confirm(
+    'This selection includes panel owner sign-in access ('+added.map(box=>box.value).join(', ')+'). Review the selected permissions before saving the rule.',
+    {title:'Include administrator sign-in?',confirmText:'Include sign-in',dismissOnNavigation:true}
+   ))return;
+   targets.forEach(box=>box.checked=checked);
    updateSelection();
-  };
-  form.querySelector('[data-api-permission-search]').oninput=e=>{
+  }
+  roles.onclick=()=>toggleRoles(true);
+  standard.onclick=()=>toggleRoles(false);
+  searchInput.oninput=e=>{
    const search=e.target.value.trim().toLowerCase();
    form.querySelectorAll('fieldset').forEach(group=>{
     const labels=[...group.querySelectorAll('.api-choice')];
