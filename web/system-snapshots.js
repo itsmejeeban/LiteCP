@@ -18,6 +18,8 @@
   <nav class="panel-head snapshot-tabs" aria-label="System snapshot sections">
    <a href="#system-snapshot/create" class="button button-secondary" data-snapshot-tab="create">Create system snapshot</a>
    <a href="#system-snapshot/restore" class="button button-secondary" data-snapshot-tab="restore">Restore system snapshot</a>
+   <a href="#system-snapshot/add-destination" class="button button-secondary" data-snapshot-tab="add-destination">Add Remote Destination</a>
+   <a href="#system-snapshot/destinations" class="button button-secondary" data-snapshot-tab="destinations">Remote Destinations</a>
   </nav>
   <div class="settings-body">
    <p role="status" data-snapshot-status></p>
@@ -27,9 +29,35 @@
     <p>Back up LiteCP settings, websites, databases, mail and managed configuration in one ZIP while services stay running.</p>
     <div class="snapshot-inline">
      <label class="field"><span>Save snapshot to</span><select data-snapshot-storage>${storageOptions}</select></label>
+     <label class="field" hidden><span>Manual destination</span><select data-manual-target></select></label>
      <button class="button button-primary" data-snapshot-create>Create system snapshot</button>
     </div>
-    <p data-snapshot-remote-required hidden role="status">Choose a saved destination or enter remote storage details below before creating a remote snapshot.</p>
+    <p data-snapshot-remote-required hidden role="status">Choose an existing snapshot destination or <a href="#system-snapshot/add-destination">add a remote destination</a>.</p>
+   </section>
+   <section data-snapshot-view="add-destination" hidden>
+    <form data-target-form>
+     <h2 data-target-heading>Add Remote Destination</h2>
+     <p>Only system snapshots use these destinations. Choose a separate folder from website backups. A blank SFTP fingerprint trusts the first detected key.</p>
+   <div class="snapshot-settings-grid">
+    <label class="field"><span>Name</span><input name="name" maxlength="64" required placeholder="Snapshot storage"></label>
+    <label class="field"><span>Protocol</span><select name="protocol"><option value="sftp">SFTP</option><option value="ftps">FTPS</option><option value="ftp">FTP (unencrypted)</option></select></label>
+    <label class="field"><span>Host</span><input name="host" required placeholder="backup.example.com"></label>
+    <label class="field"><span>Port</span><input name="port" type="number" min="1" max="65535" value="22" required></label>
+    <label class="field"><span>Username</span><input name="username" required autocomplete="off"></label>
+    <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required></label>
+    <label class="field"><span>Remote folder</span><input name="remotePath" required value="/litecp-system-snapshots"></label>
+    <label class="field"><span>SFTP host-key fingerprint (optional)</span><input name="hostKeySha256" placeholder="Leave blank to detect automatically"></label>
+   </div>
+     <div class="feature-actions">
+      <button type="submit" class="button button-primary">Save destination</button>
+      <a href="#system-snapshot/destinations" class="button button-secondary">View destinations</a>
+     </div>
+    </form>
+   </section>
+   <section data-snapshot-view="destinations" hidden>
+    <div class="snapshot-list-head"><h2>Remote Destinations</h2><a href="#system-snapshot/add-destination" class="button button-primary">Add Remote Destination</a></div>
+    <p>These locations are for system snapshots only. Manage website backup storage under Backups.</p>
+    <div data-target-list></div>
    </section>
    <section data-snapshot-view="restore" hidden>
     <h2>Restore from ZIP</h2>
@@ -45,6 +73,7 @@
     ${selectionBar('local')}
     <div data-snapshot-list></div>
     <div class="snapshot-list-head"><h3>Remote snapshots</h3><button class="button button-secondary" data-snapshot-scan>Scan remote storage</button></div>
+    <label class="field"><span>Restore destination</span><select data-restore-target></select></label>
     <p data-snapshot-remote-path></p>
     <p role="status" data-snapshot-scan-status></p>
     ${selectionBar('remote')}
@@ -101,6 +130,8 @@
     <label class="field"><span>Schedule (server time zone)</span><input name="cron" placeholder="0 2 * * *"></label>
     <label class="field"><span>Save automatic snapshots to</span><select name="scheduleStorage">${storageOptions}</select></label>
    </div>
+   <label class="field" hidden><span>Automatic destination</span><select data-schedule-target></select></label>
+   <p data-schedule-required hidden><a href="#system-snapshot/add-destination">Add a remote destination</a> before enabling remote snapshots.</p>
    <p>Remote-only runs need temporary local space for the full ZIP. LiteCP removes this copy only after verifying the uploaded file size.</p>
    <fieldset class="snapshot-retention">
     <legend>Snapshot retention</legend>
@@ -110,24 +141,6 @@
     </div>
     <p id="snapshotRetentionHelp"><strong>0 keeps all.</strong> After a successful scheduled run, LiteCP keeps the newest snapshots in each selected location and deletes older automatic snapshots there. Manual snapshots, recovery copies and snapshots created before this upgrade are excluded.</p>
    </fieldset>
-   <h3>Snapshot remote storage</h3>
-   <p>Stored separately from website backups. Leave Host empty if you only need local storage. A blank SFTP fingerprint trusts the first detected key. Later key changes are rejected.</p>
-   <div data-snapshot-saved-picker hidden>
-    <div class="snapshot-inline">
-     <label class="field"><span>Saved backup destination</span><select data-snapshot-saved-destination><option value="">Select a destination</option></select></label>
-     <button type="button" class="button button-secondary" data-snapshot-use-saved>Use for snapshots</button>
-    </div>
-   </div>
-   <div class="snapshot-settings-grid">
-    <label class="field"><span>Name</span><input name="name" value="Snapshot storage"></label>
-    <label class="field"><span>Protocol</span><select name="protocol"><option value="sftp">SFTP</option><option value="ftps">FTPS</option><option value="ftp">FTP (unencrypted)</option></select></label>
-    <label class="field"><span>Host</span><input name="host" placeholder="backup.example.com"></label>
-    <label class="field"><span>Port</span><input name="port" type="number" min="1" max="65535" value="22" required></label>
-    <label class="field"><span>Username</span><input name="username" autocomplete="off"></label>
-    <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password"></label>
-    <label class="field"><span>Remote folder</span><input name="remotePath" value="/litecp-system-snapshots"></label>
-    <label class="field"><span>SFTP host-key fingerprint (optional)</span><input name="hostKeySha256" placeholder="Leave blank to detect automatically"></label>
-   </div>
    <div class="feature-actions"><button class="button button-primary" type="submit">Save snapshot settings</button></div>
    <p role="status" data-settings-status></p>
   </form>`;
@@ -135,21 +148,96 @@
  const settings=config.querySelector('form'), fields=settings.elements;
  const settingsStatus=config.querySelector('[data-settings-status]');
  const storage=card.querySelector('[data-snapshot-storage]'), remoteRequired=card.querySelector('[data-snapshot-remote-required]');
- const savedPicker=card.querySelector('[data-snapshot-saved-picker]'), savedDestination=card.querySelector('[data-snapshot-saved-destination]');
- const useSaved=card.querySelector('[data-snapshot-use-saved]');
+ const targetForm=card.querySelector('[data-target-form]'), targetList=card.querySelector('[data-target-list]');
+ const manualTarget=card.querySelector('[data-manual-target]'), restoreTarget=card.querySelector('[data-restore-target]');
+ const scheduleTarget=config.querySelector('[data-schedule-target]'), scheduleRequired=config.querySelector('[data-schedule-required]');
  const destinationFields=['name','protocol','host','port','username','remotePath','hostKeySha256'];
- let hasSavedDestinations=false, settingsLoaded=false, settingsVersion=0, lastScheduledRun='';
+ let settingsLoaded=false, settingsVersion=0, lastScheduledRun='', targets=[], editingID='', nextEdit=null;
+ const targetLocation=d=>d.protocol.toUpperCase()+' · '+(d.host.includes(':')?'['+d.host+']':d.host)+':'+d.port+d.remotePath;
+ const targetLabel=d=>d.name+' · '+targetLocation(d);
+ function showTargets(c){
+  targets=c.destinations||[];
+  const options=targets.map(d=>`<option value="${esc(d.id)}">${esc(targetLabel(d))}</option>`).join('');
+  for(const select of [manualTarget,scheduleTarget,restoreTarget]){
+   const selected=select.value;
+   select.innerHTML=options||'<option value="">No snapshot destinations</option>';
+   select.value=select!==scheduleTarget&&targets.some(d=>d.id===selected)?selected:c.destination?.id||'';
+  }
+  targetList.innerHTML=targets.length?targets.map(d=>`
+   <div class="snapshot-row">
+    <div class="snapshot-detail"><strong>${esc(d.name)}</strong>${c.enabled&&c.scheduleStorage!=='local'&&d.id===c.destination.id?' · Automatic snapshots':''}
+     <div>${esc(d.protocol.toUpperCase())} · ${esc(d.username)}@${esc(d.host)}:${d.port} · ${esc(d.remotePath)}</div>
+    </div>
+    <div class="snapshot-actions">
+     <button class="button button-secondary" data-target-action="test" data-id="${esc(d.id)}">Test connection</button>
+     <button class="button button-secondary" data-target-action="edit" data-id="${esc(d.id)}">Edit</button>
+     <button class="button button-danger" data-target-action="delete" data-id="${esc(d.id)}">Delete</button>
+    </div>
+   </div>`).join(''):'<p>No remote destinations for system snapshots yet.</p>';
+ }
+ function openTargetForm(d){
+  targetForm.reset();
+  editingID=d?.id||'';
+  targetForm.querySelector('[data-target-heading]').textContent=d?'Edit Remote Destination':'Add Remote Destination';
+  const inputs=targetForm.elements;
+  if(d)for(const key of destinationFields)inputs[key].value=String(d[key]??'');
+  inputs.password.value='';
+  inputs.password.required=!d;
+  inputs.password.placeholder=d?'Leave blank to keep the saved password':'';
+ }
+ targetForm.elements.protocol.onchange=()=>{
+  const inputs=targetForm.elements;
+  inputs.port.value=inputs.protocol.value==='sftp'?'22':'21';
+  inputs.hostKeySha256.value='';
+ };
+ const saveTarget=body=>cp.api('/api/system-snapshots/settings',{method:'POST',body});
+ targetForm.onsubmit=e=>{
+  e.preventDefault();
+  if(!settingsLoaded||pending||jobRunning)return;
+  return work(async()=>{
+   const inputs=targetForm.elements;
+   const destination=Object.fromEntries(destinationFields.map(key=>[key,inputs[key].value.trim()]));
+   destination.port=Number(destination.port);
+   if(destination.protocol!=='sftp')destination.hostKeySha256='';
+   await saveTarget({action:editingID?'edit':'add',destinationID:editingID,destination,password:inputs.password.value});
+   openTargetForm(null);
+   await loadSettings();
+   status.textContent='Snapshot destination saved. Select it under Create system snapshot or Restore system snapshot.';
+  });
+ };
+ targetList.onclick=e=>{
+  const button=e.target.closest('[data-target-action]');
+  if(!button||button.disabled)return;
+  const {targetAction:action,id}=button.dataset, d=targets.find(t=>t.id===id);
+  if(!d)return;
+  if(action==='edit'){
+   nextEdit=d;
+   location.hash='#system-snapshot/add-destination';
+   return;
+  }
+  return work(async()=>{
+   if(action==='delete'&&!await window.LiteCPDialogs.confirm('Remove '+d.name+' from snapshot destinations? Remote ZIPs will stay on the server.',{title:'Remove snapshot destination',confirmText:'Delete',danger:true,dismissOnNavigation:true}))return;
+   status.textContent=action==='test'?'Checking remote folder…':'Removing destination…';
+   await saveTarget({action,destinationID:id});
+   if(action==='delete')await loadSettings();
+   status.textContent=action==='test'?'Connected to '+d.name+'. The remote folder is accessible.':'Snapshot destination removed. Remote ZIPs were kept.';
+  });
+ };
  function syncSnapshotControls(){
-  const needsDestination=storage.value!=='local'&&!remoteConfigured;
+  const needsDestination=storage.value!=='local'&&!manualTarget.value;
   const locked=busy||jobRunning||!!pending;
   createButton.disabled=locked||needsDestination;
   remoteRequired.hidden=!needsDestination;
-  savedPicker.hidden=!hasSavedDestinations||remoteConfigured||(!needsDestination&&fields.scheduleStorage.value==='local');
+  manualTarget.closest('label').hidden=storage.value==='local';
+  scheduleTarget.closest('label').hidden=fields.scheduleStorage.value==='local';
+  scheduleRequired.hidden=fields.scheduleStorage.value==='local'||!!scheduleTarget.value;
+  for(const select of [manualTarget,scheduleTarget,restoreTarget])select.disabled=locked||!targets.length;
+  targetForm.querySelector('[type=submit]').disabled=locked||!settingsLoaded;
+  for(const button of targetList.querySelectorAll('button'))button.disabled=locked;
   scanButton.disabled=busy||scanning||!remoteConfigured;
   card.querySelector('[data-snapshot-refresh]').disabled=busy;
   uploadForm.querySelector('button').disabled=busy;
-  useSaved.disabled=locked||!savedDestination.value;
-  settings.querySelector('[type=submit]').disabled=locked||!settingsLoaded;
+  settings.querySelector('[type=submit]').disabled=locked||!settingsLoaded||(!scheduleRequired.hidden&&!!fields.frequency.value);
   fields.cron.disabled=!fields.frequency.value;
   fields.cron.required=!!fields.frequency.value;
   fields.localRetention.disabled=fields.scheduleStorage.value==='remote-only';
@@ -158,33 +246,22 @@
   localSelection.sync();
   remoteSelection.sync();
  }
- async function loadSettings(populate=true,keepSchedule=false){
+ async function loadSettings(populate=true){
   const version=++settingsVersion;
   const c=await cp.api('/api/system-snapshots/settings');
   if(version!==settingsVersion)return;
-  remoteConfigured=!!c.destination?.host;
-  const d=c.destination;
-  const host=remoteConfigured&&d.host.includes(':')?'['+d.host+']':d?.host;
-  const nextLocation=remoteConfigured?`${(d.protocol||'sftp').toUpperCase()} · ${host}:${d.port}${d.remotePath}`:'';
+  if(populate)showTargets(c);
+  const d=targets.find(t=>t.id===restoreTarget.value);
+  remoteConfigured=!!d?.host;
+  const nextLocation=remoteConfigured?targetLocation(d):'';
   if(remoteLocation!==nextLocation)clearRemote();
   remoteLocation=nextLocation;
-  card.querySelector('[data-snapshot-remote-path]').textContent=remoteLocation||'Configure remote storage under Create system snapshot to see remote ZIPs.';
+  card.querySelector('[data-snapshot-remote-path]').textContent=remoteLocation||'Add a snapshot remote destination to see remote ZIPs.';
   const scheduled=lastScheduledRun&&lastScheduledRun!==c.lastRun;
   lastScheduledRun=c.lastRun||'';
   const finished=pending&&!c.pending;
   pending=c.pending||'';
   if(populate){
-   const choices=c.savedDestinations||[];
-   hasSavedDestinations=choices.length>0;
-   const selected=savedDestination.value;
-   savedDestination.innerHTML='<option value="">Select a destination</option>'+choices.map(d=>`<option value="${esc(d.id)}">${esc(d.name===d.host?d.name:d.name+' · '+d.host)}</option>`).join('');
-   savedDestination.value=choices.some(d=>d.id===selected)?selected:'';
-   if(remoteConfigured){
-    for(const name of destinationFields)fields[name].value=String(d[name]??'');
-   }else{
-    settings.reset();
-   }
-   if(!keepSchedule){
     fields.cron.value=c.cron||'';
     fields.frequency.value=c.enabled?([...fields.frequency.options].some(o=>o.value===c.cron)?c.cron:'custom'):'';
     fields.scheduleStorage.value=c.scheduleStorage||(remoteConfigured?'remote':'local');
@@ -192,7 +269,6 @@
      fields[name].defaultValue=String(c[name]??0);
      fields[name].value=fields[name].defaultValue;
     }
-   }
    settingsLoaded=true;
   }
   transfer.textContent=c.uploadStatus||'';
@@ -203,28 +279,26 @@
  }
  storage.onchange=syncSnapshotControls;
  fields.scheduleStorage.onchange=syncSnapshotControls;
- savedDestination.onchange=syncSnapshotControls;
- useSaved.onclick=()=>{if(useSaved.disabled)return;return work(async()=>{
-  await cp.api('/api/system-snapshots/settings',{method:'POST',body:{useSavedDestination:savedDestination.value}});
-  fields.password.value='';
+ restoreTarget.onchange=()=>{
   clearRemote();
-  await loadSettings(true,true);
-  settingsStatus.textContent='Remote storage is ready. Save snapshot settings to apply any schedule changes.';
- });};
+  const d=targets.find(t=>t.id===restoreTarget.value);
+  if(!d)return;
+  remoteLocation=targetLocation(d);
+  card.querySelector('[data-snapshot-remote-path]').textContent=remoteLocation;
+  return scanRemote();
+ };
  fields.frequency.onchange=()=>{
   if(fields.frequency.value!=='custom')fields.cron.value=fields.frequency.value;
   syncSnapshotControls();
  };
  fields.cron.oninput=()=>{fields.frequency.value='custom';};
- fields.protocol.onchange=()=>{fields.port.value=fields.protocol.value==='sftp'?'22':'21';};
  settings.oninput=()=>{settingsStatus.textContent='';};
  settings.onsubmit=e=>{
   e.preventDefault();
   if(!settingsLoaded||pending||jobRunning)return;
   return work(async()=>{
-   const destination=Object.fromEntries(destinationFields.map(name=>[name,fields[name].value.trim()]));
-   destination.port=Number(destination.port);
-   const body={destination,password:fields.password.value,enabled:!!fields.frequency.value,cron:fields.cron.value.trim(),scheduleStorage:fields.scheduleStorage.value};
+   if(fields.scheduleStorage.value!=='local'&&fields.frequency.value&&!scheduleTarget.value)return;
+   const body={action:'schedule',destinationID:fields.scheduleStorage.value==='local'?'':scheduleTarget.value,enabled:!!fields.frequency.value,cron:fields.cron.value.trim(),scheduleStorage:fields.scheduleStorage.value};
    for(const name of retentionFields){
     const input=fields[name], count=Number(input.value);
     if(input.value.trim()&&Number.isInteger(count)&&count>=0&&count<=maxRetention)body[name]=count;
@@ -235,7 +309,6 @@
     }
    }
    await cp.api('/api/system-snapshots/settings',{method:'POST',body});
-   fields.password.value='';
    clearRemote();
    await loadSettings();
    settingsStatus.textContent='Snapshot settings saved.';
@@ -323,7 +396,7 @@
    const fetch=remote&&e.target.closest('[data-snapshot-fetch]');
    if(fetch)return work(async()=>{
     status.textContent='Retrieving and validating remote snapshot…';
-    await cp.api('/api/system-snapshots/remote',{method:'POST',body:{name:fetch.dataset.snapshotFetch}});
+    await cp.api('/api/system-snapshots/remote?destinationID='+encodeURIComponent(remoteID),{method:'POST',body:{name:fetch.dataset.snapshotFetch}});
     await refreshLocalSnapshots();
     status.textContent='Remote snapshot downloaded and validated. Choose Inspect & restore in the local list to confirm replacement.';
    });
@@ -351,8 +424,9 @@
   scanStatus.textContent='Scanning remote storage…';
   syncSnapshotControls();
   try{
-   const result=await cp.api('/api/system-snapshots/remote');
+   const result=await cp.api('/api/system-snapshots/remote?destinationID='+encodeURIComponent(restoreTarget.value));
    if(request!==scanSequence)return;
+   if(result.destinationID!==restoreTarget.value)throw new Error('The snapshot destination changed. Refresh destinations and scan again.');
    if(remoteID!==result.destinationID)remoteSelection.reset([]);
    remoteID=result.destinationID;
    if(result.location){
@@ -433,7 +507,7 @@
    updateSnapshotJob(await cp.api('/api/system-snapshots?status=1'));
    if(jobRunning)monitor();
   }
-  await loadSettings(!createView.hidden||!settingsLoaded);
+  await loadSettings();
   if(!restoreView.hidden)await refreshSnapshotFiles();
  }
  let refreshQueued=false;
@@ -456,7 +530,7 @@
   creatingSnapshot=true;
   showCreationProgress('queued','Requesting system snapshot…');
   try{
-   const result=await cp.api('/api/system-snapshots',{method:'POST',body:{storage}});
+   const result=await cp.api('/api/system-snapshots',{method:'POST',body:{storage,destinationID:storage==='local'?'':manualTarget.value}});
    if(storage!=='local')pending=result.name;
    transfer.textContent='';
   }catch(error){
@@ -561,7 +635,7 @@
 
  function snapshotView(){
   if(cp.state&&(!cp.state()||cp.state().accessRole))return '';
-  if(location.hash==='#system-snapshot/restore')return 'restore';
+  for(const view of ['restore','add-destination','destinations'])if(location.hash==='#system-snapshot/'+view)return view;
   return ['#system-snapshot/create','#backups/system-snapshot'].includes(location.hash)?'create':'';
  }
  let currentView='';
@@ -573,7 +647,12 @@
    clearRemote();
    localSelection.reset([]);
   }
+  targetForm.elements.password.value='';
   if(!view)return;
+  card.querySelector('[data-snapshot-view="add-destination"]').hidden=view!=='add-destination';
+  card.querySelector('[data-snapshot-view="destinations"]').hidden=view!=='destinations';
+  if(view==='add-destination')openTargetForm(nextEdit);
+  nextEdit=null;
   createView.hidden=view!=='create';
   restoreView.hidden=view!=='restore';
   for(const tab of card.querySelectorAll('[data-snapshot-tab]')){

@@ -117,7 +117,8 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": items, "folder": snapshotRoot})
 	case http.MethodPost:
 		var input struct {
-			Storage string `json:"storage"`
+			Storage       string `json:"storage"`
+			DestinationID string `json:"destinationID"`
 		}
 		if err := decodeJSON(r, &input); err != nil {
 			writeError(w, 400, "Choose local or remote snapshot storage")
@@ -138,11 +139,16 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if input.Storage != "local" {
-			if cfg.Destination.Host == "" {
+			target := cfg
+			if !target.selectRemote(input.DestinationID) {
+				writeError(w, 409, "Refresh and select an existing snapshot destination")
+				return
+			}
+			if target.Destination.Host == "" {
 				writeError(w, 400, "Configure snapshot remote storage first")
 				return
 			}
-			if err := validateBackupDestination(cfg.Destination, true); err != nil {
+			if err := validateBackupDestination(target.Destination, true); err != nil {
 				writeError(w, 400, "Check the snapshot destination: "+err.Error())
 				return
 			}
@@ -154,6 +160,7 @@ func (a *App) systemSnapshots(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if input.Storage != "local" {
+			cfg.PendingTarget = input.DestinationID
 			cfg.PendingRemoteOnly = input.Storage == "remote-only"
 			cfg.Pending = name
 			cfg.UploadStatus = "Waiting for snapshot creation"

@@ -17,46 +17,27 @@ import (
 	"time"
 )
 
-// Snapshot storage has its own settings, including when copied from a saved destination.
+// Destination remains the scheduled/default target for compatibility with existing installs.
+// Additional targets and pending manual transfers are snapshot-only.
 type snapshotSettings struct {
-	PendingRemoteOnly bool              `json:"pendingRemoteOnly,omitempty"`
-	Destination       BackupDestination `json:"destination"`
-	Cron              string            `json:"cron"`
-	Enabled           bool              `json:"enabled"`
-	ScheduleStorage   string            `json:"scheduleStorage"`
-	LocalRetention    int               `json:"localRetention"`
-	RemoteRetention   int               `json:"remoteRetention"`
-	LastRun           time.Time         `json:"lastRun"`
-	Pending           string            `json:"pending,omitempty"`
-	UploadStatus      string            `json:"uploadStatus"`
+	Additional        []BackupDestination `json:"additional,omitempty"`
+	PendingTarget     string              `json:"pendingTarget,omitempty"`
+	PendingRemoteOnly bool                `json:"pendingRemoteOnly,omitempty"`
+	Destination       BackupDestination   `json:"destination"`
+	Cron              string              `json:"cron"`
+	Enabled           bool                `json:"enabled"`
+	ScheduleStorage   string              `json:"scheduleStorage"`
+	LocalRetention    int                 `json:"localRetention"`
+	RemoteRetention   int                 `json:"remoteRetention"`
+	LastRun           time.Time           `json:"lastRun"`
+	Pending           string              `json:"pending,omitempty"`
+	UploadStatus      string              `json:"uploadStatus"`
 }
 
 var snapshotSettingsMu sync.Mutex
 
-type snapshotDestinationChoice struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Host string `json:"host"`
-}
-
 func supportedSnapshotDestination(protocol string) bool {
 	return protocol == "sftp" || protocol == "ftps" || protocol == "ftp"
-}
-
-func (a *App) copySnapshotDestination(id string) (BackupDestination, error) {
-	saved := a.store.BackupDestinationByID(id)
-	if saved == nil || !supportedSnapshotDestination(saved.Protocol) {
-		return BackupDestination{}, fmt.Errorf("Select a saved SFTP, FTPS or FTP destination.")
-	}
-	if err := validateBackupDestination(*saved, true); err != nil {
-		return BackupDestination{}, err
-	}
-	// Use the saved credentials and pinned host key without disclosing them.
-	// Keep system snapshots in their own folder under this backup destination.
-	destination := *saved
-	destination.RemotePath = path.Join(saved.RemotePath, "litecp-system-snapshots")
-	destination.ID = ""
-	return destination, nil
 }
 
 func (a *App) readSnapshotSettings() (snapshotSettings, error) {
@@ -120,21 +101,12 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		cfg.Destination.HasPassword = cfg.Destination.PasswordCipher != ""
-		cfg.Destination.PasswordCipher = ""
-		choices := []snapshotDestinationChoice{}
-		for _, destination := range a.store.PublicState().BackupDestinations {
-			if !destination.HasPassword || !supportedSnapshotDestination(destination.Protocol) {
-				continue
-			}
-			if destination.Protocol == "sftp" && !backupHostKeyPattern.MatchString(strings.TrimSpace(destination.HostKeySHA256)) {
-				continue
-			}
-			choices = append(choices, snapshotDestinationChoice{ID: destination.ID, Name: destination.Name, Host: destination.Host})
-		}
+		choices := cfg.publicDestinations()
+		cfg.Additional = nil
+		cfg.Destination = publicSnapshotDestination(cfg.Destination)
 		writeJSON(w, 200, struct {
 			snapshotSettings
-			SavedDestinations []snapshotDestinationChoice `json:"savedDestinations"`
+			Destinations []BackupDestination `json:"destinations"`
 		}{cfg, choices})
 		return
 	}
@@ -143,14 +115,15 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Destination         BackupDestination `json:"destination"`
-		Password            string            `json:"password"`
-		Cron                string            `json:"cron"`
-		Enabled             bool              `json:"enabled"`
-		ScheduleStorage     string            `json:"scheduleStorage"`
-		LocalRetention      *int              `json:"localRetention"`
-		RemoteRetention     *int              `json:"remoteRetention"`
-		UseSavedDestination string            `json:"useSavedDestination"`
+		Destination     BackupDestination `json:"destination"`
+		Password        string            `json:"password"`
+		Cron            string            `json:"cron"`
+		Enabled         bool              `json:"enabled"`
+		ScheduleStorage string            `json:"scheduleStorage"`
+		LocalRetention  *int              `json:"localRetention"`
+		RemoteRetention *int              `json:"remoteRetention"`
+		Action          string            `json:"action"`
+		DestinationID   string            `json:"destinationID"`
 	}
 	if decodeJSON(r, &input) != nil {
 		writeError(w, 400, "Invalid settings")
@@ -160,91 +133,168 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "Wait for the current snapshot operation before changing settings")
 		return
 	}
-	if input.UseSavedDestination != "" {
-		destination, err := a.copySnapshotDestination(input.UseSavedDestination)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		cfg.Destination = destination
-		cfg.UploadStatus = ""
-		if err := a.writeSnapshotSettings(cfg); err != nil {
-			writeError(w, 500, "Cannot save snapshot settings")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"saved": true})
+	idx := cfg.destinationIndex(input.DestinationID)
+	if input.DestinationID != "" && idx < 0 {
+		writeError(w, 409, "Snapshot destination changed. Refresh and select it again.")
 		return
 	}
-	if input.Enabled {
+	switch input.Action {
+	case "edit", "delete", "test":
+		if idx < 0 {
+			writeError(w, 400, "Select a snapshot destination")
+			return
+		}
+	case "add", "":
+		if input.DestinationID != "" {
+			writeError(w, 400, "Unexpected destination ID")
+			return
+		}
+	case "schedule":
+		if idx > 0 {
+			cfg.Destination, cfg.Additional[idx-1] = cfg.Additional[idx-1], cfg.Destination
+			cfg.UploadStatus = ""
+		}
+	default:
+		writeError(w, 400, "Invalid snapshot settings action")
+		return
+	}
+	if input.Action == "test" {
+		d := cfg.destinationAt(idx)
+		// Connection probes use a copy and must not hold up the scheduler.
+		snapshotSettingsMu.Unlock()
+		err := a.system.testBackupConnection(r.Context(), d)
+		snapshotSettingsMu.Lock()
+		if err != nil {
+			writeError(w, 502, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"connected": true})
+		return
+	}
+	if input.Action == "delete" {
+		if idx == 0 && cfg.Enabled && cfg.ScheduleStorage != "local" {
+			writeError(w, 409, "Change or disable the automatic snapshot destination before deleting it.")
+			return
+		}
+		if idx == 0 {
+			cfg.Destination = BackupDestination{}
+			cfg.UploadStatus = ""
+			if len(cfg.Additional) > 0 {
+				cfg.Destination = cfg.Additional[0]
+				cfg.Additional = cfg.Additional[1:]
+			}
+		} else {
+			cfg.Additional = append(cfg.Additional[:idx-1], cfg.Additional[idx:]...)
+		}
+	}
+	if (input.Action == "" || input.Action == "schedule") && input.Enabled {
 		if err = validateCronSchedule(input.Cron); err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
 	}
-	d := input.Destination
-	if strings.EqualFold(strings.TrimSpace(d.Protocol), backblazeProtocol) {
-		writeError(w, 400, "Backblaze B2 is available under Backup Destinations for website backups.")
-		return
-	}
-	if strings.ContainsAny(d.Host+d.Username+d.RemotePath+d.HostKeySHA256, "\x00\r\n") {
-		writeError(w, 400, "Invalid remote settings")
-		return
-	}
-	d.PasswordCipher = cfg.Destination.PasswordCipher
-	if input.Password != "" {
-		if len(input.Password) > 256 || strings.ContainsAny(input.Password, "\r\n\x00") {
-			writeError(w, 400, "Invalid password")
+	if input.Action == "" || input.Action == "add" || input.Action == "edit" {
+		previous := cfg.Destination
+		if input.Action == "add" {
+			previous = BackupDestination{}
+		}
+		if input.Action == "edit" {
+			previous = cfg.destinationAt(idx)
+		}
+		d := input.Destination
+		d.ID, d.HasPassword, d.Bucket, d.CreatedAt = "", false, "", previous.CreatedAt
+		if d.CreatedAt.IsZero() {
+			d.CreatedAt = time.Now().UTC()
+		}
+		if input.Action != "" && (!supportedSnapshotDestination(d.Protocol) || !validBackupHostProbe(d.Host, d.Port)) {
+			writeError(w, 400, "Enter a valid snapshot server and select SFTP, FTPS or FTP")
 			return
 		}
-		d.PasswordCipher, err = a.system.EncryptSecret(input.Password)
-		if err != nil {
-			writeError(w, 500, "Cannot encrypt password")
+		if strings.EqualFold(strings.TrimSpace(d.Protocol), backblazeProtocol) {
+			writeError(w, 400, "Backblaze B2 is available under Backup Destinations for website backups.")
 			return
 		}
-	} else if d.Host != cfg.Destination.Host || d.Username != cfg.Destination.Username || d.Port != cfg.Destination.Port || d.Protocol != cfg.Destination.Protocol {
-		d.PasswordCipher = ""
-	}
-	if d.Protocol == "sftp" && strings.TrimSpace(d.HostKeySHA256) == "" && d.Host != "" {
-		if cfg.Destination.Protocol == "sftp" && cfg.Destination.Host == d.Host && cfg.Destination.Port == d.Port && cfg.Destination.HostKeySHA256 != "" {
-			d.HostKeySHA256 = cfg.Destination.HostKeySHA256
-		} else {
-			// Validate the endpoint before connecting; the placeholder is never saved.
-			check := d
-			check.HostKeySHA256 = "SHA256:" + strings.Repeat("A", 43)
-			if e := validateBackupDestination(check, true); e != nil {
-				writeError(w, 400, e.Error())
-				return
-			}
-			scan, e := runCommand(r.Context(), 20*time.Second, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(d.Port), "-t", "ed25519,ecdsa,rsa", "--", d.Host)
-			if e != nil {
-				writeError(w, 502, "Cannot detect the SFTP host key. Check the host and port or enter its fingerprint manually.")
-				return
-			}
-			d.HostKeySHA256, e = snapshotDetectedFingerprint(scan)
-			if e != nil {
-				writeError(w, 502, e.Error())
-				return
-			}
-		}
-	}
-	if d.Host != "" {
-		if err = validateBackupDestination(d, true); err != nil {
-			writeError(w, 400, err.Error())
+		if strings.ContainsAny(d.Host+d.Username+d.RemotePath+d.HostKeySHA256, "\x00\r\n") {
+			writeError(w, 400, "Invalid remote settings")
 			return
 		}
+		d.PasswordCipher = previous.PasswordCipher
+		if input.Password != "" {
+			if len(input.Password) > 256 || strings.ContainsAny(input.Password, "\r\n\x00") {
+				writeError(w, 400, "Invalid password")
+				return
+			}
+			d.PasswordCipher, err = a.system.EncryptSecret(input.Password)
+			if err != nil {
+				writeError(w, 500, "Cannot encrypt password")
+				return
+			}
+		} else if (d.Protocol == "sftp" && d.HostKeySHA256 != "" && d.HostKeySHA256 != previous.HostKeySHA256) || d.Host != previous.Host || d.Username != previous.Username || d.Port != previous.Port || d.Protocol != previous.Protocol {
+			d.PasswordCipher = ""
+		}
+		if d.Protocol == "sftp" && strings.TrimSpace(d.HostKeySHA256) == "" && d.Host != "" {
+			if previous.Protocol == "sftp" && previous.Host == d.Host && previous.Port == d.Port && previous.HostKeySHA256 != "" {
+				d.HostKeySHA256 = previous.HostKeySHA256
+			} else {
+				// Validate the endpoint before connecting; the placeholder is never saved.
+				check := d
+				check.HostKeySHA256 = "SHA256:" + strings.Repeat("A", 43)
+				if e := validateBackupDestination(check, true); e != nil {
+					writeError(w, 400, e.Error())
+					return
+				}
+				scan, e := runCommand(r.Context(), 20*time.Second, "ssh-keyscan", "-T", "10", "-p", strconv.Itoa(d.Port), "-t", "ed25519,ecdsa,rsa", "--", d.Host)
+				if e != nil {
+					writeError(w, 502, "Cannot detect the SFTP host key. Check the host and port or enter its fingerprint manually.")
+					return
+				}
+				d.HostKeySHA256, e = snapshotDetectedFingerprint(scan)
+				if e != nil {
+					writeError(w, 502, e.Error())
+					return
+				}
+			}
+		}
+		if d.Host != "" {
+			if err = validateBackupDestination(d, true); err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			other := cfg.destinationIndex(snapshotRemoteDestinationID(d))
+			if other >= 0 && (input.Action == "add" || (input.Action == "edit" && other != idx) || (input.Action == "" && other != 0)) {
+				writeError(w, 409, "That snapshot destination already exists.")
+				return
+			}
+		}
+		switch {
+		case input.Action == "add" && cfg.Destination.Host != "":
+			cfg.Additional = append(cfg.Additional, d)
+		case input.Action == "edit" && idx > 0:
+			cfg.Additional[idx-1] = d
+		default:
+			if d.Host == "" && len(cfg.Additional) > 0 {
+				writeError(w, 409, "Use Remote Destinations to remove this destination.")
+				return
+			}
+			if snapshotRemoteDestinationID(d) != snapshotRemoteDestinationID(cfg.Destination) {
+				cfg.UploadStatus = ""
+			}
+			cfg.Destination = d
+		}
 	}
-	cfg.Destination = d
-	cfg.Cron = input.Cron
-	cfg.Enabled = input.Enabled
-	if input.ScheduleStorage != "" {
-		cfg.ScheduleStorage = input.ScheduleStorage
-	}
-	// Omitted fields from older clients must not change either retention policy.
-	if input.LocalRetention != nil {
-		cfg.LocalRetention = *input.LocalRetention
-	}
-	if input.RemoteRetention != nil {
-		cfg.RemoteRetention = *input.RemoteRetention
+	if input.Action == "" || input.Action == "schedule" {
+		cfg.Cron = input.Cron
+		cfg.Enabled = input.Enabled
+		if input.ScheduleStorage != "" {
+			cfg.ScheduleStorage = input.ScheduleStorage
+		}
+		// Omitted fields from older clients must not change either retention policy.
+		if input.LocalRetention != nil {
+			cfg.LocalRetention = *input.LocalRetention
+		}
+		if input.RemoteRetention != nil {
+			cfg.RemoteRetention = *input.RemoteRetention
+		}
 	}
 	if err := cfg.validateScheduleStorage(); err != nil {
 		writeError(w, 400, err.Error())
@@ -253,6 +303,9 @@ func (a *App) snapshotSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	if err = a.writeSnapshotSettings(cfg); err != nil {
 		writeError(w, 500, "Cannot save snapshot settings")
 		return
+	}
+	if input.Action != "" {
+		a.store.AddActivity("System snapshot settings saved", input.Action, "info")
 	}
 	writeJSON(w, 200, map[string]bool{"saved": true})
 }
@@ -307,6 +360,10 @@ func (a *App) snapshotRemoteAPI(w http.ResponseWriter, r *http.Request) {
 	snapshotSettingsMu.Unlock()
 	if err != nil {
 		writeError(w, 500, "Cannot read snapshot settings")
+		return
+	}
+	if !cfg.selectRemote(r.URL.Query().Get("destinationID")) {
+		writeError(w, 409, "Snapshot destination changed. Scan again.")
 		return
 	}
 	if strings.TrimSpace(cfg.Destination.Host) == "" {
@@ -423,6 +480,7 @@ func (a *App) tickSnapshotAutomation() {
 		}
 		if failure != "" {
 			cfg.Pending = ""
+			cfg.PendingTarget = ""
 			cfg.PendingRemoteOnly = false
 			cfg.UploadStatus = failure
 			_ = a.writeSnapshotSettings(cfg)
@@ -464,6 +522,7 @@ func (a *App) startScheduledSnapshot(cfg snapshotSettings, now time.Time, start 
 	}
 	if err != nil {
 		cfg.Pending = ""
+		cfg.PendingTarget = ""
 		cfg.PendingRemoteOnly = false
 		cfg.UploadStatus = err.Error()
 		_ = a.writeSnapshotSettings(cfg)
@@ -487,6 +546,7 @@ func (a *App) uploadPendingSnapshotLocked(cfg snapshotSettings, local string, up
 	defer func() {
 		snapshotSettingsMu.Lock()
 		cfg.Pending = ""
+		cfg.PendingTarget = ""
 		cfg.PendingRemoteOnly = false
 		_ = a.writeSnapshotSettings(cfg)
 	}()
@@ -506,7 +566,12 @@ func (a *App) uploadPendingSnapshotLocked(cfg snapshotSettings, local string, up
 	}
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
-		_, err = uploadVerified(ctx, cfg.Destination, local, info.Size())
+		target := cfg
+		if !automatic && !target.selectRemote(cfg.PendingTarget) {
+			err = fmt.Errorf("snapshot destination is no longer available")
+		} else {
+			_, err = uploadVerified(ctx, target.Destination, local, info.Size())
+		}
 		cancel()
 	}
 	var cleanupErr error

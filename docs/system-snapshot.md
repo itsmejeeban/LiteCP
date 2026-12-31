@@ -1,6 +1,6 @@
 # System Snapshot
 
-Administrators open **System Snapshot** from the sidebar and choose **Create system snapshot** or **Restore system snapshot**. Website backups remain under **Backups**.
+Administrators open **System Snapshot** from the sidebar and choose **Create system snapshot**, **Restore system snapshot**, **Add Remote Destination** or **Remote Destinations**. Website backups remain under **Backups**.
 
 Each system snapshot creates a single ZIP containing LiteCP settings and administrator credentials, website home directories (including private files and website backups), managed MySQL databases and user grants, mail messages/accounts/aliases/DKIM, FTP state, cron definitions, TLS certificates, webmail settings and managed service configuration. Application container images are included when configured.
 
@@ -35,7 +35,14 @@ Open **System Snapshot → Create system snapshot**. Use **Save snapshot to** fo
 
 Remote-only creation still needs temporary disk space for the complete ZIP and working files. If upload or verification fails, LiteCP keeps the local ZIP and skips retention for that run. If cleanup fails, review the status message and check both copies before manually deleting anything. Upgrading preserves your existing schedule and storage choice.
 
-To set up remote storage, choose a saved backup destination and click **Use for snapshots**, or enter a separate destination under **Snapshot remote storage**. LiteCP copies saved settings into the snapshot configuration and adds a `litecp-system-snapshots` subfolder under the saved remote path. Website backup destinations stay intact. SFTP uses the saved host-key fingerprint. FTP does not encrypt transport.
+### Snapshot remote destinations
+
+1. Open **System Snapshot → Add Remote Destination**. Enter a name, protocol, host, port, username, password and absolute remote folder. Prefer SFTP with a verified host-key fingerprint. Leaving it blank trusts the first detected key. FTP sends credentials and data unencrypted.
+2. In **Remote Destinations**, use **Test connection** to check access to an existing folder. This read-only test does not verify write access. **Edit** updates a location. Supply a new password when changing the connection or pinned key. **Delete** forgets the connection and leaves remote ZIPs intact. Switch or disable an active remote schedule before removing its destination.
+3. In **Create system snapshot**, choose a remote storage mode and destination separately for manual and automatic runs. Save the schedule to apply automatic changes. A manual selection never changes the schedule. Remote retention applies to the scheduled destination only.
+4. In **Restore system snapshot**, choose the remote destination to scan. Switching locations clears any file selection.
+
+Your previously configured snapshot location stays selected on upgrade. Website backup destinations are managed separately under **Backups**. To use the same server for both, register it separately and specify distinct folders. The old website destination import is retired. Existing snapshot copies of imported settings continue to work.
 
 Choose hourly, daily, weekly, monthly, or a custom five-field cron schedule. Schedules use the panel time zone, run while LiteCP is running, and do not replay missed times after downtime. LiteCP records the scheduled minute before starting to prevent duplicate starts. The systemd job and pending upload run in the background. You can close the panel while they finish.
 

@@ -82,11 +82,11 @@ func (a *App) deleteRemoteSnapshot(w http.ResponseWriter, r *http.Request,
 		writeError(w, 500, "Cannot check snapshot settings.")
 		return
 	}
-	d := cfg.Destination
-	if !snapshotDeletionTargetAllowed(d) || input.DestinationID != snapshotRemoteDestinationID(d) {
+	if !cfg.selectRemote(input.DestinationID) || !snapshotDeletionTargetAllowed(cfg.Destination) {
 		writeError(w, 409, "Check the snapshot destination and scan remote storage again.")
 		return
 	}
+	d := cfg.Destination
 	if cfg.Pending != "" {
 		writeError(w, 409, "Wait for the snapshot upload to finish before deleting remote snapshots.")
 		return

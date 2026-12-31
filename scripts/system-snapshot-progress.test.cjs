@@ -47,11 +47,14 @@ function setup(savedDestinations = []) {
   ];
   const settings = Object.assign(element({'[type=submit]': element()}), {reset() {}, elements: Object.fromEntries(settingsFields.map(name => [name, element()]))});
   settings.elements.frequency.options = [{value: '0 2 * * *'}, {value: '0 * * * *'}];
-  const savedPicker = element();
-  const savedDestination = element();
-  const useSaved = element();
+  const manualTarget=element(), restoreTarget=element(), scheduleTarget=element();
+  const targetForm=Object.assign(element({'[type=submit]':element(),'[data-target-heading]':element()}),{
+    reset(){}, elements:Object.fromEntries(settingsFields.map(name=>[name,element()]))
+  });
+  const targetList=element(), editor=element(), destinationsView=element();
   const config = element({
     form: settings,
+    '[data-schedule-target]':scheduleTarget, '[data-schedule-required]':element(),
     '[data-settings-status]': element()
   });
   const card = element({
@@ -67,9 +70,9 @@ function setup(savedDestinations = []) {
     '[data-snapshot-create]': create,
     '[data-snapshot-storage]': storage,
     '[data-snapshot-remote-required]': element(),
-    '[data-snapshot-saved-picker]': savedPicker,
-    '[data-snapshot-saved-destination]': savedDestination,
-    '[data-snapshot-use-saved]': useSaved,
+    '[data-target-form]':targetForm,'[data-target-list]':targetList,
+    '[data-manual-target]':manualTarget,'[data-restore-target]':restoreTarget,
+    '[data-snapshot-view="add-destination"]':editor,'[data-snapshot-view="destinations"]':destinationsView,
     '[data-snapshot-status]': status,
     '[data-snapshot-list]': list,
     '[data-snapshot-refresh]': element(),
@@ -83,8 +86,8 @@ function setup(savedDestinations = []) {
   const confirmations = [];
   const deleted = [];
   const uploads = [];
-  const savedChoices = [];
-  let snapshotDestination, savedSchedule = {}, tick;
+  const targetRequests = [], scans=[], actions=[];
+  let snapshotDestination=savedDestinations[0], savedSchedule = {}, tick;
   const remoteItems = ['a.zip', 'b.zip', 'other.zip'], remoteDeleted = [], failures = new Set();
   let snapshots = [{name: 'snapshot.zip', size: 1024, createdAt: '2026-12-18T21:07:50Z'}];
   let confirmDelete = false;
@@ -104,27 +107,25 @@ function setup(savedDestinations = []) {
       async api(url, options) {
         if (url.endsWith('/settings')) {
           if (options?.method === 'POST') {
-            if (options.body.useSavedDestination) {
-              savedChoices.push(options.body.useSavedDestination);
-              snapshotDestination = savedDestinations.find(d => d.id === options.body.useSavedDestination);
-            } else {
+            if(options.body.action==='schedule'){
               savedSchedule = options.body;
-              snapshotDestination = savedSchedule.destination;
-            }
+              snapshotDestination = savedDestinations.find(d=>d.id===options.body.destinationID)||snapshotDestination;
+            } else actions.push(options.body);
           }
-          return {...savedSchedule, savedDestinations, destination: snapshotDestination};
+          return {...savedSchedule, destinations:savedDestinations, destination: snapshotDestination};
         }
-        if (url.endsWith('/remote')) {
+        if (url.split('?')[0].endsWith('/remote')) {
+          scans.push(url);
           if (options?.method === 'DELETE') {
             assert.equal(options.body.confirm, true);
             assert.equal(options.body.destinationID, 'target');
             remoteDeleted.push(options.body.name);
             remoteItems.splice(remoteItems.indexOf(options.body.name), 1);
           }
-          return {items: remoteItems, destinationID: 'target', deletable: remoteItems.filter(name => name !== 'other.zip')};
+          return {items: remoteItems, destinationID: url.split('destinationID=')[1]||'target', deletable: remoteItems.filter(name => name !== 'other.zip')};
         }
         if (options?.method === 'POST') {
-          requests.push(options.body.storage);
+          targetRequests.push(options.body.destinationID); requests.push(options.body.storage);
           return new Promise((resolve, reject) => { window.post = {resolve, reject}; });
         }
         if (options?.method === 'DELETE') {
@@ -161,9 +162,9 @@ function setup(savedDestinations = []) {
   });
   return {
     create, progress, bar, progressText, status, list, errors, requests, confirmations, deleted,
-    savedPicker, savedDestination, useSaved, storage, savedChoices, settings,
+    manualTarget, restoreTarget, scheduleTarget, storage, targetRequests, settings, scans, actions, editor, destinationsView, targetList, targetForm,
     createView, restoreView, localBar, remoteBar, remoteList, remoteDeleted, failures,
-    configure(destination) { snapshotDestination = destination; },
+    configure(destination) { snapshotDestination = {id:'target',name:'Storage',...destination}; savedDestinations=[snapshotDestination]; },
     schedule: () => savedSchedule,
     settingsStatus: config.querySelector('[data-settings-status]'),
     transfer: card.querySelector('[data-snapshot-transfer]'),
@@ -234,10 +235,7 @@ test('automatic destination is independent of manual storage and survives saved 
   f.scheduleStorage.value = 'remote-only';
   f.scheduleStorage.onchange();
   f.remoteRetention.value = '14';
-  assert.equal(page.savedPicker.hidden, false);
-  page.savedDestination.value = 'saved';
-  page.savedDestination.onchange();
-  await page.useSaved.onclick();
+  assert.equal(page.scheduleTarget.value,'saved');
   assert.equal(f.scheduleStorage.value, 'remote-only');
   assert.equal(f.cron.value, '0 2 * * *');
   assert.equal(f.localRetention.value, '3');
@@ -378,24 +376,45 @@ test('snapshot rows show their creation date and time', async () => {
   assert.match(page.list.innerHTML, /Created <time datetime="2026-12-18T21:07:50Z">Dec 18, 2026, 9:07 PM UTC<\/time>/);
 });
 
-test('remote mode stays selected while enabling a saved destination', async () => {
-  const page = setup([{id: 'sftp-fixture', name: 'Storage', host: 'backup.example.test'}]);
-  await page.navigate({state: 'idle'}, 'backups/system-snapshot');
-  assert.equal(page.savedPicker.hidden, true);
-  page.storage.value = 'remote-only';
+test('manual and restore destination choices are independent of the saved schedule',async()=>{
+  const page=setup(['daily','other'].map(id=>({id,name:id,protocol:'sftp',host:id+'.example.test',remotePath:'/snapshots',port:22})));
+  await page.navigate({state:'idle'},'backups/system-snapshot');
+  assert.equal(page.scheduleTarget.value,'daily');
+  page.storage.value='remote-only';
   page.storage.onchange();
-  assert.equal(page.savedPicker.hidden, false);
-  assert.equal(page.useSaved.disabled, true);
-  assert.equal(page.create.disabled, true);
-  page.savedDestination.value = 'sftp-fixture';
-  page.savedDestination.onchange();
-  await page.useSaved.onclick();
-  assert.deepEqual(page.savedChoices, ['sftp-fixture']);
-  assert.equal(page.savedPicker.hidden, true);
-  assert.equal(page.create.disabled, false);
-  assert.equal(page.storage.value, 'remote-only');
+  page.manualTarget.value='other';
   await page.start();
-  assert.deepEqual(page.requests, ['remote-only']);
+  assert.deepEqual(page.targetRequests,['other']);
+  assert.equal(page.scheduleTarget.value,'daily');
+  assert.deepEqual(page.errors,[]);
+  const restore=setup(['daily','other'].map(id=>({id,name:id,protocol:'sftp',host:id+'.example.test',remotePath:'/snapshots',port:22})));
+  await restore.navigate({state:'idle'});
+  restore.restoreTarget.value='other';
+  await restore.restoreTarget.onchange();
+  assert.deepEqual(restore.scans,['/api/system-snapshots/remote?destinationID=daily','/api/system-snapshots/remote?destinationID=other']);
+  assert.equal(restore.scheduleTarget.value,'daily');
+});
+
+test('snapshot destination form and list are separate from website backups',async()=>{
+  const page=setup([{id:'daily',name:'Daily',protocol:'sftp',host:'daily.example.test',remotePath:'/snapshots',port:22}]);
+  await page.navigate({state:'idle'},'system-snapshot/destinations');
+  assert.equal(page.destinationsView.hidden,false);
+  assert.equal(page.createView.hidden,true);
+  assert.match(page.targetList.innerHTML,/daily.example.test/);
+  await page.navigate({state:'idle'},'system-snapshot/add-destination');
+  assert.equal(page.editor.hidden,false);
+  assert.equal(page.destinationsView.hidden,true);
+  const form=page.targetForm;
+  Object.assign(form.elements.protocol,{value:'ftps'});
+  form.elements.protocol.onchange();
+  form.elements.host.value='new.example.test';
+  form.elements.password.value='fixture';
+  await form.onsubmit({preventDefault(){}});
+  assert.equal(page.actions[0].action,'add');
+  assert.equal(page.actions[0].destination.port,21);
+  assert.equal(page.actions[0].destination.host,'new.example.test');
+  assert.equal(form.elements.password.value,'');
+  assert.deepEqual(page.errors,[]);
 });
 
 test('manual creation shows indeterminate progress until the server completes', async () => {

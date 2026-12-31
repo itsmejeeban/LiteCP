@@ -34,6 +34,8 @@
     ["applications", "Ruby hosting", "Enable Ruby and select an application runtime", "#applicationFeatures", "ruby rails gem version selector"],
     ["services", "Services", "View and restart hosting services", "", "nginx php fpm mysql mail cron start stop restart"],
     ["system-snapshot/create", "Create system snapshot", "Create or schedule a complete LiteCP ZIP", "#systemSnapshotPanel", "snapshot full backup automatic schedule settings websites databases mail local remote storage"],
+    ["system-snapshot/add-destination", "Add snapshot remote destination", "Save a server for system snapshots", "#systemSnapshotPanel", "snapshot sftp ftp ftps storage"],
+    ["system-snapshot/destinations", "Snapshot remote destinations", "View, edit or test snapshot storage", "#systemSnapshotPanel", "remote locations"],
     ["system-snapshot/restore", "Restore system snapshot", "Inspect, download, delete or restore system snapshots", "#systemSnapshotPanel", "snapshot full backup zip migration upload local remote storage"],
     ["extensions", "PHP extensions", "Search extension packages and filter by PHP version", "#extensionsTable", "install remove modules ioncube redis imagick mbstring curl zip"],
     ["analytics", "Usage graphs", "Live and historical CPU, memory and disk usage", "#usageView", "analytics graph cpu ram memory disk hourly daily weekly monthly"],
@@ -88,7 +90,7 @@
         if(node.closest(".hidden,[hidden]")&&!settingsPanel)continue;
         const snapshot = node.closest("#systemSnapshotPanel");
         if (snapshot && state?.accessRole) continue;
-        const targetPage = snapshot ? (location.hash === "#system-snapshot/restore" ? "system-snapshot/restore" : "system-snapshot/create")
+        const targetPage = snapshot ? (location.hash.startsWith("#system-snapshot/") ? location.hash.slice(1) : "system-snapshot/create")
           : settingsPanel ? "settings/" + settingsPanel.dataset.settingsPanel : name;
         const title = node.textContent.trim(); if (!title || title.length>100) continue;
         const key = targetPage+":"+normalize(title); if (seen.has(key)) continue; seen.add(key);

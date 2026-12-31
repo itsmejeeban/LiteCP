@@ -61,7 +61,9 @@
   ].map(([key, title, selector, icon]) => ({route: 'backups/' + key, title, icon, panel: panelFor(key, selector)}));
   const snapshots = [
     {route: 'system-snapshot/create', title: 'Create system snapshot', icon: 'migration-upload'},
-    {route: 'system-snapshot/restore', title: 'Restore system snapshot', icon: 'backup-vault'}
+    {route: 'system-snapshot/restore', title: 'Restore system snapshot', icon: 'backup-vault'},
+    {route: 'system-snapshot/add-destination', title: 'Add Remote Destination', icon: 'add-mail-domain'},
+    {route: 'system-snapshot/destinations', title: 'Remote Destinations', icon: 'services-control'}
   ];
   const snapshotPanel = panelFor('system-snapshot', '#systemSnapshotPanel');
   const backupNav = sidebarGroup('backupsSubmenu', 'Backups', 'backup-vault', backups);
