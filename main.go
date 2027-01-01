@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "9.0.22"
+var version = "9.0.23"
 var buildRevision = ""
 
 //go:embed web/*
@@ -401,6 +401,7 @@ func (a *App) routeMux() *http.ServeMux {
 	mux.HandleFunc("/api/activity-policy", a.withAuth(a.activityPolicy))
 	mux.HandleFunc("/api/activities", only(http.MethodGet, a.withAuth(a.activities)))
 	mux.HandleFunc("/api/php/extensions", a.withAuth(a.phpExtensions))
+	mux.HandleFunc("/api/coturn", a.withAuth(a.coturnAPI))
 	mux.HandleFunc("/api/php-runtimes", a.withAuth(a.phpRuntimes))
 	mux.HandleFunc("/api/security/scan", only(http.MethodPost, a.withAuth(a.malwareScan)))
 	mux.HandleFunc("/api/security/server-scan", a.withAuth(a.serverScan))

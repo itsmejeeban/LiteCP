@@ -118,6 +118,7 @@
         <a class="nav-item" href="#files" data-page="files"><svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/><path d="M3 9h18"/></svg><span>File manager</span></a>
         <a class="nav-item" href="#databases" data-page="databases"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg><span>Databases</span></a>
         <a class="nav-item" href="#email" data-page="email"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg><span>Email</span></a>
+        <a class="nav-item" href="#coturn" data-page="coturn" data-owner-action><img src="assets/sidebar/coturn.svg" width="22" height="22" alt=""><span>Coturn</span></a>
         <a class="nav-item" href="#services" data-page="services"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h7M11 17h7"/></svg><span>Services</span></a>
         <a class="nav-item" href="#backups" data-page="backups"><svg viewBox="0 0 24 24"><path d="M20 7v5a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/></svg><span>Backups</span></a>
         <a class="nav-item" href="#logs" data-page="logs"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg><span>Logs</span></a>
@@ -299,6 +300,7 @@
           <div class="stacked-panels"><article class="panel table-panel"><div class="panel-head"><div><h2>Mail domains</h2><p>Domains accepted by this server.</p></div></div><div id="mailDomainsTable"></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Mailboxes</h2><p>SMTP submission 465/587 | IMAPS 993.</p></div></div><div id="mailboxesTable"></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Aliases</h2><p>Virtual forwarding addresses.</p></div></div><div id="mailAliasesTable"></div></article></div>
         </section>
 
+        <section class="page" data-page-view="coturn" data-owner-action></section>
         <section class="page" data-page-view="services">
           <div class="page-heading"><div><span class="eyebrow">SERVER STACK</span><h1>Services</h1><p>Monitor, start, stop and restart hosting services.</p></div><div class="feature-actions" role="group" aria-label="All hosting services"><button class="button button-primary" id="startAll">Start All Services</button><button class="button button-danger" id="stopAll">Stop All Services</button><button class="button button-secondary" id="restartAll"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/></svg>Restart All Services</button></div></div>
           <div class="services-page-grid" id="servicesGrid"></div>
@@ -425,7 +427,9 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
   <script src="dialogs.js?v=prompt-password-controls-1" defer></script>
   <script src="password-copy.js?v=prompt-password-controls-1" defer></script>
-  <script src="app.js?v=9.0.21" defer></script>
+  <script src="app.js?v=9.0.23" defer></script>
+  <link rel="stylesheet" href="coturn.css?v=1">
+  <script src="coturn.js?v=1" defer></script>
   <script src="php-runtimes.js?v=8.0.16" defer></script>
   <script src="hosting-dashboard-traffic.js?v=1" defer></script>
   <script src="hosting-dashboard.js?v=1" defer></script>
@@ -450,7 +454,7 @@
   <script src="documentation.js?v=4.0.108" defer></script>
   <script src="application-hosting.js?v=hosting-tools-1" defer></script>
   <script src="database-popup.js?v=database-create-and-copy-1" defer></script>
-  <script src="panel-search.js?v=9.0.16" defer></script>
+  <script src="panel-search.js?v=9.0.23" defer></script>
   <link rel="stylesheet" href="alerts-settings.css?v=9.0.9">
   <script src="alerts-settings.js?v=9.0.8" defer></script>
   <script src="settings-tabs.js?v=9.0.8" defer></script>
@@ -481,7 +485,7 @@
   <script src="website-traffic.js?v=hosting-accounts-1" defer></script>
   <script src="website-redis.js?v=hosting-tools-1" defer></script>
   <script src="website-dns.js?v=hosting-tools-1" defer></script>
-  <script src="sidebar-groups.js?v=4.0.147" defer></script>
+  <script src="sidebar-groups.js?v=9.0.23" defer></script>
 <script src="captcha.js?v=bulk-mode-1" defer></script>
   <script src="email-delivery.js?v=1" defer></script>
   <script src="smtp-port-check.js?v=1" defer></script>

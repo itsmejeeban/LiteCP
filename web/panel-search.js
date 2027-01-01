@@ -32,6 +32,7 @@
     ["applications", "Node.js hosting", "Enable Node.js and select an application runtime", "#applicationFeatures", "node nodejs npm javascript version selector"],
     ["applications", "Python hosting", "Enable Python and select an application runtime", "#applicationFeatures", "python pip flask django version selector"],
     ["applications", "Ruby hosting", "Enable Ruby and select an application runtime", "#applicationFeatures", "ruby rails gem version selector"],
+    ["coturn", "Coturn", "Install and manage TURN and STUN for WebRTC", "", "server environment relay TLS ICE"],
     ["services", "Services", "View and restart hosting services", "", "nginx php fpm mysql mail cron start stop restart"],
     ["system-snapshot/create", "Create system snapshot", "Create a complete LiteCP ZIP", "#systemSnapshotPanel", "snapshot full backup websites databases mail local remote storage"],
     ["system-snapshot/schedule", "Snapshot Schedule", "Schedule automatic snapshots and set retention", "#systemSnapshotPanel", "system snapshot cron settings frequency automatic remote local"],
@@ -83,7 +84,7 @@
   const entry = (page,title,description,selector,keywords,group="Features") => ({page,title,description,selector,keywords,group});
   function catalogue() {
     const state = cp.state();
-    const items = features.filter(([route]) => !state?.accessRole || !route.startsWith("system-snapshot/")).map(item => entry(...item));
+    const items = features.filter(([route]) => !state?.accessRole || (route !== "coturn" && !route.startsWith("system-snapshot/"))).map(item => entry(...item));
     const seen = new Set(items.map(item => item.page+":"+normalize(item.title)));
     for (const page of document.querySelectorAll("[data-page-view]")) {
       const name = page.dataset.pageView, heading = page.querySelector("h1")?.textContent || name;

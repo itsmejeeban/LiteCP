@@ -86,6 +86,7 @@
   "/api/overview/metrics",
   "/api/password",
   "/api/php/extensions",
+  "/api/coturn",
   "/api/php-runtimes",
   "/api/phpmyadmin/",
   "/api/security/brute-force",

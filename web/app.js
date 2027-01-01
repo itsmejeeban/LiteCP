@@ -404,6 +404,7 @@
   }
 
   function showLogin() {
+    window.LiteCPCoturn?.reset();
     window.LiteCPTerminals?.reset();
     const factor = $("#loginSecondFactor");
     if (factor.open) factor.close();
@@ -628,6 +629,7 @@
         : "";
       return `<article class="service-card${edit ? " service-card-php" : ""}"><span class="service-card-icon"><img src="assets/sidebar/${icon}.svg" width="34" height="34" alt=""></span><div class="service-card-copy"><h3>${escapeHTML(service.label)}</h3><p>${escapeHTML(meta.description)}</p><span class="service-unit">${escapeHTML(unitLabel)}</span></div><div class="service-card-actions"><span class="state-pill ${stopped ? "stopped" : ""}"><span class="pulse-dot"></span>${escapeHTML(service.stateLabel || service.state)}</span><div class="service-controls">${edit}${controls}</div></div></article>`;
     }).join("");
+    window.LiteCPCoturn?.mountService();
   }
 
   function renderActivity() {
@@ -971,7 +973,7 @@
     if(migrationRoute)page="migrations";
     if(emailRoute)page="email";
     if(settingsRoute)page="settings";
-    const allowed = ["dashboard", "websites", "file-manager", "files", "databases", "email", "services", "backups", "firewall", "logs", "terminal", "settings", "migrations", "extensions", "security", "waf", "server-waf", "website-waf", "website-backups", "website-cron", "website-ftp", "website-ssl", "website-resource-limits", "website-traffic", "website-dns", "website-redis", "php-settings", "website-node", "website-python", "website-ruby", "security-dashboard", "self-hosted-captcha", "file-integrity", "brute-force", "two-factor", "analytics", "disk-usage", "live-process", "activities", "api-access", "documentation", "applications", "system-updates"];
+    const allowed = ["dashboard", "websites", "file-manager", "files", "databases", "email", "services", "coturn", "backups", "firewall", "logs", "terminal", "settings", "migrations", "extensions", "security", "waf", "server-waf", "website-waf", "website-backups", "website-cron", "website-ftp", "website-ssl", "website-resource-limits", "website-traffic", "website-dns", "website-redis", "php-settings", "website-node", "website-python", "website-ruby", "security-dashboard", "self-hosted-captcha", "file-integrity", "brute-force", "two-factor", "analytics", "disk-usage", "live-process", "activities", "api-access", "documentation", "applications", "system-updates"];
     if (!allowed.includes(page) && !["hosting", "hosting-php", "hosting-terminal", "hosting-accounts", "ssh-port", "panel-port", "operations"].includes(page)) page = hosting ? "hosting" : "dashboard";
     $$("[data-page-view]").forEach(view => view.classList.toggle("active", view.dataset.pageView === page));
     $$("[data-page]").forEach(link => {
@@ -1003,6 +1005,7 @@
     }
     if (page === "databases") loadDatabaseSizes();
     if (route === "settings" || route === "settings/password") loadPasswordSecondFactor();
+    window.LiteCPCoturn?.navigate(page);
     window.LiteCPTerminals?.navigate(page);
     if (hosting) {
       window.LiteCP.syncWebsiteTraffic?.();

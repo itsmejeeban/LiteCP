@@ -39,6 +39,15 @@ func (a *App) environmentInventory(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, software{spec.name, value, err == nil})
 	}
+	if a.system.supportsCoturn() {
+		version, installed, err := coturnPackage(r.Context(), a.system.os.ID)
+		if err != nil {
+			version = "Unavailable"
+		} else if !installed {
+			version = "Not installed"
+		}
+		items = append(items, software{"Coturn", version, installed})
+	}
 	images := map[string][]string{}
 	imageStatus := "Checked"
 	output, err := a.system.applicationHostCommand(r.Context(), 10*time.Second, "podman", "images", "--format", "{{.Repository}}:{{.Tag}}")
