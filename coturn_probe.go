@@ -16,7 +16,13 @@ import (
 // Test a pair of authenticated UDP allocations, not just STUN reachability.
 // Only an address returned by the local server in a signed Allocate response
 // and matching the configured public IP and relay range can become a peer.
-func probeCoturn(ctx context.Context, cfg coturnConfig, username, password string) error {
+func checkCoturnRelay(ctx context.Context, cfg coturnConfig, username, password string, checks coturnReport) (failure error) {
+	stage := checkAuthentication
+	defer func() {
+		if failure != nil {
+			checks.fail(stage, failure.Error())
+		}
+	}()
 	ip := net.ParseIP(cfg.ListenIP).To4()
 	public := net.ParseIP(cfg.PublicIP).To4()
 	if ip == nil || ip.IsUnspecified() || public == nil || username == "" || password == "" || cfg.Realm == "" {
@@ -26,6 +32,7 @@ func probeCoturn(ctx context.Context, cfg coturnConfig, username, password strin
 	defer cancel()
 	var pair [2]turnProbeClient
 	for i := range pair {
+		stage = checkAuthentication
 		c := &pair[i]
 		conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: ip}, &net.UDPAddr{IP: ip, Port: cfg.Port})
 		if err != nil {
@@ -38,8 +45,15 @@ func probeCoturn(ctx context.Context, cfg coturnConfig, username, password strin
 			conn.Close()
 		}()
 		if err := c.allocate(cfg.Realm, username, password); err != nil {
+			var code turnAuthenticatedError
+			if errors.As(err, &code) {
+				checks.pass(checkAuthentication, "Coturn required credentials and authenticated the request.")
+				stage = checkAllocation
+			}
 			return err
 		}
+		checks.pass(checkAuthentication, "Anonymous allocation was denied and the signed response verified.")
+		stage = checkAllocation
 		defer c.send(turnRefresh, turnAttr{turnLifetime, []byte{0, 0, 0, 0}})
 		addr := c.relay
 		if len(addr) != 8 || addr[0] != 0 || addr[1] != 1 ||
@@ -54,11 +68,15 @@ func probeCoturn(ctx context.Context, cfg coturnConfig, username, password strin
 	if bytes.Equal(pair[0].relay, pair[1].relay) {
 		return errors.New("Coturn did not allocate two distinct relay addresses.")
 	}
+	checks.pass(checkAllocation, "Both UDP allocations advertised distinct ports on the configured public IPv4 address.")
+	stage = checkPermissions
 	for i := range pair {
 		if _, err := pair[i].request(turnPermission, turnAttr{turnPeer, pair[1-i].relay}); err != nil {
-			return errors.New("Coturn did not permit traffic between the two test allocations. Check the relay peer policy.")
+			return errors.New("Coturn did not permit traffic between the two test allocations. Check the relay peer policy for a conflicting address range and verify that the panel upgrade completed.")
 		}
 	}
+	checks.pass(checkPermissions, "Both authenticated allocations granted permission to the other relay.")
+	stage = checkRelay
 	for i := range pair {
 		from, to := &pair[i], &pair[1-i]
 		token := make([]byte, 32)
@@ -73,12 +91,15 @@ func probeCoturn(ctx context.Context, cfg coturnConfig, username, password strin
 			return errors.New("Relay traffic did not return as expected. Check UDP relay ports and NAT hairpin routing if behind a router.")
 		}
 	}
+	checks.pass(checkRelay, "Both allocations received the expected data from the other relay.")
 	return nil
 }
 
 // Wire values for the limited STUN/TURN subset used here (RFC 8489, RFC 8656).
 const (
 	turnCookie     = 0x2112a442
+	turnBinding    = 0x0001
+	turnMapped     = 0x0020
 	turnAllocate   = 0x0003
 	turnRefresh    = 0x0004
 	turnPermission = 0x0008
@@ -107,6 +128,17 @@ type turnProbeClient struct {
 	key, relay []byte
 }
 
+// A verified quota or capacity error means authentication succeeded
+// even though Coturn could not allocate the relay.
+type turnAuthenticatedError int
+
+func (code turnAuthenticatedError) Error() string {
+	if code == 486 {
+		return "The TURN allocation quota was reached. Check concurrent users and active allocations."
+	}
+	return "Coturn has insufficient capacity. Check the relay port range and available sockets."
+}
+
 func (c *turnProbeClient) allocate(realm, username, password string) error {
 	udp := turnAttr{turnTransport, []byte{17, 0, 0, 0}}
 	ttl := turnAttr{turnLifetime, []byte{0, 0, 0, 60}}
@@ -129,7 +161,11 @@ func (c *turnProbeClient) allocate(realm, username, password string) error {
 	c.auth = []turnAttr{{turnUser, []byte(username)}, {turnRealm, []byte(realm)}, {turnNonce, challenge[turnNonce]}}
 	response, err := c.request(turnAllocate, udp, ttl)
 	if err != nil {
-		return errors.New("Authenticated TURN allocation failed. Check credentials, quotas and available relay ports.")
+		var code turnAuthenticatedError
+		if errors.As(err, &code) {
+			return err
+		}
+		return errors.New("Authenticated TURN allocation failed. Check the shared secret, realm and server clock.")
 	}
 	c.relay = response[turnRelay]
 	return nil
@@ -170,6 +206,18 @@ func (c *turnProbeClient) receive(kind uint16, tx, key []byte) (map[uint16][]byt
 	n, err := c.conn.Read(buf[:])
 	if err != nil {
 		return nil, err
+	}
+	if kind == turnAllocate|0x0100 && len(key) > 0 && n >= 20 && binary.BigEndian.Uint16(buf[:]) == turnAllocate|0x0110 {
+		verified, err := readTurnPacket(buf[:n], turnAllocate|0x0110, tx, key)
+		if code := verified[turnError]; err == nil && len(code) >= 4 {
+			if code[2] == 4 && code[3] == 86 {
+				return nil, turnAuthenticatedError(486)
+			}
+			if code[2] == 5 && code[3] == 8 {
+				return nil, turnAuthenticatedError(508)
+			}
+		}
+		return nil, errors.New("TURN authentication failed")
 	}
 	return readTurnPacket(buf[:n], kind, tx, key)
 }

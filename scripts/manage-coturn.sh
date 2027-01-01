@@ -100,8 +100,62 @@ exec /usr/bin/systemctl try-restart coturn.service
 HOOK
   install -m 0644 "$job/unit" "$unit"
   install -m 0755 "$job/hook" "$hook"
-  if command -v restorecon >/dev/null; then restorecon "$unit" "$hook" "$root" "$root/turnserver.conf" "$root/settings.json"; fi
+  if command -v restorecon >/dev/null; then restorecon "$unit" "$hook" "$root" "$root/settings.json"; fi
   systemctl daemon-reload
+}
+
+# Coturn defaults have changed independently across releases. Match whole
+# options from this build, not sub-options like --cli-ip or --dtls-cert-file.
+# Older binaries can return nonzero for help. Use the short help path.
+prepare_config() {
+  local input=$1 help flags=''
+  stage policy
+  help=$(timeout 10 /usr/bin/turnserver -h 2>&1 || :)
+  if ! grep -Eq '^[[:space:]]*--dtls([[:space:]=]|$)' <<<"$help" &&
+     grep -Eq '^[[:space:]]*--no-dtls([[:space:]=]|$)' <<<"$help"; then
+    flags+='no-dtls '
+  fi
+  if ! grep -Eq '^[[:space:]]*--cli([[:space:]=]|$)' <<<"$help"; then
+    grep -Eq '^[[:space:]]*--no-cli([[:space:]=]|$)' <<<"$help" || return 1
+    flags+='no-cli'
+  fi
+  awk -v flags="$flags" '
+    $0 == "no-cli" || $0 == "no-dtls" { next }
+    $0 == "no-tcp-relay" {
+      n=split(flags, a, " ")
+      for(i=1; i<=n; i++) print a[i]
+    }
+    {print}
+  ' "$input" > "$job/candidate.conf"
+  if grep -Eq '^(no-auth|allow-loopback-peers|cli|dtls|allowed-peer-ip)(=|$)|^denied-peer-ip=::-' "$job/candidate.conf"; then
+    return 1
+  fi
+  grep -Fxq 'use-auth-secret' "$job/candidate.conf"
+  grep -Eq '^static-auth-secret=[a-zA-Z0-9_-]{43}$' "$job/candidate.conf"
+  grep -Fxq 'denied-peer-ip=::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' "$job/candidate.conf"
+  stage service
+}
+
+replace_config() {
+  local tmp
+  tmp=$(mktemp "$root/.turnserver.XXXXXXXX") || return 1
+  if ! install -m 0600 "$1" "$tmp" || ! mv -fT "$tmp" "$root/turnserver.conf"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if command -v restorecon >/dev/null; then restorecon "$root/turnserver.conf"; fi
+}
+
+restore_policy() {
+  # Changes to the ACL must never change boot state or enable a stopped relay.
+  trap - EXIT
+  if ! replace_config "$job/before.conf"; then
+    stage rollback
+  elif [[ $active == yes ]]; then
+    # A failed candidate can trip the unit start limit before verification ends.
+    systemctl reset-failed coturn.service || :
+    systemctl restart coturn.service && systemctl is-active --quiet coturn.service || stage rollback
+  fi
 }
 
 verify() {
@@ -146,6 +200,7 @@ recover() {
       rmdir "$root" 2>/dev/null || :
     fi
   else
+    if [[ -f $job/before.conf ]]; then replace_config "$job/before.conf" || failed=1; fi
     if [[ -f $job/old.unit ]]; then
       install -m 0644 "$job/old.unit" "$unit" || failed=1
       install -m 0755 "$job/old.hook" "$hook" || failed=1
@@ -171,7 +226,7 @@ main() {
   case "$ID" in ubuntu) account=turnserver;; almalinux) account=coturn;; *) exit 1;; esac
   exec 9>/run/litecp-coturn.lock
   flock -n 9
-  [[ ! -L $root && ! -L $unit && ! -L $hook && ! -d $unit.d ]]
+  [[ ! -L $root && ! -L $root/settings.json && ! -L $root/turnserver.conf && ! -L $unit && ! -L $hook && ! -d $unit.d ]]
   active=no enabled=no fresh=no
   if [[ -e $root/settings.json ]]; then
     grep -Fxq "$marker" "$unit"
@@ -185,6 +240,28 @@ main() {
   fi
   stage service
   case "$action" in
+    repair)
+      stage policy
+      installed
+      cmp -s "$root/settings.json" "$job/settings.json"
+      cmp -s "$root/turnserver.conf" "$job/before.conf"
+      prepare_config "$job/turnserver.conf"
+      if ! cmp -s "$job/candidate.conf" "$job/before.conf"; then
+        # Verify the exact service state before touching its live configuration.
+        case "$(systemctl show -p ActiveState --value coturn.service)" in
+          active) [[ $enabled == yes ]]; active=yes;;
+          inactive|failed) active=no;;
+          *) exit 1;;
+        esac
+        trap restore_policy EXIT
+        replace_config "$job/candidate.conf"
+        if [[ $active == yes ]]; then
+          stage verify
+          systemctl restart coturn.service
+          verify
+        fi
+      fi
+      ;;
     install|configure)
       [[ $host =~ ^[a-zA-Z0-9.-]+$ && $host != *..* && $host == *.* ]]
       [[ $cert == "/etc/letsencrypt/live/$host" || $cert =~ ^/etc/letsencrypt/live/litecp-panel-[a-f0-9]{64}$ ]]
@@ -197,21 +274,25 @@ main() {
       fi
       trap recover EXIT
       install -d -m 0700 "$root"
-      install -m 0600 "$job/turnserver.conf" "$root/turnserver.conf"
       install -m 0600 "$job/settings.json" "$root/settings.json"
       # Block package post-install auto-start until our authenticated
       # unit and private files are in place, including on Ubuntu.
       write_unit
+      if [[ $action == install ]]; then package; fi
+      prepare_config "$job/turnserver.conf"
+      replace_config "$job/candidate.conf"
       if [[ $action == install ]]; then
-        package
         touch "$root/enabled"
         systemctl enable coturn.service
       fi
       if [[ $action == install || $active == yes ]]; then systemctl restart coturn.service; verify; fi
       ;;
     update)
+      cp "$root/turnserver.conf" "$job/before.conf"
       trap recover EXIT
       package
+      prepare_config "$job/before.conf"
+      replace_config "$job/candidate.conf"
       systemctl daemon-reload
       if [[ $active == yes ]]; then systemctl restart coturn.service; verify
       else systemctl stop coturn.service; fi

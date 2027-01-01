@@ -163,6 +163,8 @@ func (c coturnConfig) render(secret string) (string, error) {
 	if c.ListenIP != c.PublicIP {
 		external += "/" + c.ListenIP
 	}
+	// The worker adds negative CLI/DTLS flags only for older packages.
+	// Coturn treats :: as a wildcard across address families. Begin at ::1.
 	// TCP/TLS client transports use UDP relay allocations. Disable RFC 6062
 	// TCP peers and DTLS. Never allow peers on local infrastructure networks.
 	return fmt.Sprintf(`# Managed by LiteCP
@@ -180,8 +182,6 @@ fingerprint
 stale-nonce=600
 total-quota=%d
 user-quota=12
-no-dtls
-no-cli
 no-tcp-relay
 no-dynamic-ip-list
 no-dynamic-realms
@@ -197,7 +197,7 @@ denied-peer-ip=192.0.0.0-192.0.0.255
 denied-peer-ip=192.168.0.0-192.168.255.255
 denied-peer-ip=198.18.0.0-198.19.255.255
 denied-peer-ip=224.0.0.0-255.255.255.255
-denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 cert=/run/litecp-coturn/fullchain.pem
 pkey=/run/litecp-coturn/privkey.pem
 pidfile=/tmp/turnserver.pid

@@ -99,7 +99,7 @@ func (a *App) coturnAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "The installation state has changed. Refresh Coturn and try again.")
 		return
 	}
-	if (req.Action == "test" || req.Action == "start" || req.Action == "restart") && !coturnEnabled(r.Context()) {
+	if (req.Action == "start" || req.Action == "restart") && !coturnEnabled(r.Context()) {
 		writeError(w, 409, "Enable Coturn before running this action.")
 		return
 	}
@@ -109,7 +109,7 @@ func (a *App) coturnAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := a.coturnAction(r.Context(), req, saved)
 	outcome := "success"
-	if err != nil {
+	if err != nil || result["passed"] == false {
 		outcome = "failed"
 	}
 	_ = a.store.AddActivity("Coturn "+req.Action, "Panel owner requested a Coturn action.", outcome)
@@ -143,11 +143,9 @@ func (a *App) coturnAction(ctx context.Context, req coturnRequest, saved *coturn
 			result["username"], result["password"], result["expiresAt"] = user, password, expiry
 			return result, nil
 		}
-		if err := probeCoturn(ctx, *saved, user, password); err != nil {
-			return nil, err
-		}
-		result["message"] = "Authenticated UDP relay traffic passed in both directions from this server. Test off-network clients separately."
-		return result, nil
+		udp, tcp, tls := coturnListeners(ctx, *saved)
+		checks := runCoturnDiagnostics(ctx, *saved, user, password, udp, tcp, tls, nil)
+		return coturnTestResult(checks), nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.New("Coturn request cancelled.")
@@ -277,4 +275,66 @@ func coturnPortConflict(c coturnConfig, sockets, pid string) error {
 		}
 	}
 	return nil
+}
+
+func coturnTestResult(checks coturnReport) map[string]any {
+	passed := len(checks) > 0
+	for _, check := range checks {
+		if check.Status != "passed" {
+			passed = false
+			break
+		}
+	}
+	message := "All server-side checks passed. Test a relay-only call from separate networks to verify external reachability."
+	if !passed {
+		message = "Some checks did not pass. Review each result below and retry."
+	}
+	return map[string]any{"checks": checks, "passed": passed, "message": message}
+}
+
+// Verify that the active managed service owns the listeners. A different
+// process bound to the configured port must not receive a TURN auth attempt.
+func coturnListeners(ctx context.Context, cfg coturnConfig) (udp, tcp, tls bool) {
+	state, err := runCommand(ctx, 4*time.Second, "systemctl", "is-active", coturnUnit)
+	if err != nil || state != "active" {
+		return
+	}
+	pid := coturnMainPID(ctx)
+	if pid == "" || !coturnLocalAddress(cfg.ListenIP) {
+		return
+	}
+	sockets, err := runCommand(ctx, 4*time.Second, "ss", "-H", "-lntup")
+	if err != nil {
+		return
+	}
+	return ownedCoturnListeners(cfg, sockets, pid)
+}
+
+func ownedCoturnListeners(cfg coturnConfig, sockets, pid string) (udp, tcp, tls bool) {
+	if pid == "" {
+		return
+	}
+	owned := make(map[string]bool)
+	foreign := make(map[string]bool)
+	for _, row := range strings.Split(sockets, "\n") {
+		fields := strings.Fields(row)
+		if len(fields) < 5 {
+			continue
+		}
+		ip, port, err := net.SplitHostPort(fields[4])
+		if err != nil || ip != cfg.ListenIP {
+			continue
+		}
+		key := fields[0] + ":" + port
+		if strings.Contains(row, "pid="+pid+",") {
+			owned[key] = true
+		} else {
+			foreign[key] = true
+		}
+	}
+	has := func(proto string, port int) bool {
+		key := proto + ":" + strconv.Itoa(port)
+		return owned[key] && !foreign[key]
+	}
+	return has("udp", cfg.Port), has("tcp", cfg.Port), has("tcp", cfg.TLSPort)
 }

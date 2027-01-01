@@ -35,6 +35,31 @@ For production, use **Reveal secret** only on a trusted administrator device. St
 - **Update** upgrades the package. Updating or saving settings keeps a disabled service disabled. Restarting a running service interrupts active calls.
 - **Uninstall** removes the package, managed settings, secret, renewal hook, and LiteCP-managed firewall rules. Reinstallation generates a new secret.
 - Relay statistics estimate active allocations from UDP sockets. Traffic counters show bytes since startup when systemd IP accounting is available. Refresh to review service state and recent filtered journal entries.
-- **Test Connection** creates two authenticated UDP allocations, grants peer permissions and checks data in both directions. A NAT gateway that lacks loopback support can fail this server-side test. A successful local test cannot confirm an external client's network path. Check provider rules and test UDP, TCP and TLS separately from an external client.
+
+## Upgrading from 9.0.23
+
+Schedule a maintenance window for active calls. During a panel upgrade, LiteCP compares the saved private configuration with the complete managed template. It replaces the IPv6 wildcard lower bound with `::1` and retains all IPv4 deny ranges. This avoids matching public IPv4 peers under [Coturn's address comparison rules](https://github.com/coturn/coturn/blob/4.19.2/src/client/ns_turn_ioaddr.c#L447-L537). The existing secret, certificate files, firewall rules, addresses, realm and ports stay in place. No uninstall or manual save is required.
+
+LiteCP checks the installed binary's advertised options. Older builds require explicit disabling of the CLI and DTLS. Newer builds make the [CLI](https://github.com/coturn/coturn/releases/tag/4.10.0) and [DTLS listeners](https://github.com/coturn/coturn/releases/tag/4.17.0) opt-in. LiteCP leaves both off.
+
+Only a changed, running relay restarts. LiteCP verifies the daemon owns the configured sockets and presents a trusted certificate for the hostname. On failure it restores the previous file, attempts to restart the previous service and reports the upgrade failure. If recovery itself fails, consult the update journal immediately for the root-only temporary recovery path. Its contents expire at reboot. The updater refuses to overwrite unexpected edits. Review such edits privately before retrying.
+
+## Reading Test Connection results
+
+Open **Server Environment → Coturn → Test Connection**. The panel shows green for a pass, red for a failure and gray for a skipped check. Testing does not change settings, open ports or start the service.
+
+| Check | What to review if it fails |
+| --- | --- |
+| Coturn service | Confirm the service is running and owns its local listeners. |
+| STUN over UDP | Check the listening address and UDP port for a valid Binding response. |
+| TURN authentication | Anonymous allocation must be denied. Check the realm, server clock and shared secret if authenticated requests fail. |
+| UDP relay allocation | Check quotas, available ports and the advertised public IP. The test needs two distinct allocations. |
+| Peer permissions | Check that the panel upgrade finished and no conflicting deny range covers the public relay IP. Keep private-network restrictions in place. |
+| Bidirectional relay traffic | Check the relay port range and NAT loopback. Each allocation must receive the other allocation's test data. |
+| TCP connectivity | Confirm the TCP listener answers a STUN Binding request. |
+| TLS connectivity | Check TLS negotiation and the Binding response over TLS. |
+| SSL certificate | Verify the hostname, chain, validity period and system clock. |
+
+A successful server-side test cannot establish Internet reachability. Use the [live verification checklist](coturn-verification.md) for a relay-only call over Wi-Fi and mobile data.
 
 See the [Coturn server manual](https://manpages.ubuntu.com/manpages/jammy/man1/turnserver.1.html) and the [TURN specification](https://www.rfc-editor.org/rfc/rfc8656.html) for protocol details.

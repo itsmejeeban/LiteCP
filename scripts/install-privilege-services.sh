@@ -95,4 +95,10 @@ install -m 0755 "$source_dir/scripts/renew-ftps-tls.sh" /etc/letsencrypt/renewal
 if ! python3 -I /usr/local/lib/litecp/sync-ftps-tls.py; then
   echo 'Warning: FTPS certificate synchronization failed. Review the FTPS service before retrying.' >&2
 fi
+# The 9.0.23 panel runs its embedded updater but invokes this candidate
+# script after stopping the panel. Both update paths build next-litecp.
+if [[ -n ${LITECP_SERVICE_BACKUP_DIR:-} && -f /etc/litecp/coturn/settings.json ]]; then
+  candidate="$(dirname -- "$recovery")/next-litecp"
+  "$candidate" repair-coturn
+fi
 echo "Privilege-separated service units installed. Previous units retained in $recovery"

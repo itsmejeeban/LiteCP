@@ -92,8 +92,11 @@
 
   function integration() {
     return `<div><article class="panel">
-      <div class="panel-head"><div><h2>Application integration</h2><p>Test Connection checks authenticated UDP relay traffic from this server.</p></div>
-      ${button("test", "Test Connection", !state.enabled || !state.running)}</div>
+      <div class="panel-head"><div><h2>Connection checks</h2><p>Test the saved settings from this server. Verify external access separately with a relay-only call between Wi-Fi and mobile data.</p></div>
+      ${button("test", "Test Connection")}</div>
+      <div class="coturn-diagnostics" role="status" aria-atomic="true"></div>
+      </article>
+      <article class="panel"><div class="panel-head"><h2>Application integration</h2></div>
       <div class="settings-body">
         <p class="coturn-note">ICE server URLs for your WebRTC application</p>
         <pre class="coturn-output">${esc((state.urls || []).join("\n"))}</pre>
@@ -107,6 +110,26 @@
       <article class="panel"><div class="panel-head"><h2>Recent logs</h2></div>
       <div class="settings-body"><pre class="coturn-output" tabindex="0">${esc((state.logs || []).join("\n") || "No recent log entries.")}</pre></div></article>
     </div>`;
+  }
+
+  function showChecks(result) {
+    const checks = result.checks;
+    const labels = {passed: "Passed", failed: "Failed", skipped: "Skipped"};
+    if (!Array.isArray(checks) || !checks.length ||
+        checks.some(check => !check?.label || !Object.hasOwn(labels, check.status))) {
+      throw new Error("No valid check results received. Refresh Coturn and try again.");
+    }
+    const passed = checks.filter(check => check.status === "passed").length;
+    const success = passed === checks.length;
+    const summary = `${passed} of ${checks.length} checks passed`;
+    const rows = checks.map(({label, status, message}) => `<li>
+      <span class="coturn-outcome ${status}">${labels[status]}</span>
+      <div><strong>${esc(label)}</strong>${message ? `<small>${esc(message)}</small>` : ""}</div>
+    </li>`).join("");
+    page.querySelector(".coturn-diagnostics").innerHTML = `<strong>${summary}</strong>
+      ${result.message ? `<small>${esc(result.message)}</small>` : ""}
+      <ul>${rows}</ul>`;
+    cp.showToast("Coturn", summary, success ? "success" : "error");
   }
 
   function renderPanel() {
@@ -215,8 +238,15 @@
         dismissOnNavigation: true
       })) return;
       if (request !== revision || !owner()) return;
-      card.inert = page.inert = true;
-      if (route === "coturn") notify(action === "install" ? "Installing Coturn and dependencies. This may take several minutes." : action ? "Working on your request…" : "Checking Coturn…");
+      if (action === "test") {
+        // Leave the live region and keyboard focus available during the test.
+        notify("");
+        page.querySelector(".coturn-diagnostics").textContent = "Running connection checks…";
+        page.querySelector('[data-coturn="test"]').setAttribute("aria-disabled", "true");
+      } else {
+        card.inert = page.inert = true;
+        if (route === "coturn") notify(action === "install" ? "Installing Coturn and dependencies. This may take several minutes." : action ? "Working on your request…" : "Checking Coturn…");
+      }
       let message = "";
       if (action) {
         const result = await cp.api(endpoint, {method:"POST", body});
@@ -226,12 +256,8 @@
           reveal(action, result);
           return;
         }
+        if (action === "test") return showChecks(result);
         message = result.message || "Coturn request completed.";
-        if (action === "test") {
-          notify(message);
-          cp.showToast("Coturn", message);
-          return;
-        }
       }
       const next = await cp.api(route === "services" ? endpoint + "?summary=1" : endpoint);
       if (request !== revision || !owner()) return;
@@ -241,11 +267,16 @@
     } catch (error) {
       if (request !== revision || !owner()) return;
       if (error.status === 401) cp.handleError(error);
-      else notify(error.message || "Unable to contact the Coturn service.", true);
+      else if (action === "test") {
+        const message = error.message || "Unable to contact Coturn. Check the service and retry.";
+        page.querySelector(".coturn-diagnostics").innerHTML = `<strong class="coturn-check-error">Connection test failed</strong><small>${esc(message)}</small>`;
+        cp.showToast("Coturn", message, "error");
+      } else notify(error.message || "Unable to contact the Coturn service.", true);
     } finally {
       if (request === revision) {
         pending = false;
         card.inert = page.inert = false;
+        if (action === "test") page.querySelector('[data-coturn="test"]')?.removeAttribute("aria-disabled");
         mountService();
       }
     }
@@ -271,7 +302,7 @@
     }
     if (action === "refresh") return run();
     if (!managed()) return;
-    if (!state.enabled && ["start","restart","test"].includes(action)) return;
+    if (!state.enabled && ["start","restart"].includes(action)) return;
     if (["start","stop","restart","enable","disable","update","uninstall","test","credentials","secret"].includes(action)) return run({action});
   }
 

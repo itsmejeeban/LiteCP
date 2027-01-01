@@ -9,6 +9,11 @@ import unittest
 WORKER = Path(__file__).with_name("manage-coturn.sh").read_text(encoding="utf-8")
 STUBS = r'''
 flock() { :; }
+timeout() {
+  [[ $* == "10 /usr/bin/turnserver -h" && -f package ]] || exit 71
+  cat help >&2
+  return 1
+}
 id() { echo 77; }
 getent() { :; }
 restorecon() { :; }
@@ -18,12 +23,15 @@ install() {
 systemctl() {
   echo "$*" >> calls
   case "$1" in
-    restart|start) [[ -f $root/enabled ]] && touch active;;
+    restart|start)
+      if [[ -f fail_start ]]; then rm -f active fail_start; return 1; fi
+      [[ -f $root/enabled ]] && touch active;;
+    show) if [[ -f active ]]; then echo active; else echo inactive; fi;;
     stop) rm -f active;;
     disable) rm -f autostart; if [[ $2 == --now ]]; then rm -f active; fi;;
     enable) touch autostart;;
     is-active) [[ -f active ]];;
-    daemon-reload) :;;
+    daemon-reload|reset-failed) :;;
     *) exit 87;;
   esac
 }
@@ -44,6 +52,14 @@ apt-get() { echo "$*" >> calls; if [[ $1 == install ]]; then touch package; fi; 
 dnf() { echo "$*" >> calls; if [[ $* == *' coturn' ]]; then touch package; fi; }
 '''
 
+MODERN = "  --dtls    opt in\n  --cli   opt in\n"
+LEGACY = "  --no-dtls   disable\n  --no-cli   disable\n  --cli-ip=<IP>\n  --dtls-cert-file=x\n"
+BASE = ("# Managed by LiteCP\nuse-auth-secret\nstatic-auth-secret=" + "x"*43 +
+        "\nno-tcp-relay\ndenied-peer-ip=10.0.0.0-10.255.255.255\n"
+        "denied-peer-ip=::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n")
+OLD = BASE.replace("::1-", "::-").replace("no-tcp-relay", "no-dtls\nno-cli\nno-tcp-relay")
+
+
 class CoturnWorker(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -52,7 +68,8 @@ class CoturnWorker(unittest.TestCase):
         self.job = self.root / ".coturn-fixture"
         self.job.mkdir()
         (self.job / "settings.json").write_text("{}")
-        (self.job / "turnserver.conf").write_text("initial")
+        (self.job / "turnserver.conf").write_bytes(BASE.encode())
+        (self.root / "help").write_bytes(MODERN.encode())
         self.managed = self.root / "etc/litecp/coturn"
         for name in ("run", "etc/systemd/system", "etc/letsencrypt/renewal-hooks/deploy", "etc/letsencrypt/live/turn.example.test"):
             (self.root / name).mkdir(parents=True)
@@ -89,10 +106,10 @@ class CoturnWorker(unittest.TestCase):
         self.assertTrue((self.root/"autostart").exists())
         self.action("start")
         self.action("restart")
-        (self.job/"turnserver.conf").write_text("changed")
+        (self.job/"turnserver.conf").write_bytes((BASE+"realm=changed.test\n").encode())
         (self.root/"fail_verify").touch()
         self.action("configure",fail=True)
-        self.assertEqual((self.managed/"turnserver.conf").read_text(),"initial")
+        self.assertEqual((self.managed/"turnserver.conf").read_text(),BASE)
         self.assertTrue((self.root/"active").exists())
         (self.root/"fail_verify").unlink()
         self.action("disable")
@@ -100,13 +117,88 @@ class CoturnWorker(unittest.TestCase):
         self.action("update")
         self.assertFalse((self.root/"active").exists())
         self.assertFalse((self.root/"autostart").exists())
-        self.assertEqual((self.managed/"turnserver.conf").read_text(),"changed")
+        self.assertEqual((self.managed/"turnserver.conf").read_text(),BASE+"realm=changed.test\n")
         self.action("enable")
         self.assertTrue((self.root/"active").exists())
         self.action("uninstall")
         self.assertFalse((self.root/"package").exists())
         self.assertFalse(self.managed.exists())
         self.assertFalse((self.root/"active").exists())
+
+    def prepare_upgrade(self):
+        self.system,self.version = "almalinux","10.0"
+        self.action("install")
+        self.conf = self.managed/"turnserver.conf"
+        self.conf.write_bytes(OLD.encode())
+        (self.job/"before.conf").write_bytes(OLD.encode())
+        (self.root/"calls").write_text("")
+
+    def test_upgrade_and_retry(self):
+        self.prepare_upgrade()
+        kept = [self.managed/"settings.json", self.root/"etc/systemd/system/coturn.service",
+                self.root/"etc/letsencrypt/renewal-hooks/deploy/litecp-coturn"]
+        before = [p.read_bytes() for p in kept]
+        self.action("repair")
+        self.assertEqual(self.conf.read_text(),BASE)
+        self.assertEqual([p.read_bytes() for p in kept],before)
+        (self.job/"before.conf").write_bytes(self.conf.read_bytes())
+        self.action("repair")
+        self.assertEqual((self.root/"calls").read_text().count("restart coturn.service"),1)
+
+    def test_invalid_candidate_keeps_service(self):
+        self.prepare_upgrade()
+        for change in ("no-auth\n", "allow-loopback-peers\n", "cli\n", "allowed-peer-ip=10.0.0.1\n"):
+            (self.job/"turnserver.conf").write_bytes((BASE+change).encode())
+            self.action("repair",fail=True)
+            self.assertEqual(self.conf.read_text(),OLD)
+            self.assertNotIn("restart", (self.root/"calls").read_text())
+
+    def test_upgrade_rollback(self):
+        self.prepare_upgrade()
+        for name in ("fail_start","fail_verify"):
+            with self.subTest(name=name):
+                (self.root/name).touch()
+                self.action("repair", fail=True)
+                self.assertEqual(self.conf.read_text(), OLD)
+                self.assertTrue((self.root/"active").exists())
+                self.assertTrue((self.root/"autostart").exists())
+
+    def test_unexpected_edits(self):
+        self.prepare_upgrade()
+        self.conf.write_bytes((OLD+"no-auth\n").encode())
+        self.action("repair", fail=True)
+        self.assertEqual(self.conf.read_text(),OLD+"no-auth\n")
+        self.assertNotIn("restart", (self.root/"calls").read_text())
+
+    def test_preserve_disabled_and_stopped(self):
+        self.prepare_upgrade()
+        self.action("stop")
+        self.action("repair")
+        self.assertTrue((self.root/"autostart").exists())
+        self.assertFalse((self.root/"active").exists())
+        self.action("disable")
+        self.conf.write_bytes(OLD.encode())
+        self.action("repair")
+        self.assertFalse((self.root/"active").exists())
+        self.assertFalse((self.root/"autostart").exists())
+        self.assertEqual(self.conf.read_text(),BASE)
+
+    def test_package_options(self):
+        self.system,self.version = "ubuntu","22.04"
+        (self.root/"help").write_bytes(LEGACY.encode())
+        self.action("install")
+        conf = self.managed/"turnserver.conf"
+        self.assertEqual(conf.read_text(),OLD.replace("::-","::1-"))
+        (self.root/"help").write_bytes(b" --no-dtls   disable\n --cli  enable\n")
+        self.action("update")
+        self.assertIn("\nno-dtls\n",conf.read_text())
+        self.assertNotIn("no-cli",conf.read_text())
+        (self.root/"help").write_bytes(MODERN.encode())
+        self.action("update")
+        self.assertEqual(conf.read_text(),BASE)
+        (self.root/"help").write_bytes(b" --cli-ip=something\n")
+        self.action("configure",fail=True)
+        self.assertEqual(conf.read_text(),BASE)
 
     def test_ubuntu(self):
         self.lifecycle("ubuntu","24.04","universe","turnserver")

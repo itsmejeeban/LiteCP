@@ -29,23 +29,43 @@ func readCoturnConfig(root string) (*coturnConfig, error) {
 // Use a single, root-only source of truth for the long-term shared secret.
 // A modified configuration must not silently issue invalid credentials.
 func readCoturnSecret(root string, c coturnConfig) (string, error) {
+	secret, _, err := readManagedCoturn(root, c)
+	return secret, err
+}
+
+func readManagedCoturn(root string, c coturnConfig) (string, []byte, error) {
 	unavailable := errors.New("Cannot verify the private Coturn configuration. Check file permissions and managed settings.")
 	path := filepath.Join(root, "turnserver.conf")
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || fi.Size() > 65536 {
-		return "", unavailable
+		return "", nil, unavailable
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", unavailable
+		return "", nil, unavailable
 	}
 	_, tail, found := strings.Cut(string(data), "\nstatic-auth-secret=")
 	secret, _, _ := strings.Cut(tail, "\n")
 	expected, err := c.render(secret)
-	if !found || err != nil || expected != string(data) {
-		return "", unavailable
+	if !found || err != nil || !matchesManagedCoturn(string(data), expected) {
+		return "", nil, unavailable
 	}
-	return secret, nil
+	return secret, data, nil
+}
+
+// Compare the entire generated file, including the secret, before using it.
+// Recognize only the exact old generator or supported flag combinations.
+func matchesManagedCoturn(actual, expected string) bool {
+	for _, flags := range []string{"", "no-dtls\n", "no-cli\n", "no-dtls\nno-cli\n"} {
+		candidate := strings.Replace(expected, "\nno-tcp-relay\n", "\n"+flags+"no-tcp-relay\n", 1)
+		if actual == candidate {
+			return true
+		}
+		if flags == "no-dtls\nno-cli\n" && actual == strings.Replace(candidate, "\ndenied-peer-ip=::1-", "\ndenied-peer-ip=::-", 1) {
+			return true
+		}
+	}
+	return false
 }
 
 func coturnEnabled(ctx context.Context) bool {

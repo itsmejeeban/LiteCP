@@ -30,7 +30,7 @@
 
 ## Security and server tools
 
-- [Coturn TURN/STUN server](coturn.md)
+- [Coturn TURN/STUN server](coturn.md) and [live verification checklist](coturn-verification.md)
 - [Administrator alerts and email history](administrator-alerts.md)
 - [Panel privilege separation](privilege-separation.md)
 - [SSH port configuration](ssh-port.md) and [brute-force protection](brute-force-protection.md)

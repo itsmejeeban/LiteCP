@@ -30,7 +30,7 @@ import (
 	_ "time/tzdata"
 )
 
-var version = "9.0.23"
+var version = "9.0.24"
 var buildRevision = ""
 
 //go:embed web/*
@@ -73,6 +73,15 @@ type App struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "repair-coturn" {
+		if os.Geteuid() != 0 {
+			log.Fatal("Coturn maintenance requires root")
+		}
+		if err := repairCoturn(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "captcha-gateway" {
 		if err := runCaptchaGateway(); err != nil {
 			log.Fatal(err)

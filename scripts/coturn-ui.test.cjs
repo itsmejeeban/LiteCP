@@ -19,6 +19,8 @@ function fixture({role, demo, confirmed = true, status = {}, reply} = {}) {
   function node() {
     return {
       textContent:"", classList:{toggle() {}},
+      setAttribute(key,value){this[key]=value;},
+      removeAttribute(key){delete this[key];},
       addEventListener(type, listener) { this[type] = listener; },
       remove() {this.isConnected = false;},
       replaceChildren() {this.innerHTML = "";},
@@ -28,14 +30,15 @@ function fixture({role, demo, confirmed = true, status = {}, reply} = {}) {
   const page = node(), card = node();
   const elements = {
     '[data-page-view="coturn"]':page, "#servicesGrid":{append(item){item.isConnected = true;}},
-    ".coturn-result": node(), ".coturn-private": node(), small: node(), pre: node(), form: node()
+    ".coturn-result": node(), ".coturn-private": node(), small: node(), pre: node(), form: node(),
+    ".coturn-diagnostics":node(), '[data-coturn="test"]':node()
   };
-  const calls = [], paths = [], prompts = [], document = node();
+  const calls = [], paths = [], prompts = [], toasts = [], document = node();
   document.createElement = () => card;
   const window = node();
   window.LiteCP = {
     state:() => ({accessRole:role}), demo, escapeHTML:value=>String(value).replaceAll("<","&lt;"),
-    formatDateTime:String, formatBytes:n => n + " B", showToast(){},
+    formatDateTime:String, formatBytes:n => n + " B", showToast(...args){toasts.push(args);},
     async api(path, options) {
       paths.push(path);
       if (!options) {calls.push("GET");return state;}
@@ -50,7 +53,7 @@ function fixture({role, demo, confirmed = true, status = {}, reply} = {}) {
   const ui = window.LiteCPCoturn;
   window.LiteCP.navigate = ui.navigate;
   return {
-    page, card, elements, document, calls, paths, prompts, expire:()=>expire(),
+    page, card, elements, document, calls, paths, prompts, toasts, expire:()=>expire(),
     async open(route="coturn") {ui.navigate(route);await tick();},
     click(action, target=page) {return target.click({target:{closest:()=>({dataset:{coturn:action}})}});},
     submit(approveFirewall, changes={}) {
@@ -177,11 +180,11 @@ test("Coturn installation is optional and discloses public IP detection and repo
   assert.match(f.prompts[0],/Universe on Ubuntu.*EPEL.*AlmaLinux/);
 });
 
-test("disabled Coturn requires Enable before starting or testing and keeps configuration accessible", async () => {
+test("disabled Coturn requires Enable before starting and keeps configuration accessible", async () => {
   const f=fixture({status:{enabled:false,running:false}});
   await f.open();
   assert.match(f.page.innerHTML,/data-coturn="enable">Enable/);
-  for (const action of ["start","restart","test"]) {
+  for (const action of ["start","restart"]) {
     assert.ok(f.page.innerHTML.includes('data-coturn="'+action+'" disabled'));
     await f.click(action);
   }
@@ -192,6 +195,77 @@ test("disabled Coturn requires Enable before starting or testing and keeps confi
   await f.click("enable");
   assert.match(f.prompts[1],/automatic startup after reboot/);
   assert.deepEqual(f.calls[3],{action:"enable"});
+});
+
+test("diagnostics report a stopped relay without starting or enabling it", async () => {
+  for (const enabled of [false,true]) {
+    const f=fixture({status:{enabled,running:false},reply:()=>({checks:[
+      {id:"service",label:"Service",status:"failed",message:"Start Coturn and retry."},
+      {id:"stun",label:"STUN",status:"skipped",message:"Service unavailable."}
+    ]})});
+    await f.open();
+    assert.match(f.page.innerHTML,/data-coturn="test">Test Connection/);
+    assert.match(f.page.innerHTML,/class="coturn-diagnostics" role="status" aria-atomic="true"/);
+    await f.click("test");
+    const html=f.elements[".coturn-diagnostics"].innerHTML;
+    assert.match(html,/coturn-outcome failed">Failed/);
+    assert.match(html,/Start Coturn and retry/);
+    assert.match(html,/coturn-outcome skipped">Skipped/);
+    assert.deepEqual(f.calls,["GET",{action:"test"}]);
+    assert.equal(f.toasts.at(-1)[2],"error");
+  }
+});
+
+test("connection checks escape server data, identify individual failures and replace results on retry", async () => {
+  const checks=["Service","STUN","Authentication","Allocation","Peer permissions","Relay traffic","TCP","TLS","Certificate"]
+    .map((label,id)=>({id:String(id),label,status:"passed"}));
+  checks[4]={id:"4",label:"Peer permissions <img>",status:"failed",message:"Check the <policy>."};
+  checks[5].status="skipped";
+  const f=fixture({reply:()=>({checks,message:"<unsafe>"})});
+  await f.open();
+  const pageBefore=f.page.innerHTML;
+  await f.click("test");
+  const box=f.elements[".coturn-diagnostics"];
+  assert.match(box.innerHTML,/7 of 9 checks passed/);
+  assert.match(box.innerHTML,/Peer permissions &lt;img>/);
+  assert.match(box.innerHTML,/Check the &lt;policy>/);
+  assert.doesNotMatch(box.innerHTML,/<img>|<policy>|<unsafe>/);
+  assert.equal(f.toasts.at(-1)[2],"error");
+  checks[4]={id:"4",label:"Peer permissions",status:"passed"};
+  checks[5].status="passed";
+  await f.click("test");
+  assert.match(box.innerHTML,/9 of 9 checks passed/);
+  assert.equal(box.innerHTML.match(/coturn-outcome passed">Passed/g).length,9);
+  assert.doesNotMatch(box.innerHTML,/Check the|Failed|Skipped/);
+  assert.equal(f.toasts.at(-1)[2],"success");
+  assert.equal(f.page.innerHTML,pageBefore);
+  assert.deepEqual(f.calls,["GET",{action:"test"},{action:"test"}]);
+});
+
+test("pending diagnostics ignore duplicate clicks and allow retry after a connection error", async () => {
+  let reject;
+  const f=fixture({reply:()=>new Promise((_,fail)=>{reject=fail;})});
+  await f.open();
+  const request=f.click("test");
+  const button=f.elements['[data-coturn="test"]'];
+  assert.equal(button["aria-disabled"],"true");
+  await f.click("test");
+  assert.deepEqual(f.calls,["GET",{action:"test"}]);
+  reject(new Error("Retry <later>"));
+  await request;
+  assert.equal(button["aria-disabled"],undefined);
+  assert.match(f.elements[".coturn-diagnostics"].innerHTML,/Retry &lt;later>/);
+  assert.equal(f.toasts.at(-1)[2],"error");
+});
+
+test("missing or invalid check data never reports success", async () => {
+  for (const checks of [undefined,[],[{status:'passed"><img>',label:"invalid"}]]) {
+    const f=fixture({reply:()=>({checks})});
+    await f.open();
+    await f.click("test");
+    assert.match(f.elements[".coturn-diagnostics"].innerHTML,/No valid check results received/);
+    assert.equal(f.toasts.at(-1)[2],"error");
+  }
 });
 
 test("Disable is separate from a temporary Stop and requires confirmation", async () => {

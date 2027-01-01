@@ -66,7 +66,7 @@ func TestCoturnProbe(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- serveTurnFixture(socket, scenario.mode) }()
-			err = probeCoturn(ctx, cfg, "operator", "fixture-password")
+			err = checkCoturnRelay(ctx, cfg, "operator", "fixture-password", newCoturnReport())
 			socket.Close()
 			if fixtureErr := <-done; fixtureErr != nil {
 				t.Fatal(fixtureErr)
@@ -92,7 +92,7 @@ func TestCoturnProbeCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	if probeCoturn(ctx, cfg, "operator", "fixture-password") == nil || time.Since(started) > time.Second {
+	if checkCoturnRelay(ctx, cfg, "operator", "fixture-password", newCoturnReport()) == nil || time.Since(started) > time.Second {
 		t.Fatal("silent server did not stop on cancellation")
 	}
 }
@@ -123,6 +123,11 @@ func serveTurnFixture(socket *net.UDPConn, mode string) error {
 		tx := buf[8:20]
 		var response []byte
 		switch {
+		case kind == turnBinding:
+			response = bindingFixture(tx, from.IP, from.Port)
+			if mode == "wrong-binding" {
+				response[8] ^= 1
+			}
 		case kind == turnAllocate && !challenged[addr]:
 			challenged[addr] = true
 			response = turnPacket(0x0113, tx, []turnAttr{{turnError, []byte{0, 0, 4, 1}}, {turnNonce, nonce}, {turnRealm, []byte("example.test")}}, nil)
@@ -152,8 +157,14 @@ func serveTurnFixture(socket *net.UDPConn, mode string) error {
 				}
 				relay := []byte{0, 1, 0, 0, 0x5e, 0x12, 0xa4, 0x43}
 				binary.BigEndian.PutUint16(relay[2:], uint16(49160+len(peers))^0x2112)
+				if mode == "public" {
+					binary.BigEndian.PutUint32(relay[4:], 0x08080808^turnCookie)
+				}
 				relays[addr], peers[string(relay)] = relay, from
 				response = turnPacket(0x0103, tx, []turnAttr{{turnRelay, relay}}, key[:])
+				if mode == "quota" {
+					response = turnPacket(0x0113, tx, []turnAttr{{turnError, []byte{0, 0, 4, 86}}}, key[:])
+				}
 				if mode == "unauthorized" {
 					response = turnPacket(0x0113, tx, nil, nil)
 				}
