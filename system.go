@@ -1286,12 +1286,7 @@ func (s *System) applySitePHPPool(ctx context.Context, site Site, previousSettin
 		if err := sync(); err != nil {
 			return err
 		}
-		binary, args := s.phpFPMCommand(site.PHPVersion, "-t")
-		_, err := runCommand(ctx, 15*time.Second, binary, args...)
-		if err != nil {
-			return errors.New("PHP-FPM configuration validation failed")
-		}
-		return nil
+		return s.validateSiteFPM(ctx, site.PHPVersion, runCommand)
 	}
 	reload := func(ctx context.Context) error {
 		if err := applyPHPPoolRuntime(ctx, s.phpUnitForVersion(site.PHPVersion), legacy, runCommand); err != nil {

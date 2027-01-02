@@ -1,5 +1,10 @@
 # LiteCP changelog
 
+## 9.0.25
+
+- Fixed website creation when the LiteCP broker's read-only filesystem prevents PHP-FPM from opening its logs during validation. LiteCP retries the configuration test in a temporary systemd service.
+- Invalid configurations still block reload and trigger rollback. Validation errors now identify the affected PHP version and suggest what to check without exposing raw pool settings.
+
 ## 9.0.24
 
 - Fixed a Coturn peer rule that could reject public IPv4 addresses after a successful TURN allocation. All ten IPv4 deny ranges remain in place.
